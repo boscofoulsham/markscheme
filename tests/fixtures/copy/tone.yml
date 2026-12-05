@@ -1,0 +1,4 @@
+max_sentence_words: 30
+tone:
+  enabled: true
+  examples_file: ../../../examples/copy/voice.md

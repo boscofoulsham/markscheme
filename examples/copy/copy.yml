@@ -1,0 +1,14 @@
+# Settings for `markscheme copy`. Every key is optional; these are close to the defaults.
+british: true
+allow_ize: false
+banned_phrases:
+  - sleep like a baby
+  - doctor approved
+max_exclamations_per_100_words: 1
+max_sentence_words: 30
+claims:
+  enabled: true
+  judge: anthropic:claude-haiku-5-5
+tone:
+  enabled: false
+  examples_file: voice.md

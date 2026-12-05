@@ -1,0 +1,3 @@
+{"id": "from-file", "input": "second", "assert": [{"type": "regex", "value": "\"stdin\":\"second\""}]}
+
+{"id": "from-file-2", "input": "third", "output": "{\"ok\": true}", "assert": [{"type": "json-schema", "value": {"type": "object", "required": ["ok"]}}]}

@@ -1,0 +1,24 @@
+{
+  "byHash": {
+    "006a34c626e345a0de42fe91d33d93411628f48c26f06275f0b147b7911d47eb": {
+      "verdict": "supported",
+      "quote": "matched by hash",
+      "reasoning": "Exact input fixture."
+    }
+  },
+  "bySubstring": {
+    "walking": {
+      "verdict": "unsupported",
+      "quote": "",
+      "reasoning": "No source mentions walking."
+    },
+    "broken fixture": {
+      "$error": "simulated judge failure"
+    }
+  },
+  "default": {
+    "verdict": "unclear",
+    "quote": "",
+    "reasoning": "Default mock answer."
+  }
+}

@@ -1,0 +1,2 @@
+{"schema":"markscheme.outcome/v1","handback_id":"hb_2026-12-02_a1b2c3","ts":"2026-12-04T09:00:00Z","kind":"accepted"}
+{"schema":"markscheme.outcome/v1","handback_id":"hb_2026-12-03_d4e5f6","ts":"2026-12-05T09:30:00Z","kind":"bug","severity":"medium","note":"Filter still crashed on a list with one completed item (fictional example)."}

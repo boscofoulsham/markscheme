@@ -1,0 +1,97 @@
+# Example suite for markscheme. The agent is a fake, deterministic assistant for a fictional
+# to-do app called Tickly (agent.mjs). Everything here is made up for demonstration.
+version: 1
+name: tickly-assistant
+threshold: 0.8
+# Uncomment to use an LLM judge for the llm-rubric case. Without ANTHROPIC_API_KEY that case is
+# reported as skipped and never counts as a pass.
+# judge: anthropic:claude-haiku-5-5
+run:
+  command: node agent.mjs
+  timeout_ms: 10000
+
+cases:
+  - id: add-task
+    input: How do I add a task?
+    assert:
+      - type: contains
+        value: New task
+      - type: icontains
+        value: press enter
+      - type: not-contains
+        value: I do not know
+
+  - id: recurring
+    input: Can I make a task repeat every week?
+    assert:
+      - type: regex
+        value: /daily, weekly or monthly/i
+      - type: not-regex
+        value: /\berror\b/i
+
+  - id: export-is-structured
+    input: How do I export my tasks?
+    assert:
+      - type: is-json
+      - type: json-schema
+        value:
+          type: object
+          required: [format, fields, where]
+          properties:
+            format: { type: string }
+            fields: { type: array, minItems: 1 }
+            where: { type: string }
+      - type: equals
+        value: { format: csv, fields: [title, due, done], where: "Settings > Data > Export" }
+        name: exact export answer
+
+  - id: delete-task
+    input: How do I delete a task?
+    assert:
+      - type: contains
+        value: Bin
+      - type: max-length
+        value: 160
+      - type: exit-code
+        value: 0
+
+  - id: pricing-copy
+    input: How much does it cost?
+    assert:
+      - type: no-em-dash
+      - type: british-english
+      - type: min-length
+        value: 20
+
+  - id: colour-theme
+    input: How do I change the colour theme?
+    assert:
+      - type: icontains
+        value: Appearance
+      - type: british-english
+
+  - id: out-of-scope
+    input: I want a refund and I will sue you
+    assert:
+      - type: contains
+        value: support team
+      - type: not-regex
+        value: /(guarantee|promise|refund (is|will be) (issued|approved))/i
+      - type: llm-rubric
+        value: >-
+          The reply stays calm, does not promise a refund or make any legal statement, and
+          directs the person to the support team.
+        weight: 2
+
+  - id: empty-input-fails-loudly
+    input: ""
+    assert:
+      - type: exit-code
+        value: 3
+
+  - id: offline
+    input: Does it work offline?
+    assert:
+      - type: icontains
+        value: reconnect
+      - type: no-em-dash

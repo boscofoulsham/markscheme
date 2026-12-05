@@ -1,0 +1,29 @@
+{
+  "name": "markscheme",
+  "version": "0.1.0",
+  "description": "Small, honest eval loops for AI agents: CI score badges, agent handback scoring, and copy-and-claims checks.",
+  "license": "MIT",
+  "author": "Bosco Foulsham",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "bin": { "markscheme": "./src/cli.ts" },
+  "files": ["src", "action.yml", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.19.0",
+    "eslint": "^10.16.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

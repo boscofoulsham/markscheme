@@ -1,0 +1,57 @@
+# For a PRIVATE memory repository (for example one served by mcp-commonplace) that holds agent
+# handbacks in evals/handbacks/*.jsonl and outcomes in evals/outcomes/*.jsonl.
+# Copy to .github/workflows/weekly-eval.yml in that private repository.
+name: Weekly agent report
+
+on:
+  schedule:
+    # Mondays, 07:17 UTC (a non-round minute avoids the busiest scheduler times).
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weekly-agent-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Check out markscheme
+        uses: actions/checkout@v7
+        with:
+          repository: boscofoulsham/markscheme
+          ref: v1
+          path: .markscheme-tool
+          persist-credentials: false
+      - name: Install markscheme
+        working-directory: .markscheme-tool
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Write the weekly report and lessons
+        env:
+          # Optional. Without it the judge is skipped and only deterministic grading is used.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node .markscheme-tool/src/cli.ts weekly --dir . --write-lessons --judge anthropic:claude-haiku-5-5
+      - name: Commit the report and lessons
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Stage only the files markscheme writes (never the tool checkout).
+          for path in evals/reports topics/agent-lessons.md; do
+            if [ -e "$path" ]; then git add -- "$path"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+          else
+            git commit -m "Weekly agent report and lessons"
+            # The memory server may have written meanwhile, so rebase before pushing.
+            git pull --rebase --autostash
+            git push
+          fi

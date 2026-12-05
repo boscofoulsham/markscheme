@@ -1,0 +1,27 @@
+name: Self eval
+
+# Runs markscheme on its own example suite and publishes the badge shown in the README.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    # Only this job can write, and only to push the badges branch.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          working-directory: examples/agent-suite
+          publish-badge: "true"
+          artifact-name: markscheme-self-eval
+        env:
+          # Optional. With no key the llm-rubric case is skipped and the badge reads "(no judge)".
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

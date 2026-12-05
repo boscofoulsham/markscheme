@@ -1,0 +1,7 @@
+cases:
+  - id: yaml-case
+    input: q
+    output: an answer
+    assert:
+      - type: equals
+        value: an answer

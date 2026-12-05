@@ -1,0 +1,25 @@
+# FICTIONAL EXAMPLE SOURCES. Snoozly does not exist, and none of these sources describe real studies.
+# They show the format only: a list of {id, title, url?, text}, where text is the passage a claim
+# must be supported by (an abstract, excerpt or summary written by a human).
+
+- id: snoozly-pilot-2026
+  title: "Fictional example: Snoozly pilot report (2026)"
+  url: https://example.invalid/snoozly/pilot-2026
+  text: >
+    This is an invented source for the markscheme example. In a four-week pilot with 120 adult
+    volunteers, keeping a consistent bedtime reduced the time taken to fall asleep by an average of
+    15 minutes. 90% of participants rated the evening wind-down reminder as useful. The pilot had no
+    control group.
+
+- id: snoozly-screen-survey
+  title: "Fictional example: Snoozly screen-time survey"
+  url: https://example.invalid/snoozly/screen-survey
+  text: >
+    Invented for illustration only. Among pilot participants, less screen time in the hour before
+    bed was associated with longer total sleep. The survey cannot show cause and effect.
+
+- id: fictional-sleep-habits-summary
+  title: "Fictional example: summary of sleep habit advice"
+  text: >
+    Invented summary for illustration only. Regular sleep and wake times are commonly recommended as
+    part of good sleep habits.

@@ -1,0 +1,27 @@
+version: 1
+name: sample-suite
+threshold: 0.75
+require_judge: false
+run:
+  command: node echo-agent.mjs
+  timeout_ms: 10000
+cases:
+  - id: greets
+    input: hello there
+    vars:
+      tone: friendly
+    assert:
+      - type: contains
+        value: hello there
+      - type: is-json
+  - id: fixed
+    input: anything
+    output: "Hello, Sam. Your order is ready."
+    assert:
+      - type: icontains
+        value: ORDER
+        weight: 2
+        name: mentions order
+      - type: max-length
+        value: 80
+cases_file: more-cases.jsonl

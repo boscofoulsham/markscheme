@@ -1,0 +1,265 @@
+// Loads and validates markscheme.yml into a SuiteConfig.
+// YAML keys are snake_case (require_judge, timeout_ms, cases_file); the result uses camelCase.
+
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, resolve } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import type { Assertion, AssertionType, SuiteCase, SuiteConfig } from "./types.ts";
+
+export const ASSERTION_TYPES = [
+  "contains",
+  "not-contains",
+  "icontains",
+  "regex",
+  "not-regex",
+  "equals",
+  "is-json",
+  "json-schema",
+  "max-length",
+  "min-length",
+  "exit-code",
+  "no-em-dash",
+  "british-english",
+  "llm-rubric",
+] as const satisfies readonly AssertionType[];
+
+export const DEFAULT_THRESHOLD = 0.8;
+
+/** Thrown for any problem with a suite config. `issues` holds one line per problem, each starting with the field path. */
+export class ConfigError extends Error {
+  readonly issues: string[];
+  constructor(source: string, issues: string[]) {
+    super(`Invalid markscheme config (${source}):\n${issues.map((i) => `  - ${i}`).join("\n")}`);
+    this.name = "ConfigError";
+    this.issues = issues;
+  }
+}
+
+/** Parses "/pattern/flags" into a RegExp, or treats the whole string as a pattern with no flags. Throws on bad patterns. */
+export function compileRegex(value: string): RegExp {
+  const m = /^\/(.+)\/([dgimsuvy]*)$/s.exec(value);
+  return m ? new RegExp(m[1] as string, m[2]) : new RegExp(value);
+}
+
+const STRING_VALUE_TYPES = new Set<AssertionType>(["contains", "not-contains", "icontains", "regex", "not-regex", "llm-rubric"]);
+
+const assertionSchema = z
+  .strictObject({
+    type: z.enum(ASSERTION_TYPES, { error: `expected one of: ${ASSERTION_TYPES.join(", ")}` }),
+    value: z.unknown().optional(),
+    weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).optional(),
+    name: z.string({ error: "expected a string" }).optional(),
+  })
+  .superRefine((a, ctx) => {
+    const bad = (message: string) => ctx.addIssue({ code: "custom", message, path: ["value"] });
+    if (STRING_VALUE_TYPES.has(a.type)) {
+      if (typeof a.value !== "string" || a.value === "") {
+        bad(`"${a.type}" needs a non-empty string value`);
+        return;
+      }
+      if (a.type === "regex" || a.type === "not-regex") {
+        try {
+          compileRegex(a.value);
+        } catch (err) {
+          bad(`invalid regular expression: ${(err as Error).message}`);
+        }
+      }
+    } else if (a.type === "equals") {
+      if (a.value === undefined) bad(`"equals" needs a value`);
+    } else if (a.type === "max-length" || a.type === "min-length") {
+      if (typeof a.value !== "number" || !Number.isInteger(a.value) || a.value < 0) {
+        bad(`"${a.type}" needs a whole number value of 0 or more`);
+      }
+    } else if (a.type === "exit-code") {
+      if (a.value !== undefined && (typeof a.value !== "number" || !Number.isInteger(a.value))) {
+        bad(`"exit-code" value must be a whole number (default 0)`);
+      }
+    } else if (a.type === "json-schema") {
+      if (typeof a.value !== "object" || a.value === null || Array.isArray(a.value)) {
+        bad(`"json-schema" needs a JSON schema object as its value`);
+      }
+    } else if (a.type === "british-english") {
+      const v = a.value;
+      const ok =
+        v === undefined ||
+        (typeof v === "object" && v !== null && !Array.isArray(v) &&
+          Object.entries(v).every(([k, x]) => (k === "allow_ize" || k === "allowIze") && typeof x === "boolean"));
+      if (!ok) bad(`"british-english" value, if given, must be { allow_ize: true|false }`);
+    } else if (a.type === "is-json" || a.type === "no-em-dash") {
+      if (a.value !== undefined) bad(`"${a.type}" takes no value`);
+    }
+  });
+
+const varValue = z.union([z.string(), z.number(), z.boolean()], { error: "expected a string, number or boolean" }).transform(String);
+
+const caseSchema = z.strictObject({
+  id: z.union([z.string(), z.number()], { error: "expected a string" }).transform(String).pipe(z.string().min(1, { error: "must not be empty" })),
+  input: z.string({ error: "expected a string" }).default(""),
+  output: z.string({ error: "expected a string" }).optional(),
+  vars: z.record(z.string(), varValue).optional(),
+  assert: z.array(assertionSchema, { error: "expected a list of assertions" }).default([]),
+});
+
+const suiteSchema = z.strictObject({
+  version: z.literal(1, { error: "only version 1 is supported" }).default(1),
+  name: z.string({ error: "expected a string" }).min(1, { error: "must not be empty" }).default("markscheme"),
+  threshold: z
+    .number({ error: "expected a number between 0 and 1" })
+    .min(0, { error: "must be between 0 and 1" })
+    .max(1, { error: "must be between 0 and 1" })
+    .default(DEFAULT_THRESHOLD),
+  judge: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-haiku-5-5" }).min(1).optional(),
+  require_judge: z.boolean({ error: "expected true or false" }).optional(),
+  run: z
+    .strictObject({
+      command: z.string({ error: "expected a shell command string" }).min(1, { error: "must not be empty" }),
+      timeout_ms: z.number({ error: "expected a number of milliseconds" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
+      cwd: z.string({ error: "expected a string" }).optional(),
+    })
+    .optional(),
+  cases: z.array(z.unknown(), { error: "expected a list of cases" }).default([]),
+  cases_file: z.string({ error: "expected a path to a .jsonl, .json or .yaml file" }).optional(),
+});
+
+type RawCase = z.output<typeof caseSchema>;
+
+function formatPath(path: ReadonlyArray<PropertyKey>, prefix = ""): string {
+  let out = prefix;
+  for (const p of path) {
+    if (typeof p === "number") out += `[${p}]`;
+    else out += out === "" ? String(p) : `.${String(p)}`;
+  }
+  return out === "" ? "(root)" : out;
+}
+
+function issuesOf(error: z.ZodError, prefix: string): string[] {
+  return error.issues.map((i) => `${formatPath(i.path, prefix)}: ${i.message}`);
+}
+
+function toAssertion(a: RawCase["assert"][number]): Assertion {
+  const out: Assertion = { type: a.type };
+  if (a.value !== undefined) {
+    if (a.type === "british-english" && typeof a.value === "object" && a.value !== null) {
+      const v = a.value as Record<string, boolean>;
+      out.value = { allowIze: v.allow_ize ?? v.allowIze ?? false };
+    } else {
+      out.value = a.value;
+    }
+  }
+  if (a.weight !== undefined) out.weight = a.weight;
+  if (a.name !== undefined) out.name = a.name;
+  return out;
+}
+
+function toCase(c: RawCase): SuiteCase {
+  const out: SuiteCase = { id: c.id, input: c.input, assert: c.assert.map(toAssertion) };
+  if (c.output !== undefined) out.output = c.output;
+  if (c.vars !== undefined) out.vars = c.vars;
+  return out;
+}
+
+/** Reads raw case objects from a cases file, labelled with a location prefix for error messages. */
+function readCasesFile(file: string, baseDir: string, issues: string[]): Array<{ label: string; raw: unknown }> {
+  const full = resolve(baseDir, file);
+  let text: string;
+  try {
+    text = readFileSync(full, "utf8");
+  } catch (err) {
+    issues.push(`cases_file: cannot read ${file} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
+    return [];
+  }
+  const ext = extname(full).toLowerCase();
+  const out: Array<{ label: string; raw: unknown }> = [];
+  if (ext === ".jsonl" || ext === ".ndjson") {
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (line.trim() === "") return;
+      try {
+        out.push({ label: `${file}:${i + 1}`, raw: JSON.parse(line) });
+      } catch (err) {
+        issues.push(`${file}:${i + 1}: invalid JSON (${(err as Error).message})`);
+      }
+    });
+    return out;
+  }
+  let doc: unknown;
+  try {
+    doc = ext === ".json" ? JSON.parse(text) : parseYaml(text);
+  } catch (err) {
+    issues.push(`cases_file: ${file} could not be parsed (${(err as Error).message})`);
+    return [];
+  }
+  if (doc && typeof doc === "object" && !Array.isArray(doc) && "cases" in doc) doc = (doc as { cases: unknown }).cases;
+  if (!Array.isArray(doc)) {
+    issues.push(`cases_file: ${file} must contain a list of cases (or an object with a "cases" list)`);
+    return [];
+  }
+  doc.forEach((raw, i) => out.push({ label: `${file}[${i}]`, raw }));
+  return out;
+}
+
+/**
+ * Parses and validates suite YAML. `baseDir` is used to resolve `cases_file`.
+ * Throws ConfigError listing every problem with its field path.
+ */
+export function parseSuite(text: string, baseDir: string, source = "markscheme.yml"): SuiteConfig {
+  let doc: unknown;
+  try {
+    doc = parseYaml(text);
+  } catch (err) {
+    throw new ConfigError(source, [`(root): YAML could not be parsed (${(err as Error).message})`]);
+  }
+  if (doc === null || doc === undefined) throw new ConfigError(source, ["(root): the file is empty"]);
+  if (typeof doc !== "object" || Array.isArray(doc)) throw new ConfigError(source, ["(root): expected a mapping of settings"]);
+
+  const top = suiteSchema.safeParse(doc);
+  if (!top.success) throw new ConfigError(source, issuesOf(top.error, ""));
+  const s = top.data;
+
+  const issues: string[] = [];
+  const entries: Array<{ label: string; raw: unknown }> = s.cases.map((raw, i) => ({ label: `cases[${i}]`, raw }));
+  if (s.cases_file !== undefined) entries.push(...readCasesFile(s.cases_file, baseDir, issues));
+
+  const cases: SuiteCase[] = [];
+  const seen = new Map<string, string>();
+  for (const { label, raw } of entries) {
+    const r = caseSchema.safeParse(raw);
+    if (!r.success) {
+      issues.push(...issuesOf(r.error, label));
+      continue;
+    }
+    const c = r.data;
+    const earlier = seen.get(c.id);
+    if (earlier) issues.push(`${label}.id: duplicate case id "${c.id}" (also used by ${earlier})`);
+    seen.set(c.id, label);
+    if (c.output === undefined && s.run === undefined) {
+      issues.push(`${label}: case "${c.id}" has no "output" and the suite has no run.command`);
+    }
+    cases.push(toCase(c));
+  }
+  if (entries.length === 0 && issues.length === 0) issues.push("cases: at least one case is needed (inline or through cases_file)");
+  if (issues.length > 0) throw new ConfigError(source, issues);
+
+  const config: SuiteConfig = { version: 1, name: s.name, threshold: s.threshold, cases };
+  if (s.judge !== undefined) config.judge = s.judge;
+  if (s.require_judge !== undefined) config.requireJudge = s.require_judge;
+  if (s.run !== undefined) {
+    config.run = { command: s.run.command };
+    if (s.run.timeout_ms !== undefined) config.run.timeoutMs = s.run.timeout_ms;
+    if (s.run.cwd !== undefined) config.run.cwd = s.run.cwd;
+  }
+  return config;
+}
+
+/** Reads and validates a suite file. Throws ConfigError on any problem, including a missing file. */
+export async function loadSuite(path: string): Promise<SuiteConfig> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    throw new ConfigError(path, [code === "ENOENT" ? `(root): file not found: ${path}` : `(root): cannot read ${path} (${code ?? (err as Error).message})`]);
+  }
+  return parseSuite(text, dirname(resolve(path)), path);
+}

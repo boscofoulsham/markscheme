@@ -1,0 +1,153 @@
+name: markscheme
+description: Run a markscheme eval suite in CI, write a score badge, and fail the job below the threshold.
+author: Bosco Foulsham
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  config:
+    description: Path to the suite file, relative to working-directory.
+    default: markscheme.yml
+  working-directory:
+    description: Directory to run in. Commands in the suite run relative to the suite file.
+    default: .
+  judge:
+    description: 'Judge spec such as anthropic:claude-haiku-5-5. Optional. The key is read from the ANTHROPIC_API_KEY environment variable, which you set on this step from a secret. Without a key, judged checks are skipped.'
+    default: ""
+  require-judge:
+    description: 'Set to "true" to fail the run when any judged check was skipped (use on the default branch).'
+    default: "false"
+  publish-badge:
+    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write.'
+    default: "false"
+  badge-branch:
+    description: Orphan branch that holds score.json.
+    default: badges
+  node-version:
+    description: 'Node version for setup-node. Must be 22.18 or newer, because the CLI is TypeScript run with native type stripping (no build step).'
+    default: "22"
+  artifact-name:
+    description: Name of the uploaded results artifact. Change it if you call the action more than once in a run.
+    default: markscheme-results
+  github-token:
+    description: Token used only to push the badge branch. The default is the job token.
+    default: ${{ github.token }}
+
+outputs:
+  score:
+    description: Overall score from 0 to 1 over the checks that ran (empty if nothing ran).
+    value: ${{ steps.run.outputs.score }}
+  passed:
+    description: '"true" if the run met its threshold and any judge requirement.'
+    value: ${{ steps.run.outputs.passed }}
+  judge-skipped:
+    description: Number of judged checks that were skipped.
+    value: ${{ steps.run.outputs.judge-skipped }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Check Node version
+      shell: bash
+      run: |
+        node -e '
+          const [maj, min] = process.versions.node.split(".").map(Number);
+          if (maj < 22 || (maj === 22 && min < 18)) {
+            console.error("markscheme needs Node 22.18 or newer, found " + process.versions.node);
+            process.exit(1);
+          }
+        '
+
+    - name: Install markscheme dependencies
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+    - name: Run suite
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MS_CONFIG: ${{ inputs.config }}
+        MS_JUDGE: ${{ inputs.judge }}
+        MS_REQUIRE_JUDGE: ${{ inputs.require-judge }}
+        MS_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        args=(run --config "$MS_CONFIG" --out .markscheme)
+        if [ -n "$MS_JUDGE" ]; then args+=(--judge "$MS_JUDGE"); fi
+        if [ "$MS_REQUIRE_JUDGE" = "true" ]; then args+=(--require-judge); fi
+        # Keep going on failure so the artifact and badge steps still run; the last step fails the job.
+        set +e
+        node "$MS_ACTION_PATH/src/cli.ts" "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        # A config error (exit 2) writes no outputs, so make the failure explicit.
+        if [ "$code" -ne 0 ] && ! grep -q '^passed=' "$GITHUB_OUTPUT"; then
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ inputs.working-directory }}/.markscheme/results.json
+          ${{ inputs.working-directory }}/.markscheme/score.json
+          ${{ inputs.working-directory }}/.markscheme/summary.md
+        include-hidden-files: true
+        if-no-files-found: ignore
+
+    - name: Publish badge
+      if: >-
+        always()
+        && inputs.publish-badge == 'true'
+        && github.event_name == 'push'
+        && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      shell: bash
+      env:
+        MS_WORKDIR: ${{ inputs.working-directory }}
+        MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
+        MS_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        score_file="$MS_WORKDIR/.markscheme/score.json"
+        if [ ! -f "$score_file" ]; then
+          echo "::warning::No score.json was produced, so the badge was not updated."
+          exit 0
+        fi
+        git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null
+        # Work in a separate temporary repository so the checked-out working tree is never touched.
+        tmp="$(mktemp -d)"
+        cp "$score_file" "$tmp/score.json"
+        cd "$tmp"
+        git init --quiet
+        git switch --quiet --orphan "$MS_BADGE_BRANCH"
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add score.json
+        git commit --quiet -m "Update markscheme badge"
+        auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
+        echo "::add-mask::$auth"
+        git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" \
+          push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
+        echo "Badge published to branch $MS_BADGE_BRANCH."
+
+    - name: Fail if the suite did not pass
+      if: always() && steps.run.outcome != 'skipped'
+      shell: bash
+      env:
+        MS_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        if [ "${MS_EXIT_CODE:-1}" != "0" ]; then
+          echo "::error::markscheme did not pass (exit code ${MS_EXIT_CODE:-unknown}). See the job summary."
+          exit 1
+        fi

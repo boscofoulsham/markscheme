@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Third-party actions are pinned to major versions for readability. Pinning to full commit SHAs is
+# stricter (a moved tag cannot change what runs) and is worth doing for a security-sensitive repository.
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.x", "24.x"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  action:
+    name: Action on the example suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: markscheme
+        uses: ./
+        with:
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          publish-badge: "false"
+          artifact-name: markscheme-ci-results
+      - name: Check the action outputs
+        env:
+          SCORE: ${{ steps.markscheme.outputs.score }}
+          PASSED: ${{ steps.markscheme.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.markscheme.outputs.judge-skipped }}
+        run: |
+          echo "score=$SCORE passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" = "1"
+
+  style:
+    name: No em dashes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fail on U+2014 in tracked files
+        run: |
+          # git ls-files never lists node_modules (it is ignored). The byte escape avoids the character itself.
+          if git ls-files -z | LC_ALL=C xargs -0 grep -nIP '\xE2\x80\x94'; then
+            echo "::error::Em dash (U+2014) found. Use commas, colons or brackets instead."
+            exit 1
+          fi
