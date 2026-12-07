@@ -6,6 +6,8 @@
 
 Small, honest eval loops for AI agents: a CI score badge, scoring of agent hand-offs against what happened next, and copy-and-claims checks.
 
+**Want to try it?** Follow the [Quick start](#quick-start-about-5-minutes). It runs the bundled examples on your machine in about five minutes, with no accounts and no API key.
+
 **Status:** v0.1, built December 2026.
 **Built by Bosco Foulsham.** Half of a pair with [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace), the shared agent memory: public method, private data.
 
@@ -70,25 +72,111 @@ flowchart LR
 
 Loop (b) closes the circle. Agents log handbacks and outcomes through [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace)'s `log_handback` and `log_outcome` tools. A recurring failure becomes a one-line lesson in the memory that agents read at the start of the next task. Details are in [docs/loops.md](docs/loops.md) and [docs/DESIGN.md](docs/DESIGN.md) (section 4).
 
-## Quick start
+## Quick start (about 5 minutes)
+
+This runs the bundled example suite on your own machine. No accounts and no API key are needed.
+
+**You need:** [Node.js](https://nodejs.org/) 22.18 or newer, [git](https://git-scm.com/downloads), and a terminal.
+
+### 1. Check your Node version
+
+```sh
+node -v
+```
+
+It must print `v22.18.0` or higher. If it does not, install the current LTS from [nodejs.org](https://nodejs.org/en/download).
+
+### 2. Get the code
+
+```sh
+git clone https://github.com/boscofoulsham/markscheme.git
+cd markscheme
+npm ci
+```
+
+`npm ci` installs the two runtime dependencies (`yaml` and `zod`). There is no build step.
+
+### 3. Try it: score an example agent
+
+```sh
+node src/cli.ts run --config examples/agent-suite/markscheme.yml
+```
+
+You should see this (the path on the last line will be yours):
+
+```text
+markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  results written to /path/to/markscheme/.markscheme
+```
+
+"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the full table of every check, open `.markscheme/summary.md`.
+
+### 4. See a skipped judge fail on purpose
+
+```sh
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge
+```
+
+With no API key this prints `FAILED` and exits with code 1. That is the point: a check that did not run is never a pass.
+
+### 5. Score agent hand-offs (the weekly report)
+
+This copies a small fixture memory repo, then reports on one week of fake hand-offs:
+
+```sh
+cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
+node src/cli.ts weekly --dir /tmp/memory-demo --week 2026-W49 --write-lessons
+```
+
+The report is printed and saved to `/tmp/memory-demo/evals/reports/2026-W49.md`. The lesson it found is saved to `/tmp/memory-demo/topics/agent-lessons.md`. The fixture includes one deliberately broken line, so the report also lists an invalid record.
+
+### 6. Optional: switch the judge on
+
+Get an API key from the [Anthropic Console](https://console.anthropic.com/), then, in the same terminal:
+
+```sh
+export ANTHROPIC_API_KEY=YOUR-API-KEY
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5
+```
+
+The key is read from the environment only. It is never written to results.
+
+### Next steps
+
+- Put it in CI for your own agent repo: see [Use it in your own agent repo](#use-it-in-your-own-agent-repo).
+- Check your writing for em dashes, American spellings and unsupported claims: see [Copy and claims](#copy-and-claims-loop-c).
+- Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
+
+In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
+
+### If something goes wrong
+
+| What you see | Why | Fix |
+|---|---|---|
+| `node: command not found` | Node is not installed | Install Node 22.18 or newer from [nodejs.org](https://nodejs.org/en/download), then open a new terminal |
+| An error about `.ts` files or unexpected syntax | Node is older than 22.18 | Run `node -v`, then upgrade Node |
+| `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
+| `Cannot find package 'yaml'` | `npm ci` has not run | Run `npm ci` inside the clone |
+| `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
+| `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 6 to switch the judge on |
+| `FAILED` with `judge required but 1 judged check was skipped` | You used `--require-judge` without a working key | Set `ANTHROPIC_API_KEY` (step 6), or drop `--require-judge` |
+| `markscheme: command not found` | There is no global command | Use `node src/cli.ts ...`, or run `npm link` in the clone |
+
+## Use it in your own agent repo
 
 1. Copy [`examples/workflows/agent-repo.yml`](examples/workflows/agent-repo.yml) to `.github/workflows/markscheme.yml` in your agent repo.
 2. Write a `markscheme.yml` at the repo root. Start from [`examples/agent-suite/markscheme.yml`](examples/agent-suite/markscheme.yml): point `run.command` at your agent (it receives the case input on stdin and in `MARKSCHEME_INPUT`) and add 10 to 30 cases.
-3. Optional: add an `ANTHROPIC_API_KEY` repository secret to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
+3. Optional: add an `ANTHROPIC_API_KEY` repository secret (on GitHub: your repository, **Settings**, **Secrets and variables**, **Actions**, **New repository secret**) to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
 4. Add the badge to your README, replacing the owner and repository:
 
    ```markdown
    [![markscheme](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/OWNER/REPO/badges/score.json)](https://github.com/OWNER/REPO/actions)
    ```
 
-The badge needs a public repository, because Shields reads the JSON from `raw.githubusercontent.com`. Try it locally first, from a clone of this repository:
+The badge needs a public repository, because Shields reads the JSON from `raw.githubusercontent.com`.
 
-```sh
-git clone https://github.com/boscofoulsham/markscheme.git && cd markscheme && npm ci
-node src/cli.ts run --config examples/agent-suite/markscheme.yml --out .markscheme
-```
-
-In the commands below, `markscheme` means `node src/cli.ts` run from such a clone (or run `npm link` in the clone to get a `markscheme` command). Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
+The badge only appears after the first push to your default branch has run the workflow.
 
 ### Action inputs and outputs
 
