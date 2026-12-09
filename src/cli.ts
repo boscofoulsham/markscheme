@@ -293,6 +293,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   // --defer-judge builds no judge at all, so no judge key or setting is read in this process.
   const judge = deferJudge ? undefined : await makeJudge(values.judge ?? config.judge, io, cacheDir, values["escalate-to"] ?? config.judgeEscalateTo);
   const raw = await runSuite(config, { cwd: dirname(configPath), judge, env, outDir });
+  if (values.repeat !== undefined) raw.repeatOverride = config.repeat as number;
   if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
@@ -454,10 +455,17 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   synth: async () => (await import("./synth/index.ts")).cmdSynth,
 };
 
+const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo"]);
+
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
 export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Promise<number> {
   const io: CliIo = { ...defaultIo(), ...ioOverrides };
   const [command, ...rest] = argv;
+  // The built-in commands share the main help; v2 command modules print their own.
+  if (command !== undefined && BUILT_IN_COMMANDS.has(command) && (rest.includes("--help") || rest.includes("-h"))) {
+    io.stdout(HELP);
+    return EXIT_PASS;
+  }
   try {
     switch (command) {
       case "run":

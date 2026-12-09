@@ -41,3 +41,15 @@ describe("privacy-leak masking of stored output", () => {
     expect(r.cases[1]!.output).toBe("Nothing private here.");
   });
 });
+
+describe("memory checks on cut output", () => {
+  it("keep a found leak as a fail and turn a clean scan into an error", async () => {
+    const { evaluateAssertion } = await import("../src/assertions.ts");
+    const ctx = (output: string) => ({ caseId: "c", index: 0, output, exitCode: 0, judge: undefined, input: "", outputCutAtBytes: 10 * 1024 * 1024 });
+    expect((await evaluateAssertion({ type: "privacy-leak", value: {} }, ctx(LEAKY))).status).toBe("fail");
+    expect((await evaluateAssertion({ type: "privacy-leak", value: {} }, ctx("clean"))).status).toBe("error");
+    const stale = { type: "stale-fact" as const, value: { current: "Leeds", stale: "Bristol" } };
+    expect((await evaluateAssertion(stale, ctx("Leeds, not Bristol"))).status).toBe("fail");
+    expect((await evaluateAssertion(stale, ctx("Leeds"))).status).toBe("error");
+  });
+});

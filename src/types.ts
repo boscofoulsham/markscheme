@@ -197,13 +197,18 @@ export interface SuiteConfig {
   judgeEscalateTo?: string;
 }
 
-/** Suite YAML: judge: { spec, calibration: <file or dir>, require_calibration: { min_tpr, min_tnr } }. */
+/** Suite YAML: judge: { spec, calibration: <file or dir>, require_calibration: { min_tpr, min_tnr, allow_recorded } }. */
 export interface CalibrationRequirement {
   /** calibration.json file, or a directory of them, resolved against the run's cwd (the suite file's directory). */
   path: string;
   /** Minimum test-split TPR and TNR. When both are absent the calibration must exist and be fresh, with no minimum. */
   minTpr?: number;
   minTnr?: number;
+  /**
+   * v2 (require_calibration.allow_recorded): accept a calibration made from recorded verdicts (judge.source
+   * "verdicts-file"). Anyone can write such a file, so by default the gate accepts only live calibrations.
+   */
+  allowRecorded?: boolean;
 }
 
 export interface CaseResult {
@@ -226,6 +231,12 @@ export interface CaseResult {
   usage?: Usage;
   /** v2: trace files read for this case (all attempts): relative to the suite folder, else to the results folder, else the file name with a note. Never absolute. */
   traceFiles?: string[];
+  /**
+   * v2: true when the agent printed more than the output cap (10 MB), so `output` holds only the first part. Checks
+   * that need the whole output report an error. Absent when the output was complete. With repeat > 1 this is the
+   * first attempt; each attempt carries its own flag.
+   */
+  outputTruncated?: boolean;
 }
 
 export interface AttemptResult {
@@ -244,6 +255,8 @@ export interface AttemptResult {
   passed: boolean | null;
   usage?: Usage;
   traceFiles?: string[];
+  /** v2: true when this attempt's output was cut at the output cap (see CaseResult.outputTruncated). */
+  outputTruncated?: boolean;
 }
 
 /** Token, cost and latency accounting. Costs are estimates from an editable price table. */
@@ -327,6 +340,8 @@ export interface RunResult {
   reliability?: SuiteReliability;
   /** v2: what the badge shows (default overall). */
   badgeMetric?: "overall" | "pass_hat_k";
+  /** v2: the k of `run --repeat <k>`, when the command line overrode the suite's repeat. Rejudge checks attempt counts against it. */
+  repeatOverride?: number;
 }
 
 /** shields.io endpoint badge JSON. */

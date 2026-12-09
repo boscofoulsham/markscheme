@@ -21,8 +21,11 @@ import { HARNESS_VERSION } from "./version.ts";
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_CONCURRENCY = 4;
-/** Output beyond this many bytes is dropped so a runaway command cannot exhaust memory. */
-const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+/**
+ * Output beyond this many bytes (per stream) is dropped so a runaway command cannot exhaust memory. The cut is
+ * recorded: checks that need the whole output then report an error instead of a verdict on part of it.
+ */
+export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
 export interface RunOptions {
   /** Directory commands run in (run.cwd is resolved against it). Usually the directory of markscheme.yml. */
@@ -46,6 +49,10 @@ export interface CommandResult {
   exitCode: number | null;
   durationMs: number;
   timedOut: boolean;
+  /** True when the command printed more than the output cap to stdout, so `stdout` holds only the first part. */
+  stdoutTruncated: boolean;
+  /** The same for stderr. */
+  stderrTruncated: boolean;
   /** Set when the process could not be started. */
   spawnError?: string;
 }
@@ -67,17 +74,43 @@ function killTree(pid: number | undefined, fallback: () => void): void {
   fallback();
 }
 
-/** Runs one shell command with the case input on stdin. Never rejects. */
+/** Keeps the first `maxBytes` bytes of a stream and notes whether more came. */
+interface CappedOutput {
+  add(chunk: Buffer): void;
+  text(): string;
+  truncated(): boolean;
+}
+
+function cappedOutput(maxBytes: number): CappedOutput {
+  const chunks: Buffer[] = [];
+  let kept = 0;
+  let truncated = false;
+  return {
+    add(chunk) {
+      const room = maxBytes - kept;
+      if (chunk.length > room) truncated = true;
+      if (room <= 0) return;
+      const part = chunk.length > room ? chunk.subarray(0, room) : chunk;
+      chunks.push(part);
+      kept += part.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+    truncated: () => truncated,
+  };
+}
+
+/**
+ * Runs one shell command with the case input on stdin. Never rejects. Each stream keeps at most `maxOutputBytes`
+ * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed.
+ */
 export function runCommand(
   command: string,
-  opts: { cwd: string; input: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+  opts: { cwd: string; input: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxOutputBytes?: number },
 ): Promise<CommandResult> {
   const started = performance.now();
   return new Promise((done) => {
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
+    const out = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
+    const err = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     let timedOut = false;
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
@@ -88,11 +121,13 @@ export function runCommand(
       clearTimeout(timer);
       clearTimeout(graceTimer);
       const result: CommandResult = {
-        stdout: Buffer.concat(out).toString("utf8"),
-        stderr: Buffer.concat(err).toString("utf8"),
+        stdout: out.text(),
+        stderr: err.text(),
         exitCode: timedOut ? null : exitCode,
         durationMs: Math.round(performance.now() - started),
         timedOut,
+        stdoutTruncated: out.truncated(),
+        stderrTruncated: err.truncated(),
       };
       if (spawnError !== undefined) result.spawnError = spawnError;
       done(result);
@@ -114,14 +149,8 @@ export function runCommand(
       graceTimer = setTimeout(() => finish(null), 2000);
     }, opts.timeoutMs);
 
-    child.stdout.on("data", (b: Buffer) => {
-      if (outBytes < MAX_OUTPUT_BYTES) out.push(b);
-      outBytes += b.length;
-    });
-    child.stderr.on("data", (b: Buffer) => {
-      if (errBytes < MAX_OUTPUT_BYTES) err.push(b);
-      errBytes += b.length;
-    });
+    child.stdout.on("data", (b: Buffer) => out.add(b));
+    child.stderr.on("data", (b: Buffer) => err.add(b));
     child.on("error", (e) => finish(null, e.message));
     child.on("close", (code) => finish(code));
 
@@ -151,6 +180,8 @@ function markAttempt(check: CheckResult, attempt: number): void {
 /** Everything one attempt produced, before it is folded into a CaseResult. */
 interface AttemptRun {
   output: string;
+  /** True when the command's stdout went over the output cap and `output` is its first part. */
+  outputTruncated: boolean;
   exitCode: number | null;
   durationMs: number;
   checks: CheckResult[];
@@ -224,6 +255,7 @@ export function prepareTraceDir(root: string, caseId: string, attempt: number): 
 
 async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
   let output: string;
+  let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
   const tracePaths: string[] = [...(c.traces ?? [])];
@@ -241,7 +273,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
       try {
         traceDir = prepareTraceDir(join(opts.outDir ?? join(tmpdir(), "markscheme"), "traces"), c.id, attempt);
       } catch (err) {
-        return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, (err as Error).message), traces: [], traceFiles: [] };
+        return { output: "", outputTruncated: false, exitCode: null, durationMs: 0, checks: failedChecks(c, (err as Error).message), traces: [], traceFiles: [] };
       }
       env.MARKSCHEME_TRACES_DIR = traceDir;
     }
@@ -253,15 +285,16 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
       timeoutMs,
     });
     output = r.stdout;
+    outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
-      return { output, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
+      return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
     }
     if (traceDir !== undefined) for (const f of traceFilesIn(traceDir)) tracePaths.push(f);
   } else {
-    return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
+    return { output: "", outputTruncated: false, exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
   }
 
   let traces: Trace[] | undefined;
@@ -287,6 +320,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
     if (gate !== undefined) ctx.calibration = gate;
+    if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
     checks.push(await evaluateAssertion(a, ctx));
   }
   // A failed privacy-leak check means the output holds what the check found: mask it before it is stored in
@@ -294,7 +328,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   c.assert.forEach((a, index) => {
     if (a.type === "privacy-leak" && checks[index]?.status === "fail") output = maskPrivacyLeaks(a.value, output);
   });
-  return { output, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
+  return { output, outputTruncated, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
 }
 
 function needsTraces(c: SuiteCase): boolean {
@@ -324,6 +358,7 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate
   }
   const first = runs[0] as AttemptRun;
   const result: CaseResult = { caseId: c.id, output: first.output, exitCode: first.exitCode, durationMs: first.durationMs, checks: runs.flatMap((r) => r.checks), input: c.input };
+  if (first.outputTruncated) result.outputTruncated = true;
 
   const traced = needsTraces(c);
   if (repeat > 1 || traced) {
@@ -332,6 +367,7 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate
       const a: AttemptResult = { attempt: i + 1, output: r.output, exitCode: r.exitCode, durationMs: r.durationMs, score, passed };
       a.usage = usageFromTraces(r.traces, r.durationMs);
       if (r.traceFiles.length > 0) a.traceFiles = r.traceFiles;
+      if (r.outputTruncated) a.outputTruncated = true;
       return a;
     });
     result.usage = addUsage(attempts.map((a) => a.usage as Usage));

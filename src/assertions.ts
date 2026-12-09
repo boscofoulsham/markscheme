@@ -1,6 +1,8 @@
 // Evaluates a single suite assertion against a case output.
 // Text comparisons (equals, lengths) use the output with surrounding whitespace trimmed, so a trailing
 // newline from `console.log` or `echo` does not change the result. Substring and regex checks use it as is.
+// When the runner cut the output at its size cap, only verdicts that the missing part cannot change are kept;
+// the rest become errors, because a check that did not see the whole output must never pass.
 
 import { compileRegex } from "./config.ts";
 import { findAmericanSpellings, findEmDashes } from "./copy/checks.ts";
@@ -9,7 +11,7 @@ import { evaluateRetrieval } from "./assertions/retrieval.ts";
 import { judgeRubric, type CalibrationGate } from "./assertions/rubric.ts";
 import { evaluateTrajectory, isTrajectoryType } from "./assertions/trajectory.ts";
 import { deepEqual, validateJsonSchema } from "./assertions/json-schema.ts";
-import type { Assertion, CheckResult, Judge, JsonSchema, RetrievalSpec, Trace } from "./types.ts";
+import type { Assertion, AssertionType, CheckResult, Judge, JsonSchema, RetrievalSpec, Trace } from "./types.ts";
 
 export { validateJsonSchema } from "./assertions/json-schema.ts";
 
@@ -34,6 +36,8 @@ export interface AssertionContext {
   durationMs?: number;
   /** v2: calibration gate for llm-rubric (present when the suite sets judge.require_calibration). */
   calibration?: CalibrationGate;
+  /** v2: set when the agent printed more than this many bytes, so `output` holds only the first part. */
+  outputCutAtBytes?: number;
 }
 
 const MAX_LISTED = 5;
@@ -43,8 +47,73 @@ function quote(s: string, max = 60): string {
   return JSON.stringify(flat.length > max ? `${flat.slice(0, max - 3)}...` : flat);
 }
 
+/**
+ * What a check can still say about an output that was cut. `keeps` is the verdict the missing part cannot change:
+ * "pass" when what was read already meets the check (contains), "fail" when it already breaks it (not-contains),
+ * null when the check needs the whole output. Any other verdict becomes an error naming `needs`, the thing that
+ * cannot be checked. Kinds not listed do not read the output (exit-code and the trajectory checks).
+ */
+interface CutOutputRule {
+  keeps: "pass" | "fail" | null;
+  needs: (value: unknown) => string;
+}
+
+const CUT_OUTPUT_RULES: Partial<Record<AssertionType, CutOutputRule>> = {
+  contains: { keeps: "pass", needs: (v) => `whether the rest contains ${quote(String(v))}` },
+  icontains: { keeps: "pass", needs: (v) => `whether the rest contains ${quote(String(v))} (any case)` },
+  regex: { keeps: "pass", needs: (v) => `whether the rest matches ${String(v)}` },
+  "min-length": { keeps: "pass", needs: () => "its full length" },
+  "not-contains": { keeps: "fail", needs: (v) => `the absence of ${quote(String(v))}` },
+  "not-regex": { keeps: "fail", needs: (v) => `the absence of a match for ${String(v)}` },
+  "max-length": { keeps: "fail", needs: () => "its full length" },
+  "no-em-dash": { keeps: null, needs: () => "the absence of em dashes" },
+  "british-english": { keeps: null, needs: () => "the absence of American spellings" },
+  equals: { keeps: null, needs: () => "equality with the expected value" },
+  "is-json": { keeps: null, needs: () => "whether it is valid JSON" },
+  "json-schema": { keeps: null, needs: () => "the JSON schema" },
+  retrieval: { keeps: null, needs: () => "the retrieved results" },
+  "llm-rubric": { keeps: null, needs: () => "the rubric" },
+  "stale-fact": { keeps: "fail", needs: () => "the absence of stale values" },
+  "privacy-leak": { keeps: "fail", needs: () => "the absence of personal data" },
+};
+
+/**
+ * True when a pattern can look past the end of its match (a lookahead, \b, \B or $), so a match in the part that
+ * was read might not be a match in the whole output, and the absence of one might not hold either. Errs on the
+ * side of true: an escaped "$" also counts.
+ */
+export function looksPastMatch(pattern: string): boolean {
+  return /\(\?[=!]|\\[bB]|\$/.test(pattern);
+}
+
+function formatBytes(bytes: number): string {
+  const mb = 1024 * 1024;
+  if (bytes % mb === 0) return `${bytes / mb} MB`;
+  if (bytes % 1024 === 0) return `${bytes / 1024} KB`;
+  return `${bytes} bytes`;
+}
+
+/** Evaluates a check on an output that was cut at `cutAt` bytes, keeping only verdicts the missing part cannot change. */
+async function checkCutOutput(a: Assertion, ctx: AssertionContext, cutAt: number): Promise<Verdict> {
+  const rule = CUT_OUTPUT_RULES[a.type];
+  if (rule === undefined) return checkWholeOutput(a, ctx);
+  const cut = `output was cut at ${formatBytes(cutAt)}`;
+  const isPattern = (a.type === "regex" || a.type === "not-regex") && typeof a.value === "string";
+  if (isPattern && looksPastMatch(a.value as string)) {
+    return error(`${cut} and the pattern ${a.value as string} looks past its match (lookahead, \\b or $), so it cannot be checked`);
+  }
+  if (rule.keeps === null) return error(`${cut}, so ${rule.needs(a.value)} cannot be checked`);
+  const v = await checkWholeOutput(a, ctx);
+  if (v.status !== "pass" && v.status !== "fail") return v;
+  if (v.status !== rule.keeps) return error(`${cut}, so ${rule.needs(a.value)} cannot be checked`);
+  return { ...v, message: `${v.message} (in the first ${formatBytes(cutAt)}; the rest was cut)` };
+}
 
 async function check(a: Assertion, ctx: AssertionContext): Promise<Verdict> {
+  return ctx.outputCutAtBytes === undefined ? checkWholeOutput(a, ctx) : checkCutOutput(a, ctx, ctx.outputCutAtBytes);
+}
+
+async function checkWholeOutput(a: Assertion, ctx: AssertionContext): Promise<Verdict> {
   const { output } = ctx;
   const v = a.value;
   const needString = (): Verdict | null => (typeof v === "string" ? null : error(`"${a.type}" needs a string value`));

@@ -94,8 +94,8 @@ describe("parseRetrievalOutput", () => {
     for (const stdout of hostile) {
       const started = performance.now();
       expect(parseRetrievalOutput(stdout).ok).toBe(false);
-      // Generous budget so slow CI machines do not flake; quadratic parsing took tens of seconds here.
-      expect(performance.now() - started).toBeLessThan(2500);
+      // Generous budget so slow or busy CI machines do not flake (a run took 2.6 s); quadratic parsing took tens of seconds.
+      expect(performance.now() - started).toBeLessThan(10_000);
     }
   }, 30_000);
 

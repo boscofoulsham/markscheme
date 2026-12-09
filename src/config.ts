@@ -226,9 +226,18 @@ const judgeObjectSchema = z.strictObject({
   spec: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-haiku-5-5" }).min(1).optional(),
   calibration: z.string({ error: "expected a path to a calibration.json file or a directory of them" }).min(1).optional(),
   require_calibration: z
-    .union([z.literal(true), z.strictObject({ min_tpr: unitInterval.optional(), min_tnr: unitInterval.optional() })], {
-      error: "expected true or { min_tpr, min_tnr }",
-    })
+    .union(
+      [
+        z.literal(true),
+        z.strictObject({
+          min_tpr: unitInterval.optional(),
+          min_tnr: unitInterval.optional(),
+          // Trust a calibration made from recorded verdicts (calibrate --verdicts); by default only live ones count.
+          allow_recorded: z.boolean({ error: "expected true or false" }).optional(),
+        }),
+      ],
+      { error: "expected true or { min_tpr, min_tnr, allow_recorded }" },
+    )
     .optional(),
   // A stronger judge asked once when the first judge cannot decide (see withEscalation in src/judge/index.ts).
   escalate_to: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-sonnet-5-5" }).trim().min(1, { error: "must not be empty" }).optional(),
@@ -438,6 +447,7 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
       if (req !== true) {
         if (req.min_tpr !== undefined) cal.minTpr = req.min_tpr;
         if (req.min_tnr !== undefined) cal.minTnr = req.min_tnr;
+        if (req.allow_recorded === true) cal.allowRecorded = true;
       }
       config.calibration = cal;
     }

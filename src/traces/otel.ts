@@ -1,10 +1,12 @@
 // OTel GenAI spans, from flat JSONL lines or OTLP/JSON resourceSpans envelopes, normalised to TraceSpan.
-// Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0).
+// Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0). One exception: a span
+// with gen_ai.tool.name and no gen_ai.operation.name counts as a tool call, with a problem noting the missing name.
+// Some emitters leave the operation name out, and ignoring their tool spans would let tool-not-called pass.
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { count, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolArgs, resultText, tokenCount, TOO_DEEP_MARKER, type JsonRecord } from "./json.ts";
+import { count, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolArgs, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, type JsonRecord } from "./json.ts";
 
 /** A normalised span and the trace it belongs to. */
 export interface ParsedSpan {
@@ -24,6 +26,16 @@ const KIND_BY_OPERATION: Record<string, SpanKind> = {
 
 export function kindForOperation(operation: string | undefined): SpanKind {
   return (operation !== undefined && Object.hasOwn(KIND_BY_OPERATION, operation) ? KIND_BY_OPERATION[operation] : undefined) ?? "other";
+}
+
+/**
+ * The span's kind: from gen_ai.operation.name, or "tool" when that is missing and gen_ai.tool.name is set. In the
+ * second case a problem is added, so the guess shows in the check details.
+ */
+function kindOfSpan(operation: string | undefined, toolName: string | undefined, problems: string[]): SpanKind {
+  if (operation !== undefined || toolName === undefined) return kindForOperation(operation);
+  problems.push(`span has gen_ai.tool.name "${truncateText(toolName, 100)}" but no gen_ai.operation.name, so it was counted as a call to that tool`);
+  return "tool";
 }
 
 /** True when a parsed JSON line looks like an OTLP/JSON envelope. */
@@ -76,7 +88,7 @@ export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { s
 export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string, problems: string[] = []): ParsedSpan {
   const attrs = readAttributes(raw.attributes);
   const operation = nonEmptyString(attrs["gen_ai.operation.name"]);
-  const kind = kindForOperation(operation);
+  const kind = kindOfSpan(operation, nonEmptyString(attrs["gen_ai.tool.name"]), problems);
   const name = nonEmptyString(raw.name) ?? operation ?? "span";
   const span: TraceSpan = {
     id: nonEmptyString(raw.span_id ?? raw.spanId) ?? fallbackSpanId,
