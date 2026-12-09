@@ -11,9 +11,10 @@
 #
 # The files may come from a job that ran agent code, so they are checked first: score.json must be a shields.io
 # endpoint badge and results.json a markscheme results file. report.html must begin with the exact header markscheme
-# writes (with its Content-Security-Policy), and its tags after that must have the plain shape markscheme writes and
-# none of REPORT_FORBIDDEN (scripts, event attributes, http-equiv, frames, forms and the like). The action renders the
-# report again from results.json before it calls this script, so these checks are a second line of defence.
+# writes (with its Content-Security-Policy). After that header, every tag must be one markscheme's renderer
+# (src/report) writes: an allowed element, allowed attributes, plain values, and links only to the report's own
+# sections. The action renders the report again from results.json before it calls this script, so these checks are a
+# second line of defence.
 # The token reaches git through its environment (GIT_CONFIG_*), never on a command line, where other processes could
 # see it. Global and system git config are ignored, so a hook or proxy written there earlier in the job has no effect.
 set -euo pipefail
@@ -54,18 +55,29 @@ if [ ! -f "$tmp/score.json" ]; then
   exit 1
 fi
 
-# A markscheme report escapes every "<", ">", "&" and quote in the run data it shows, and its own text has no "<", so
-# after its fixed header each raw "<" starts a tag markscheme wrote. The checks below look at those tags only. Case
-# text is shown as text, and a report whose cases mention "onclick=", or hold a whole report as markscheme's own
-# self-eval does, must still be accepted.
+# A markscheme report escapes every "<", ">", "&" and quote in the run data it shows, and its own text and stylesheet
+# have no "<", so after its fixed header each raw "<" starts a tag markscheme wrote. The checks below look at those
+# tags only. Case text is shown as text, and a report whose cases mention "onclick=", or hold a whole report as
+# markscheme's own self-eval does, must still be accepted.
 REPORT_MAX_BYTES=$((20 * 1024 * 1024))
-# One tag on one line: a name, then attributes, each either bare or with a value in double quotes that holds no
-# quote, "<" or ">". Quotes, "=" and "<" appear nowhere else. A browser ends such a tag at the same ">", so no
-# attribute can hide from the next check inside a value.
-REPORT_TAG_SHAPE='<[^<>"'"'"'=]*(="[^"<>]*"[^<>"'"'"'=]*)*>'
-# Never in a tag: scripts, frames, objects, forms, a base address, an http-equiv (the header holds the only two),
-# event attributes (after a space, a slash or a quote, as browsers read them) and javascript: links.
-REPORT_FORBIDDEN='<script|<iframe|<object|<embed|<form|<base|srcdoc|http-equiv|javascript:|[[:space:]/"'"'"']on[a-z]+[[:space:]]*='
+# Allowlists: what src/report writes after the header, and nothing else. tests/publish-report.test.ts renders real
+# reports and fails if the renderer writes an element, attribute or link that is not listed here, or if a name listed
+# here is never written. Keep them in step with src/report.
+#   Elements, opening or closing. After the header, markscheme writes head and html only as closing tags.
+REPORT_ELEMENTS='a|body|caption|dd|details|div|dl|dt|footer|h1|h2|h3|head|header|html|li|main|meta|nav|p|pre|section|span|strong|style|summary|table|tbody|td|th|thead|title|tr|ul'
+#   Attribute names. No event attributes, src, style, action, srcdoc, http-equiv or charset.
+REPORT_ATTRIBUTES='aria-label|aria-labelledby|class|content|href|id|name|open|scope|tabindex'
+#   The only links markscheme writes: the skip link and the section menu, all to a section of the same page.
+REPORT_LINK_TARGETS='main|summary|reliability|retrieval|calibration|cases|methodology'
+# One tag on one line, written as markscheme writes it: a lower-case name, then attributes, each after one space,
+# either bare or with a value in double quotes that holds no quote, "<" or ">"; a closing tag has no attributes. A
+# browser ends such a tag at the same ">", so no attribute can hide from the later checks inside a value.
+REPORT_TAG_SHAPE='<[a-z][a-z0-9]*( [a-z][a-z-]*(="[^"<>]*")?)*>|</[a-z][a-z0-9]*>'
+# One attribute as the shape allows it, so grep -o lists a tag's attributes one per line.
+REPORT_ATTRIBUTE=' [a-z][a-z-]*(="[^"]*")?'
+# Every attribute value markscheme writes is a class, an id, a number, a section link or the viewport setting, so it
+# holds only letters, digits, spaces, "-", ",", "=" and "#": no ":", "/", "&", "(" or quote of any kind.
+REPORT_PLAIN_ATTRIBUTE=' [a-z][a-z-]*(="[A-Za-z0-9 ,=#-]*")?'
 
 refuse_report() {
   echo "::error::report.html is not a markscheme report ($1), so nothing was published."
@@ -82,11 +94,19 @@ report_grep() {
   return "$status"
 }
 
+# Like report_grep, but writes the selected lines (or the matched parts, with -o) to the file named first.
+report_extract() {
+  local out="$1" status=0
+  shift
+  LC_ALL=C grep -a "$@" > "$out" || status=$?
+  if [ "$status" -gt 1 ]; then refuse_report "it could not be read"; fi
+}
+
 # Refuses $1 unless it is a markscheme report. Bounded work: the size is checked before any read, and every other
-# check is one pass over the file or its tags. Called outside any condition, so set -e stops the script on any
-# failed command.
+# check is one grep pass over the file, its tags or their attributes, each no larger than the file. Called outside any
+# condition, so set -e stops the script on any failed command.
 check_report() {
-  local html="$1" work header_bytes status=0
+  local html="$1" work header_bytes
   if [ "$(wc -c < "$html")" -gt "$REPORT_MAX_BYTES" ]; then refuse_report "it is larger than 20 MB"; fi
   work="$(mktemp -d)"
   # The exact first bytes of every markscheme report: REPORT_HEADER in src/report/index.ts. Keep the two in step.
@@ -104,16 +124,33 @@ REPORT_HEADER
     refuse_report "it does not begin with the exact header markscheme writes, Content-Security-Policy included"
   fi
   tail -c +"$((header_bytes + 1))" -- "$html" > "$work/body"
-  # Every "<" to the next ">" on its line, one per line, read as text (-a) for the same reason as in report_grep. A
-  # tag left open at the end of a line has no ">" and so fails the shape check, which stops a tag from hiding
-  # attributes on the lines after it.
-  LC_ALL=C grep -aoE '<[^>]*>?' -- "$work/body" > "$work/tags" || status=$?
-  if [ "$status" -gt 1 ]; then refuse_report "it could not be read"; fi
-  if report_grep -vxE -- "$REPORT_TAG_SHAPE" "$work/tags"; then
-    refuse_report "it has a tag markscheme does not write, for example with an unquoted value or split over lines"
+  # Every "<" to the next ">" on its line, one per line. A tag left open at the end of a line has no ">" and so fails
+  # the shape check, which stops a tag from hiding attributes on the lines after it.
+  report_extract "$work/tags" -oE '<[^>]*>?' -- "$work/body"
+  # In the C locale, [:print:] is the space and the visible ASCII characters, so this finds tabs, carriage returns,
+  # NUL and other control bytes, and every byte of a no-break space or any other non-ASCII character.
+  if report_grep -- '[^[:print:]]' "$work/tags"; then
+    refuse_report "a tag holds a control character, a no-break space or another character outside printable ASCII"
   fi
-  if report_grep -Ei -- "$REPORT_FORBIDDEN" "$work/tags"; then
-    refuse_report "a tag holds a script, an event attribute, a javascript: link, srcdoc, http-equiv, or is a frame, object, embed, form or base element"
+  if report_grep -vxE -- "$REPORT_TAG_SHAPE" "$work/tags"; then
+    refuse_report "a tag does not have the shape markscheme writes, for example an unquoted value, a comment or a tag split over lines"
+  fi
+  if report_grep -vE -- "^</?(${REPORT_ELEMENTS})[ >]" "$work/tags"; then
+    refuse_report "it has an element markscheme never writes, for example a link element, a frame, a form or a script"
+  fi
+  report_extract "$work/attributes" -oE -- "$REPORT_ATTRIBUTE" "$work/tags"
+  if report_grep -vE -- "^ (${REPORT_ATTRIBUTES})(=|$)" "$work/attributes"; then
+    refuse_report "a tag has an attribute markscheme never writes, for example an event attribute, src or style"
+  fi
+  report_extract "$work/links" -E -- '^ href(=|$)' "$work/attributes"
+  if report_grep -vxE -- " href=\"#(${REPORT_LINK_TARGETS})\"" "$work/links"; then
+    refuse_report "a link goes somewhere other than a section of the report, the only links markscheme writes"
+  fi
+  if report_grep -F -- '&' "$work/attributes"; then
+    refuse_report "an attribute value holds a character reference such as &#58;, which markscheme never writes in a tag"
+  fi
+  if report_grep -vxE -- "$REPORT_PLAIN_ATTRIBUTE" "$work/attributes"; then
+    refuse_report "an attribute value holds a character other than the letters, digits, spaces, \"-\", \",\", \"=\" and \"#\" markscheme writes there"
   fi
 }
 
