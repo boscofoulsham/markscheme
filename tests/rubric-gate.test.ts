@@ -101,12 +101,14 @@ describe("loadCalibrationGate", () => {
       reason: "calibration below threshold: test TNR 0.95 is under 0.96 (test split: 20 passes, 20 fails)",
     });
     expect(loadCalibrationGate({ path: "c.json" }, low).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
+    // A TNR left out while the counts hold 20 human fails is a file that disagrees with itself, whatever the minimums.
     const undefinedTnr = dirWith({ "c.json": report({}, { tnr: null }) });
-    expect(loadCalibrationGate({ path: "c.json", minTnr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual({
+    const inconsistent = {
       ok: false,
-      reason: "calibration below threshold: test TNR is undefined (no human fails in the test split), minimum 0.50 (test split: 20 passes, 20 fails)",
-    });
-    expect(loadCalibrationGate({ path: "c.json", minTpr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
+      reason: "the calibration file does not agree with itself: its test TNR is missing but its counts give 0.900 (re-run markscheme calibrate)",
+    };
+    expect(loadCalibrationGate({ path: "c.json", minTnr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual(inconsistent);
+    expect(loadCalibrationGate({ path: "c.json", minTpr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual(inconsistent);
   });
 
   it("reads every .json file in a directory and picks the newest report for the rubric and judge", () => {

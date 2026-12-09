@@ -35,7 +35,7 @@ About 45% of the items have a defect. Some defects are obvious and some are smal
 | `verdicts-partial.jsonl` | Judge verdicts recorded with `rubric-partial.md`. 45 pass, 115 fail. |
 | `calibration-partial.json` | The report for `rubric-partial.md` and `verdicts-partial.jsonl`. |
 | `recording/` | The prompt each judge session received and the list of item ids in each batch. |
-| `gated.yml` | A suite that shows the CI gate refusing both reports. |
+| `gated.yml` | A suite that shows the CI gate refusing a calibration made with a different judge, and a rubric with no calibration. To see the gate refuse a report on its numbers, run `node scripts/gate-check.ts` on `calibration-ungrounded.json` (no better than chance) or on `calibration-partial.json` with `--min-tpr 0.8` (TPR 0.50 is under the minimum). |
 
 ## Where the verdicts came from
 

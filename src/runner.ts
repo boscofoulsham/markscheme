@@ -81,6 +81,17 @@ interface CappedOutput {
   truncated(): boolean;
 }
 
+/** The length of the longest prefix of buf that does not end inside a UTF-8 character. */
+export function completeUtf8Length(buf: Buffer): number {
+  let start = buf.length - 1;
+  // Step back over continuation bytes (10xxxxxx), at most three, to the lead byte of the last character.
+  while (start >= 0 && buf.length - start <= 4 && (buf[start]! & 0xc0) === 0x80) start--;
+  if (start < 0) return buf.length;
+  const lead = buf[start]!;
+  const needed = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  return buf.length - start < needed ? start : buf.length;
+}
+
 function cappedOutput(maxBytes: number): CappedOutput {
   const chunks: Buffer[] = [];
   let kept = 0;
@@ -94,7 +105,11 @@ function cappedOutput(maxBytes: number): CappedOutput {
       chunks.push(part);
       kept += part.length;
     },
-    text: () => Buffer.concat(chunks).toString("utf8"),
+    // A cut can fall inside a multi-byte character: drop that partial character rather than decode it as U+FFFD.
+    text: () => {
+      const all = Buffer.concat(chunks);
+      return (truncated ? all.subarray(0, completeUtf8Length(all)) : all).toString("utf8");
+    },
     truncated: () => truncated,
   };
 }

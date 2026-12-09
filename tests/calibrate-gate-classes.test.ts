@@ -71,10 +71,23 @@ describe("calibration gate: both classes in the test split", () => {
     });
   });
 
-  it("measures chance from the counts, so a report that leaves a rate out cannot dodge the check", () => {
+  it("refuses a report that leaves a rate out while its counts give one, so it cannot dodge the chance check", () => {
     const hidden = report({ tp: 10, fn: 0, tn: 0, fp: 10 });
     hidden.metrics.test = { ...hidden.metrics.test, tnr: null };
-    expect(check(hidden)).toEqual({ ok: false, reason: "the judge does no better than chance on the test split (TPR 1.00 + TNR 0.00 is not above 1)" });
+    expect(check(hidden)).toEqual({
+      ok: false,
+      reason: "the calibration file does not agree with itself: its test TNR is missing but its counts give 0.000 (re-run markscheme calibrate)",
+    });
+  });
+
+  it("refuses counts that do not add up to n, and more unknown verdicts than items", () => {
+    const short = report({ tp: 10, fn: 0, tn: 10, fp: 0 });
+    short.metrics.test = { ...short.metrics.test, n: 25 };
+    expect(check(short).ok).toBe(false);
+    expect((check(short) as { reason: string }).reason).toMatch(/add up to 20, not n 25/);
+    const unknowns = report({ tp: 10, fn: 0, tn: 10, fp: 0 });
+    unknowns.metrics.test = { ...unknowns.metrics.test, unknown: 21 };
+    expect((check(unknowns) as { reason: string }).reason).toMatch(/21 unknown verdicts on 20 test items/);
   });
 });
 

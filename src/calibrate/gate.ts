@@ -96,17 +96,29 @@ function countedRates(report: CalibrationReport): { TPR: number | null; TNR: num
 }
 
 /**
- * Null when the test TPR and TNR agree with the confusion counts in the same file, else the reason. A missing rate is
- * left to the class checks and the minimum checks.
+ * Null when the test TPR and TNR agree with the confusion counts in the same file, else the reason. A rate must be
+ * missing exactly when its class has no items, and the counts must add up: tp + fn + tn + fp is the number of test
+ * items judged, and unknown verdicts are part of those (an unknown counts as a fail), so unknown is at most n.
  */
 function inconsistentRates(report: CalibrationReport): string | null {
+  const t = report.metrics.test;
+  const disagree = `the calibration file does not agree with itself`;
+  const counts = [t.tp, t.fn, t.tn, t.fp, t.unknown, t.n];
+  if (!counts.every((x) => Number.isInteger(x) && x >= 0)) return `${disagree}: its test counts are not whole numbers of 0 or more (re-run markscheme calibrate)`;
+  if (t.tp + t.fn + t.tn + t.fp !== t.n) {
+    return `${disagree}: its test counts (tp ${t.tp}, fn ${t.fn}, tn ${t.tn}, fp ${t.fp}) add up to ${t.tp + t.fn + t.tn + t.fp}, not n ${t.n} (re-run markscheme calibrate)`;
+  }
+  if (t.unknown > t.n) return `${disagree}: it has ${t.unknown} unknown verdicts on ${t.n} test items (re-run markscheme calibrate)`;
   const expected = countedRates(report);
-  const stored = { TPR: report.metrics.test.tpr, TNR: report.metrics.test.tnr };
+  const stored = { TPR: t.tpr, TNR: t.tnr };
   for (const name of ["TPR", "TNR"] as const) {
     const a = expected[name];
     const b = stored[name];
-    if (a !== null && b !== null && Math.abs(a - b) > 1e-9) {
-      return `the calibration file does not agree with itself: its test ${name} is ${b} but its counts give ${a.toFixed(3)} (re-run markscheme calibrate)`;
+    if (a === null && b === null) continue;
+    if (a === null || b === null || Math.abs(a - b) > 1e-9) {
+      const given = b === null ? "missing" : String(b);
+      const counted = a === null ? "no rate (that class has no items)" : a.toFixed(3);
+      return `${disagree}: its test ${name} is ${given} but its counts give ${counted} (re-run markscheme calibrate)`;
     }
   }
   return null;

@@ -242,13 +242,13 @@ export async function evaluateTrajectory(a: { type: AssertionType; value?: unkno
   return withTraceNotes(withTraceErrors(parsed.spec, v, traceErrors), ctx.traceNotes ?? []);
 }
 
-/** Trace errors for check details: at most MAX_DETAIL_TRACE_ERRORS, plus traceErrorCount when some are left out. */
 /** Notes (such as repeated spans dropped) go into details only: they never change the verdict. */
 function withTraceNotes(v: Verdict, notes: readonly string[]): Verdict {
   if (notes.length === 0) return v;
   return { ...v, details: { ...v.details, traceNotes: notes.slice(0, MAX_DETAIL_TRACE_ERRORS) } };
 }
 
+/** Trace errors for check details: at most MAX_DETAIL_TRACE_ERRORS, plus traceErrorCount when some are left out. */
 function traceErrorDetails(traceErrors: readonly string[]): { traceErrors: string[]; traceErrorCount?: number } {
   const shown = traceErrors.slice(0, MAX_DETAIL_TRACE_ERRORS);
   return shown.length < traceErrors.length ? { traceErrors: shown, traceErrorCount: traceErrors.length } : { traceErrors: shown };
