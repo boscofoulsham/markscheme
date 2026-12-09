@@ -9,6 +9,23 @@ import { STYLES } from "./styles.ts";
 
 export { escapeHtml } from "./html.ts";
 
+/**
+ * The exact first bytes of every report. scripts/publish-badge.sh refuses to publish a report that does not begin with
+ * these bytes, so keep the two in step (tests/publish-report.test.ts checks that they match).
+ *
+ * Two Content-Security-Policy elements, because a browser enforces every policy it is given. The first blocks scripts
+ * and every load except inline styles. The second covers what default-src does not: where a form may be sent
+ * (form-action) and the base address of links (base-uri). frame-src repeats default-src for frames, so a frame stays
+ * blocked even if the first policy is ever loosened.
+ */
+export const REPORT_HEADER = `<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="form-action 'none'; base-uri 'none'; frame-src 'none'">
+`;
+
 export function renderHtmlReport(run: RunResult, extras?: { calibrations?: CalibrationReport[] }): string {
   const calibrations = extras?.calibrations ?? [];
   const body = [
@@ -19,12 +36,7 @@ export function renderHtmlReport(run: RunResult, extras?: { calibrations?: Calib
     renderCases(run),
     renderMethodology(),
   ].join("\n");
-  return `<!DOCTYPE html>
-<html lang="en-GB">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+  return `${REPORT_HEADER}<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(`${run.suite} - markscheme report`)}</title>
 <style>${STYLES}</style>
 </head>
