@@ -223,6 +223,12 @@ export interface CaseResult {
   usage?: Usage;
   /** v2: trace files read for this case (all attempts): relative to the suite folder, else to the results folder, else the file name with a note. Never absolute. */
   traceFiles?: string[];
+  /**
+   * v2: true when the agent printed more than the output cap (10 MB), so `output` holds only the first part. Checks
+   * that need the whole output report an error. Absent when the output was complete. With repeat > 1 this is the
+   * first attempt; each attempt carries its own flag.
+   */
+  outputTruncated?: boolean;
 }
 
 export interface AttemptResult {
@@ -241,6 +247,8 @@ export interface AttemptResult {
   passed: boolean | null;
   usage?: Usage;
   traceFiles?: string[];
+  /** v2: true when this attempt's output was cut at the output cap (see CaseResult.outputTruncated). */
+  outputTruncated?: boolean;
 }
 
 /** Token, cost and latency accounting. Costs are estimates from an editable price table. */
