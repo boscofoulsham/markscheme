@@ -389,7 +389,7 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 
 ### Trajectory assertions
 
-These need traces for the case, from `traces:` or from the agent. A case with no readable traces gets an `error` with a message, never a pass. In tool names, `*` is allowed only at the end, as a prefix wildcard (`cancel_*`). Names match case-sensitively, so `cancel_*` does not match `Cancel_order`. An OTel span with `gen_ai.tool.name` but no `gen_ai.operation.name` counts as a tool call, and the check notes the missing operation name.
+These need traces for the case, from `traces:` or from the agent. A case with no readable traces gets an `error` with a message, never a pass. In tool names, `*` is allowed only at the end, as a prefix wildcard (`cancel_*`). Names match case-sensitively, so `cancel_*` does not match `Cancel_order`. Known `gen_ai.operation.name` values match in any letter case, so `EXECUTE_TOOL` is a tool call. An OTel span with `gen_ai.tool.name` and a missing or unknown operation name (such as `tool_call`) counts as a tool call, and it is reported like an unreadable trace line, naming the operation. A span sent twice, with the same trace id and span id, is counted once. If the two copies differ, the first is kept and the clash is reported like an unreadable trace line.
 
 | Type | Value | Passes when |
 |---|---|---|
