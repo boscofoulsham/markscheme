@@ -6,6 +6,7 @@ import { z } from "zod";
 import { UsageError } from "../errors.ts";
 import type { LabelRecord, Trace, TraceSpan } from "../types.ts";
 import { loadTraces } from "../traces/index.ts";
+import { canonicalJson, nestedTooDeep } from "../traces/json.ts";
 import { LABEL_SCHEMA, parseLabels } from "./labels.ts";
 
 export interface ReviewStep {
@@ -108,7 +109,8 @@ function describeSpan(span: TraceSpan): ReviewStep {
   if (span.kind === "tool") {
     const lines: string[] = [];
     if (span.tool?.args !== undefined) {
-      const args = typeof span.tool.args === "string" ? span.tool.args : JSON.stringify(span.tool.args);
+      // canonicalJson is depth-capped, so hostile, deeply nested arguments cannot overflow the stack.
+      const args = typeof span.tool.args === "string" ? span.tool.args : nestedTooDeep(span.tool.args) ? canonicalJson(span.tool.args) : JSON.stringify(span.tool.args);
       lines.push(`Arguments: ${args.length > MAX_ARGS_CHARS ? `${args.slice(0, MAX_ARGS_CHARS)}[truncated]` : args}`);
     }
     if (span.tool?.result !== undefined) lines.push(`Result: ${span.tool.result}`);
