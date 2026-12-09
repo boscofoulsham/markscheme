@@ -176,6 +176,7 @@ With no API key this prints `FAILED` and exits with code 1:
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
   - judge required but 1 judged check was skipped (judge anthropic:claude-haiku-5-5 unavailable)
+  results written to .markscheme
 ```
 
 That is the point: a check that did not run is never a pass.
@@ -194,7 +195,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like): 81
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above (plus two lines saying which items became few-shot examples) and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -208,6 +209,7 @@ The first prints the regression report and exits with code 1. The second runs tr
 ```text
 markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
   deterministic 100%, judged n/a; 25 pass, 0 fail, 0 error, 0 skipped
+  results written to .markscheme/traces-demo
 ```
 
 ### 8. Score agent hand-offs (the weekly report)
@@ -338,6 +340,15 @@ Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JU
 
 With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL into the directory in `MARKSCHEME_TRACES_DIR`, that attempt's trajectory checks and usage numbers come from it. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces.
 
+**Trace format.** One JSON object per line, one line per span, in the OTel GenAI shape below (the same frozen shape the sibling repos emit). markscheme reads `gen_ai.operation.name` to tell LLM calls (`chat`) from tool calls (`execute_tool`) and agent spans (`invoke_agent`). For an LLM call it reads `gen_ai.request.model` and `gen_ai.usage.input_tokens` / `output_tokens`. For a tool call it reads `gen_ai.tool.name`, `gen_ai.tool.call.arguments` (a JSON string or an object) and `gen_ai.tool.call.result`. A non-null `error.type` marks an error. Times are Unix nanoseconds and are optional, but latency checks need them. camelCase keys and full OTLP/JSON `resourceSpans` files also work, and so do Claude Code transcripts (`~/.claude/projects/*/*.jsonl`).
+
+```json
+{"name":"chat claude-haiku-5-5","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","parent_span_id":null,"start_time_unix_nano":1796810400000000000,"end_time_unix_nano":1796810401200000000,"attributes":{"gen_ai.operation.name":"chat","gen_ai.provider.name":"anthropic","gen_ai.request.model":"claude-haiku-5-5","gen_ai.usage.input_tokens":820,"gen_ai.usage.output_tokens":64}}
+{"name":"execute_tool search","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b8","parent_span_id":null,"start_time_unix_nano":1796810401300000000,"end_time_unix_nano":1796810401500000000,"attributes":{"gen_ai.operation.name":"execute_tool","gen_ai.tool.name":"search","gen_ai.tool.call.arguments":"{\"query\":\"table for two\"}","gen_ai.tool.call.result":"3 results","error.type":null}}
+```
+
+Fuller examples are in [`examples/traces`](examples/traces).
+
 Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `claude-cli[:<model>]` (a signed-in Claude Code CLI, for local runs), `mock` for tests, or `none`. See [docs/judges.md](docs/judges.md).
 
 ### Assertions
@@ -439,6 +450,16 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 | Red | Failed (also when the judge was skipped under `require_judge`) |
 | Pale blue, "(no judge)" | Passed, but at least one judged check was skipped, so the number is partial |
 | Grey, "no checks" | Nothing ran |
+
+### Labels format (error-analysis loop)
+
+`review` writes `labels.jsonl`, and `taxonomy`, `export-cases` and `calibrate` read it. You can also write it by hand: one JSON object per line.
+
+```json
+{"schema":"markscheme.label/v1","id":"case:add-task@2","input":"How do I add a task?","output":"Open Tools > New task.","label":"fail","critique":"Wrong menu path: tasks are added with the plus button.","notes":"menu path again","ts":"2026-12-09T12:00:00.000Z"}
+```
+
+`schema`, `id`, `output`, `label` (`"pass"`, `"fail"` or `null` for not yet labelled) and `ts` are required. `critique` is the one-sentence reason a failure failed: `calibrate` shows it to the judge in few-shot examples and `export-cases` turns it into the regression rubric. `notes` is your free-text open coding, which `taxonomy` groups. `input` is needed for `export-cases`. `failureModes`, `source` and `labeller` are optional. `taxonomy` only forms a group when at least `--min-count` failures (default 2) share a phrase, so a handful of labels may all come out as "unclustered"; read them yourself at that size.
 
 ## Handbacks and copy checks (loops b and c)
 
