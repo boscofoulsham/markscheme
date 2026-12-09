@@ -230,7 +230,7 @@ describe("a forged summary cannot change the result", () => {
 
   it("a candidate whose checks were all skipped reads n/a, not its stored score, in the headline", async () => {
     const t = setup();
-    const skipped = { status: "skipped" as const, score: 0, judged: true };
+    const skipped = { kind: "llm-rubric", status: "skipped" as const, score: 0, judged: true };
     const allSkipped = baseRun({ cases: [theCase("a", [skipped])], summary: { deterministic: null, judged: null, overall: 0.92, counts: { pass: 0, fail: 0, skipped: 1, error: 0 }, judgeSkipped: 0 } });
     const out: string[] = [];
     const io = { stdout: (s: string) => out.push(s), stderr: () => undefined, env: {}, cwd: t.dir };

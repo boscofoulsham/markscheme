@@ -1,7 +1,7 @@
 // results.json comes from the job that ran the agent, so rejudge takes every check's weight and judged flag from the
 // suite file and evaluates every deterministic check again from the stored output and exit code. A forged weight,
-// status or judged flag in the file changes nothing. Trajectory checks are evaluated again when rejudge can read
-// the trace files, and otherwise keep the stored status with a note.
+// status or judged flag in the file changes nothing. Trajectory checks are evaluated again on the trace files; when a
+// stored trace file cannot be found they become errors, and only a call with no trace folders keeps the stored status.
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -226,13 +226,21 @@ describe("rejudge and trajectory checks", () => {
     expect(twice.run.cases[0]?.checks[1]?.message).toBe(`no call matches (${FROM_RESULTS_NOTE})`);
   });
 
-  it("keeps the stored status when a stored trace path points outside the suite and results folders", async () => {
+  it("turns a forged pass into an error when a stored trace path points outside the suite and results folders", async () => {
     const { dir, config, run } = await tracedRun();
     forgePass(run);
     (run.cases[0] as { traceFiles: string[] }).traceFiles = ["../elsewhere/trace.jsonl"];
-    const { run: rejudged, fromResults } = await rejudgeRun(run, config, { judge: NO_JUDGE, requireJudge: false, traceDirs: { suite: dir, results: join(dir, "eval") } });
-    expect(fromResults).toBe(1);
-    expect(rejudged.cases[0]?.checks[1]?.message).toContain(FROM_RESULTS_NOTE);
+    const { run: rejudged, fromResults, notCheckedAgain } = await rejudgeRun(run, config, { judge: NO_JUDGE, requireJudge: false, traceDirs: { suite: dir, results: join(dir, "eval") } });
+    expect([fromResults, notCheckedAgain]).toEqual([0, 1]);
+    expect(rejudged.cases[0]?.checks[1]).toEqual({
+      id: "case:t/tool-not-called#1",
+      kind: "tool-not-called",
+      status: "error",
+      score: 0,
+      weight: 1,
+      judged: false,
+      message: `rejudge could not read this attempt's trace files again, so the check did not run: the stored trace file "../elsewhere/trace.jsonl" is not a trace file inside the suite folder or the results folder`,
+    });
   });
 
   it("turns a stored skipped trajectory status into an error, since only judged checks are skipped", async () => {
@@ -298,8 +306,12 @@ describe("resolveStoredTrace", () => {
     forgePass(run);
     const files = run.cases[0]?.traceFiles as string[];
     (run.cases[0] as { traceFiles: string[] }).traceFiles = Array.from({ length: MAX_TRACE_FILES_PER_ATTEMPT + 1 }, () => files[0] as string);
-    const { fromResults } = await rejudgeRun(run, config, { judge: NO_JUDGE, requireJudge: false, traceDirs: { suite: dir, results: join(dir, "eval") } });
-    expect(fromResults).toBe(1);
+    const { run: rejudged, fromResults, notCheckedAgain } = await rejudgeRun(run, config, { judge: NO_JUDGE, requireJudge: false, traceDirs: { suite: dir, results: join(dir, "eval") } });
+    expect([fromResults, notCheckedAgain]).toEqual([0, 1]);
+    expect(rejudged.cases[0]?.checks[1]).toMatchObject({
+      status: "error",
+      message: `rejudge could not read this attempt's trace files again, so the check did not run: results.json lists ${MAX_TRACE_FILES_PER_ATTEMPT + 1} trace files for this attempt, more than the ${MAX_TRACE_FILES_PER_ATTEMPT} rejudge reads`,
+    });
   });
 });
 

@@ -162,9 +162,9 @@ describe("unscored cases", () => {
   function judgeSkipped(): { base: RunResult; cand: RunResult } {
     const ids = Array.from({ length: 8 }, (_, i) => `judged-${i}`);
     const det = Array.from({ length: 4 }, (_, i) => theCase(`det-${i}`, [pass]));
-    const base = baseRun({ cases: [...det, ...ids.map((id) => theCase(id, [{ ...pass, judged: true }]))] });
+    const base = baseRun({ cases: [...det, ...ids.map((id) => theCase(id, [{ ...pass, kind: "llm-rubric", judged: true }]))] });
     const cand = baseRun({
-      cases: [...det, ...ids.map((id) => theCase(id, [{ status: "skipped", score: 0, judged: true }]))],
+      cases: [...det, ...ids.map((id) => theCase(id, [{ kind: "llm-rubric", status: "skipped", score: 0, judged: true }]))],
       summary: { ...baseRun().summary, judgeSkipped: 8 },
     });
     return { base, cand };
