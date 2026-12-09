@@ -216,7 +216,7 @@ export interface CaseResult {
   reliability?: CaseReliability;
   /** v2: tokens, estimated cost and latency, from traces (summed over attempts). */
   usage?: Usage;
-  /** v2: trace files read for this case (all attempts). */
+  /** v2: trace files read for this case (all attempts): relative to the suite folder, else to the results folder, else the file name with a note. Never absolute. */
   traceFiles?: string[];
 }
 

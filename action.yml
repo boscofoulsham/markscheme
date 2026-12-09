@@ -19,7 +19,7 @@ inputs:
     description: 'Set to "true" to fail the run when any judged check was skipped (use on the default branch).'
     default: "false"
   publish-badge:
-    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write. The push runs in the same job as the agent, so for an agent you do not trust, publish from a separate job instead (see .github/workflows/self-eval.yml).'
+    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write. The push runs in the same job as the agent, so for an agent you do not trust, publish from a separate job instead (see examples/workflows/agent-repo-v2.yml).'
     default: "false"
   publish-results:
     description: 'Set to "true" to also push results.json (every case input and output) to the badge branch, which compare-to: badge-branch needs. Off by default, because the branch is readable by anyone who can read the repository. Secret values from the environment are redacted, but check that your outputs hold nothing private before you turn this on.'
