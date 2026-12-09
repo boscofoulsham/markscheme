@@ -116,16 +116,50 @@ export async function reviewTargetProblem(path: string, force: boolean, protecte
 /** The largest existing file that --force will read to check what it is about to replace. */
 const MAX_CHECKED_BYTES = 8 * 1024 * 1024;
 
-/** A refusal when `path` holds a markscheme suite (a top-level `cases:` key) that is not a synth review file. */
+/** A map with an `id` and an `input` or `assert` key: the shape of one test case. */
+function isCaseLike(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return "id" in value && ("input" in value || "assert" in value);
+}
+
+/** The first line of a JSONL text that parses as JSON, or undefined. */
+function firstJsonLine(text: string): unknown {
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    try {
+      return JSON.parse(line);
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+function casesRefusal(path: string): string {
+  return `${path} looks like a file of test cases. synth will not replace it, even with --force. Choose another --out.`;
+}
+
+/**
+ * A refusal when `path` holds a markscheme suite (a top-level `cases:` key), a YAML list of cases, or a .jsonl file
+ * of cases, and is not a synth review file. A file that cannot be read or parsed is not refused.
+ */
 async function looksLikeSuite(path: string, size: number): Promise<string | undefined> {
   if (size > MAX_CHECKED_BYTES) return `${path} is too large to check before replacing it. Choose another --out.`;
-  let data: unknown;
+  let text: string;
   try {
-    data = parse(await readFile(path, "utf8"));
+    text = await readFile(path, "utf8");
   } catch {
     return undefined;
   }
-  if (typeof data !== "object" || data === null || Array.isArray(data) || !("cases" in data)) return undefined;
+  if (/\.jsonl$/i.test(path)) return isCaseLike(firstJsonLine(text)) ? casesRefusal(path) : undefined;
+  let data: unknown;
+  try {
+    data = parse(text);
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(data)) return data.some(isCaseLike) ? casesRefusal(path) : undefined;
+  if (typeof data !== "object" || data === null || !("cases" in data)) return undefined;
   return (data as { schema?: unknown }).schema === REVIEW_SCHEMA
     ? undefined
     : `${path} looks like a markscheme suite (it has a top-level cases: key). synth will not replace it, even with --force. Choose another --out.`;
