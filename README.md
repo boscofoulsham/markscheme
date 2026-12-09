@@ -551,6 +551,7 @@ markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-r
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
 markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
+                 [--host <address> --allow-remote]
 markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write] [--judge <spec>] [--max-modes 8]
 markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--mode <failure mode>] [--force]
 markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
