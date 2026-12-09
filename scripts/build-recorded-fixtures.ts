@@ -3,6 +3,10 @@
 //
 //   examples/synth/recorded/answers/<case id>.json  -> examples/synth/recorded/fixture.json
 //   examples/review/recorded/answer.json            -> examples/review/recorded/fixture.json
+//   examples/review/recorded-coded/answer.json      -> examples/review/recorded-coded/fixture.json   (optional)
+//
+// The hand-coded run is optional: until its answer has been recorded, it is skipped with a note and the other
+// fixtures are still built. An answer file that exists but cannot be used is an error, as for the others.
 //
 // Each answer is keyed by the sha256 of the request input that the mock judge hashes (byHash), so replaying the
 // recorded command returns each answer for its own request only. A request with no recorded answer gets an error
@@ -12,7 +16,7 @@
 // Answers are untrusted model output. Each file is size-capped and parsed with markscheme's own judge answer parser
 // (one surrounding code fence is tolerated), then checked against the request's schema. Nothing in it is executed.
 //
-// Run: node scripts/build-recorded-fixtures.ts [--synth-answers <dir>] [--review-answer <file>]
+// Run: node scripts/build-recorded-fixtures.ts [--synth-answers <dir>] [--review-answer <file>] [--coded-answer <file>]
 
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -24,7 +28,10 @@ import { parseJudgeOutput } from "../src/judge/prompt.ts";
 import type { JudgeRequest } from "../src/types.ts";
 import {
   AXIAL_ANSWER,
+  AXIAL_CODED_ANSWER,
+  AXIAL_CODED_FIXTURE,
   AXIAL_FIXTURE,
+  axialCodedRequest,
   axialRequest,
   REPO_ROOT,
   SYNTH_ANSWERS_DIR,
@@ -91,6 +98,11 @@ async function collect(pairs: ReadonlyArray<{ dumped: DumpedRequest; answerPath:
   return { recorded, problems };
 }
 
+/** True when something exists at path (a directory too: readAnswer then refuses it). */
+async function exists(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined)) !== undefined;
+}
+
 async function writeFixture(relPath: string, fixture: MockFixture): Promise<void> {
   await writeFile(join(REPO_ROOT, relPath), `${JSON.stringify(fixture, null, 2)}\n`, "utf8");
 }
@@ -101,12 +113,14 @@ async function main(argv: string[]): Promise<number> {
     options: {
       "synth-answers": { type: "string", default: join(REPO_ROOT, SYNTH_ANSWERS_DIR) },
       "review-answer": { type: "string", default: join(REPO_ROOT, AXIAL_ANSWER) },
+      "coded-answer": { type: "string", default: join(REPO_ROOT, AXIAL_CODED_ANSWER) },
     },
     strict: true,
   });
   const synth = await synthRequests();
   const axial = await axialRequest();
-  const stale = await stalePrompts([...synth, axial]);
+  const coded = await axialCodedRequest();
+  const stale = await stalePrompts([...synth, axial, coded]);
   if (stale.length > 0) {
     process.stderr.write(`These prompt files are missing or differ from what the code sends now, so answers recorded for them would not match:\n${stale.map((p) => `  ${p}\n`).join("")}`);
     return 1;
@@ -115,7 +129,10 @@ async function main(argv: string[]): Promise<number> {
   const synthDir = resolve(values["synth-answers"]);
   const synthAnswers = await collect(synth.map((dumped) => ({ dumped, answerPath: join(synthDir, `${dumped.id}.json`) })));
   const axialAnswers = await collect([{ dumped: axial, answerPath: resolve(values["review-answer"]) }]);
-  const problems = [...synthAnswers.problems, ...axialAnswers.problems];
+  const codedPath = resolve(values["coded-answer"]);
+  const codedRecorded = await exists(codedPath);
+  const codedAnswers = codedRecorded ? await collect([{ dumped: coded, answerPath: codedPath }]) : { recorded: [], problems: [] };
+  const problems = [...synthAnswers.problems, ...axialAnswers.problems, ...codedAnswers.problems];
   if (problems.length > 0) {
     process.stderr.write(`No fixture written. These answers cannot be used:\n${problems.map((p) => `  ${p}\n`).join("")}`);
     return 1;
@@ -124,6 +141,10 @@ async function main(argv: string[]): Promise<number> {
   await writeFixture(SYNTH_FIXTURE, buildFixture(synthAnswers.recorded));
   await writeFixture(AXIAL_FIXTURE, buildFixture(axialAnswers.recorded));
   process.stdout.write(`Wrote ${SYNTH_FIXTURE} (${synthAnswers.recorded.length} answers) and ${AXIAL_FIXTURE} (1 answer).\n`);
+  if (codedRecorded) {
+    await writeFixture(AXIAL_CODED_FIXTURE, buildFixture(codedAnswers.recorded));
+    process.stdout.write(`Wrote ${AXIAL_CODED_FIXTURE} (1 answer).\n`);
+  } else process.stdout.write(`Skipped ${AXIAL_CODED_FIXTURE}: no answer recorded yet at ${codedPath}.\n`);
   return 0;
 }
 
