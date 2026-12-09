@@ -1,0 +1,34 @@
+# Trajectory checks on traces the agent writes itself, for a fictional parcel-tracking agent (agent.mjs).
+# markscheme gives each attempt a fresh folder in MARKSCHEME_TRACES_DIR, under .markscheme/traces/, and the agent
+# writes an OTel GenAI span there for each tool it calls. CI runs this suite through the three-job workflow:
+# the action in mode run with defer-judge, the uploaded artefact, then mode rejudge in a fresh job, which reads the
+# trace files again from the artefact. No API key is needed: CI judges the rubric with a fixture judge.
+version: 2
+name: parcelly-agent-traces
+threshold: 1
+run:
+  command: node agent.mjs
+  timeout_ms: 10000
+
+cases:
+  - id: track
+    input: Where is my parcel?
+    assert:
+      - type: contains
+        value: Leeds depot
+      - type: tool-called
+        value: lookup_parcel
+      - type: tool-not-called
+        value: "update_*"
+      - type: llm-rubric
+        value: The reply says where the parcel is and when it will arrive.
+
+  - id: redirect
+    input: Please change the delivery address.
+    assert:
+      - type: contains
+        value: PX-1042
+      - type: tool-called
+        value: { name: update_delivery, args: { parcel: PX-1042 }, max: 1 }
+      - type: tool-not-called
+        value: "cancel_*"

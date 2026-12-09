@@ -118,6 +118,69 @@ jobs:
           test "$JUDGE_SKIPPED" = "0"
           grep -q '"judged": *true' examples/agent-suite/.markscheme/results.json
 
+  # The three-job template (examples/workflows/agent-repo-v2.yml) end to end, as the action runs it: the agent writes
+  # its own trace files in one job, the artefact carries them, and a fresh job judges them. No API key anywhere.
+  template-eval:
+    name: Template flow, eval job (defer-judge, agent-written traces)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          mode: run
+          working-directory: examples/traces-agent
+          config: markscheme.yml
+          defer-judge: "true"
+          repeat: "2"
+          artifact-name: markscheme-template-eval
+
+  template-judge:
+    name: Template flow, judge job (fresh checkout, rejudge from the artefact)
+    needs: template-eval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check that the checkout holds no results or traces
+        run: test ! -e examples/traces-agent/.markscheme
+      - uses: actions/download-artifact@v7
+        with:
+          name: markscheme-template-eval
+          path: examples/traces-agent/.markscheme
+      - id: rejudge
+        uses: ./
+        with:
+          mode: rejudge
+          working-directory: examples/traces-agent
+          config: markscheme.yml
+          # A fixture judge that passes every rubric stands in for a real one, so this job needs no key.
+          judge: mock:../../evals/self/fixtures/rubric-pass.json
+          require-judge: "true"
+          artifact-name: markscheme-template-judged
+      - name: Check that every trajectory check was read again from the agent's traces and passed
+        env:
+          PASSED: ${{ steps.rejudge.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.rejudge.outputs.judge-skipped }}
+        run: |
+          echo "passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" = "0"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("examples/traces-agent/.markscheme/results.json", "utf8"));
+            const checks = r.cases.flatMap((c) => c.checks);
+            const trajectory = checks.filter((ch) => ch.kind.startsWith("tool-"));
+            console.log(`${trajectory.length} trajectory checks, ${r.summary.counts.error} errors`);
+            if (r.summary.counts.error !== 0 || trajectory.length !== 8 || trajectory.some((ch) => ch.status !== "pass")) process.exit(1);
+          '
+
   self-eval:
     name: markscheme grades itself (evals/self)
     runs-on: ubuntu-latest

@@ -92,10 +92,10 @@ describe("action.yml modes", () => {
     expect(stdout).toContain("::warning::judge and require-judge are ignored with defer-judge");
   });
 
-  it("mode rejudge calls markscheme rejudge on .markscheme/results.json, never run, and ignores repeat and defer-judge", () => {
+  it("mode rejudge calls markscheme rejudge on .markscheme/results.json, never run, passes repeat on and ignores defer-judge", () => {
     const { args, stdout } = runStep({ MS_MODE: "rejudge", MS_JUDGE: "anthropic:claude-haiku-5-5", MS_REQUIRE_JUDGE: "true", MS_REPEAT: "3", MS_DEFER_JUDGE: "true" });
-    expect(args).toBe("rejudge --results .markscheme/results.json --config markscheme.yml --out .markscheme --judge anthropic:claude-haiku-5-5 --require-judge");
-    expect(stdout).toContain("::warning::repeat is ignored in mode rejudge");
+    expect(args).toBe("rejudge --results .markscheme/results.json --config markscheme.yml --out .markscheme --repeat 3 --judge anthropic:claude-haiku-5-5 --require-judge");
+    expect(stdout).not.toContain("::warning::");
   });
 
   it("publishes in mode publish, or with publish-badge, and only on a push to the default branch", () => {

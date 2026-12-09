@@ -331,11 +331,11 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
 | `artifact-name` | `markscheme-results` | Change it if you call the action more than once per run |
 | `github-token` | job token | Pushes the badge branch, and reads it when `compare-to` is `badge-branch` |
-| `repeat` | none | Run every case this many times to measure reliability. Empty uses the suite file |
-| `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. With `badge-branch`, the default branch must set `publish-results: "true"`. A missing baseline is a warning and skips the comparison |
+| `repeat` | none | Run every case this many times to measure reliability. Empty uses the suite file. In mode `rejudge` it is passed to `markscheme rejudge`, which refuses results from a run with a different `repeat` |
+| `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. With `badge-branch`, the default branch must set `publish-results: "true"`. A missing baseline, or a badge branch that does not exist yet, is a warning and skips the comparison. So is an invalid `badge-branch` name or a badge branch that cannot be read, except under `fail-on-regression` `significant` or `any`, where they fail the step. For an agent you do not trust, set it only in mode `rejudge` |
 | `fail-on-regression` | `none` | With `compare-to`: `none`, `significant` or `any` |
 | `allow-missing` | `false` | With `compare-to` and `fail-on-regression` `significant` or `any`: set to `"true"` so baseline cases missing from this run do not fail the comparison (use it when you removed cases on purpose). They are still listed as a warning |
-| `mode` | `run` | `run` runs the suite. `rejudge` judges the `results.json` of an earlier run and runs no agent code. `publish` pushes the files to the badge branch and does nothing else |
+| `mode` | `run` | `run` runs the suite. `rejudge` judges the `results.json` of an earlier run and runs no agent code. It checks every other check again on the stored outputs and trace files. `publish` pushes the files to the badge branch and does nothing else |
 | `defer-judge` | `false` | In mode `run`, build no judge, so the job that runs the agent needs no key. Judge later with mode `rejudge`. Set `compare-to` on the rejudge step, not this one |
 
 | Output | Meaning |
@@ -343,10 +343,10 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `score` | Overall score from 0 to 1 over the checks that ran (empty if nothing ran) |
 | `passed` | `true` if the run met its threshold and any judge requirement |
 | `judge-skipped` | Number of judged checks that were skipped |
-| `pass-hat-k` | Share of cases that passed on every attempt, 0 to 1. Empty unless the run used `repeat` |
+| `pass-hat-k` | Share of cases that passed on every attempt, 0 to 1, when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used `repeat` |
 | `comparison-verdict` | `regression`, `improvement` or `no significant change`. Empty when `compare-to` is not set or no baseline was found |
 
-The action uploads `results.json`, `score.json`, `summary.md`, `report.html`, and the comparison files when there is one, as an artefact, and writes the table to the job summary. The job fails if the suite does not pass, or if the comparison fails under your `fail-on-regression` setting.
+The action uploads `results.json`, `score.json`, `summary.md`, `report.html`, the trace files in `.markscheme/traces/`, and the comparison files when there is one, as an artefact, and writes the table to the job summary. Download the artefact to `.markscheme` under the same `working-directory`, as the template's judge job does, so that `rejudge` finds the trace files again. The job fails if the suite does not pass, or if the comparison fails under your `fail-on-regression` setting. In mode `rejudge`, exit code 2 means the results did not match the suite file or were refused, or a setting is wrong, and the error line says so.
 
 CLI exit codes: 0 passed, 1 below threshold, a required judge was skipped, or a regression gate failed, 2 usage or configuration error.
 
