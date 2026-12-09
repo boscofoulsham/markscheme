@@ -1,5 +1,6 @@
 // markscheme compare <baseline.json> <candidate.json>: per-case diff, a sign-flip test on case scores for the verdict,
-// McNemar on pass or fail and a bootstrap interval for information, and an optional gate.
+// McNemar on pass or fail and a bootstrap interval for information, and an optional gate. Under the gate, baseline
+// cases missing from the candidate fail it unless --allow-missing is given.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -35,6 +36,7 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
       json: { type: "boolean", default: false },
       iterations: { type: "string", default: "5000" },
       seed: { type: "string", default: "1" },
+      "allow-missing": { type: "boolean", default: false },
     },
     strict: true,
     allowPositionals: true,
@@ -50,7 +52,8 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
   const candidate = loadRun(resolve(io.cwd, candidateFile), "candidate");
   const options = { alpha, iterations, seed };
   const result = compareRuns(baseline, candidate, options);
-  const verdictGate = gate(policy, result);
+  const allowMissing = values["allow-missing"];
+  const verdictGate = gate(policy, result, { allowMissing });
 
   const markdown = renderMarkdown(result, baseline.cases.length, candidate.cases.length);
   if (values.markdown !== undefined) {
@@ -62,7 +65,7 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
   if (stepSummary) appendFileSync(stepSummary, `${markdown}\n`);
 
   if (values.json) {
-    const json = toJson(result, { baselineFile, candidateFile, baselineTotal: baseline.cases.length, candidateTotal: candidate.cases.length, options, policy, gate: verdictGate });
+    const json = toJson(result, { baselineFile, candidateFile, baselineTotal: baseline.cases.length, candidateTotal: candidate.cases.length, options, policy, allowMissing, gate: verdictGate });
     io.stdout(`${JSON.stringify(json, null, 2)}\n`);
   } else {
     io.stdout(markdown);

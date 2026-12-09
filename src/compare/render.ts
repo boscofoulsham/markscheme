@@ -100,7 +100,16 @@ function mcnemarLine(result: Comparison): string {
 /** Structured result for --json. */
 export function toJson(
   result: Comparison,
-  ctx: { baselineFile: string; candidateFile: string; baselineTotal: number; candidateTotal: number; options: CompareOptions; policy: FailPolicy; gate: { failed: boolean; reason: string } },
+  ctx: {
+    baselineFile: string;
+    candidateFile: string;
+    baselineTotal: number;
+    candidateTotal: number;
+    options: CompareOptions;
+    policy: FailPolicy;
+    allowMissing: boolean;
+    gate: { failed: boolean; reason: string };
+  },
 ): Record<string, unknown> {
   const outcome = (o: CaseOutcome | null) => (o === null ? null : { score: o.score, passed: o.passed });
   return {
@@ -120,6 +129,6 @@ export function toJson(
     attemptPassRateThreshold: result.usesAttempts ? ATTEMPT_PASS_RATE : null,
     reliability: result.reliability,
     warnings: result.warnings,
-    gate: { policy: ctx.policy, failed: ctx.gate.failed, reason: ctx.gate.reason },
+    gate: { policy: ctx.policy, allowMissing: ctx.allowMissing, failed: ctx.gate.failed, reason: ctx.gate.reason },
   };
 }
