@@ -102,8 +102,9 @@ export function retrievalLine(run: RunResult): string {
   const r = run.retrieval;
   if (!r) return "none";
   const k = r.k === null ? "k" : String(r.k);
-  const f = (x: number | null) => (x === null ? "n/a" : x.toFixed(3));
-  return `recall@${k} ${f(r.recall_at_k)}, MRR ${f(r.mrr)}, nDCG@${k} ${f(r.ndcg_at_k)} over ${r.checks} check${r.checks === 1 ? "" : "s"}`;
+  const f = (x: number) => x.toFixed(3);
+  const errored = r.errored > 0 ? ` (${r.errored} errored, counted as 0)` : "";
+  return `recall@${k} ${f(r.recall_at_k)}, MRR ${f(r.mrr)}, nDCG@${k} ${f(r.ndcg_at_k)} over ${r.checks} check${r.checks === 1 ? "" : "s"}${errored}`;
 }
 
 function shortSummary(run: RunResult, outDir: string): string {

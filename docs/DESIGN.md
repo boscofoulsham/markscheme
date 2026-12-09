@@ -137,7 +137,7 @@ Each line's age comes from its `at:` date (file `updated` as a fallback). Defaul
 ### 4.2 Loop (a): agent repos in CI
 
 - **Dataset**: `markscheme.yml` in each agent repo with 10 to 30 cases (golden inputs, plus edge and adversarial cases), each with assertions.
-- **Graders**: deterministic (`contains`, `regex`, `equals`, `is-json`, `json-schema`, length, `exit-code`, `no-em-dash`, `british-english`) plus `llm-rubric` with a weight.
+- **Graders**: deterministic (`contains`, `regex`, `equals`, `is-json`, `json-schema`, length, `exit-code`, `no-em-dash`, `british-english`, and `retrieval` for ranked search results) plus `llm-rubric` with a weight.
 - **Threshold**: `threshold: 0.8` by default; CI fails below it.
 - **Where results live**: `.markscheme/results.json` uploaded as a workflow artefact, a job summary table, and `score.json` (shields endpoint format) force-pushed as a single commit to an orphan `badges` branch on pushes to the default branch only. Badge: `https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/<owner>/<repo>/badges/score.json`. It shows `87%`, or `87% (no judge)` in grey-blue if the judge was skipped (red whenever the run failed).
 - **Drop-in**: a composite action `boscofoulsham/markscheme@v1` (Node 22, no build step, no npm publish needed). The publish job alone gets `contents: write`; pull requests run read-only.

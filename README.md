@@ -237,11 +237,13 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `no-em-dash` | none | No U+2014 in the output |
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
 | `llm-rubric` | rubric text | The judge says the output meets the rubric (judged, skipped without a judge) |
-| `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Recall, MRR and nDCG meet their minimums (see below) |
+| `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
 
 ### Retrieval checks
 
-Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`.
+Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`. Ids are strings: quote anything that looks like a number (`'007'`), because a bare number is refused rather than silently changed.
+
+As with any suite, the agent is your `run.command`. It runs in the folder that holds `markscheme.yml` and gets the query (the case `input`) on stdin and in the `MARKSCHEME_INPUT` environment variable.
 
 ```yaml
 - type: retrieval
@@ -251,7 +253,7 @@ Use `type: retrieval` to score a search or memory agent that returns ranked ids.
   min: 0.5                  # minimum for every listed metric, default 0.5
 ```
 
-To set a different minimum for each metric, give `metrics` as a map and leave out `min`: `metrics: { recall_at_k: 0.8, mrr: 0.5 }`.
+To set a different minimum for each metric, give `metrics` as a map: `metrics: { recall_at_k: 0.8, mrr: 0.5 }`. The map and `min` cannot be used together, and the config check says so.
 
 The agent prints JSON on stdout, best result first:
 
@@ -259,7 +261,7 @@ The agent prints JSON on stdout, best result first:
 {"results":[{"id":"docs/snoozly.md#L7","score":3},{"id":"docs/snoozly.md#L3"}]}
 ```
 
-Extra fields such as `score` or `text` are ignored. Ids are compared exactly, with no trimming and no case folding. If the agent logs before the JSON, the last non-empty line is used. Output that is not valid JSON, has no `results` array, or has a result without a string `id` fails the check with a score of 0.
+Extra fields such as `score` or `text` are ignored. Ids are compared exactly, with no trimming and no case folding. Log lines before or after a one-line JSON result are ignored, and so are log lines before a pretty-printed one; nothing may follow a pretty-printed result. Output with no JSON object holding a `results` array, or a result whose `id` is not a string, fails the check with a score of 0.
 
 Relevance is binary: an id is either in `expected` or not.
 
@@ -267,11 +269,11 @@ Relevance is binary: an id is either in `expected` or not.
 - **MRR:** 1 divided by the rank of the first expected id. It looks at the whole list, not just the top `k`. It is 0 if none appear.
 - **nDCG at k:** rewards expected ids that appear early in the top `k`. A hit at rank 1 counts fully, and later hits count less. The score is divided by the best possible score, so 1 means a perfect order.
 
-Duplicate ids in the results are dropped, keeping the first. The check scores the mean of the listed metrics, so partial credit counts towards the suite score. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). The result file records all three metrics, the hits and the rank of the first hit, and the run summary adds the mean of each across cases.
+Duplicate ids in the results are dropped, keeping the first. The check scores the mean of the listed metrics, so partial credit counts towards the suite score. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). In `.markscheme/results.json` each retrieval check's `details` records all three metrics, the hits and the rank of the first hit. The run's `retrieval` block holds the mean of each metric over every retrieval check that ran. A check that errored, for example because the agent timed out, counts as 0 there and is listed as `errored`, so a flaky agent cannot improve its averages by timing out on hard queries.
 
 A runnable example is in [`examples/retrieval`](examples/retrieval):
 
-```
+```text
 $ node src/cli.ts run --config examples/retrieval/markscheme.yml --out /tmp/ret-out
 markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
   deterministic 95%, judged n/a; 6 pass, 0 fail, 0 error, 0 skipped

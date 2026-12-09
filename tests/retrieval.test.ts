@@ -73,18 +73,32 @@ describe("parseRetrievalOutput", () => {
     expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a", "b"] });
   });
 
+  it("ignores log lines after a one-line JSON result", () => {
+    expect(parseRetrievalOutput(`${out("a", "b")}\ndone in 12ms\n`)).toEqual({ ok: true, ids: ["a", "b"] });
+  });
+
+  it("prefers the results line over a JSON log line that follows it", () => {
+    const stdout = `${out("a")}\n{"level":"info","msg":"finished"}\n`;
+    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a"] });
+  });
+
+  it("accepts log lines before pretty-printed JSON", () => {
+    const stdout = `loading index...\n${JSON.stringify({ results: [{ id: "a" }, { id: "b" }] }, null, 2)}\n`;
+    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a", "b"] });
+  });
+
   it("accepts pretty-printed JSON over several lines", () => {
     expect(parseRetrievalOutput(JSON.stringify({ results: [{ id: "a" }] }, null, 2))).toEqual({ ok: true, ids: ["a"] });
   });
 
   const bad: Array<[string, string, RegExp]> = [
     ["empty output", "  \n", /empty/],
-    ["garbage", "not json at all", /not valid JSON/],
+    ["garbage", "not json at all", /no JSON object with a "results" array/],
     ["results is a string", '{"results":"x"}', /"results" array/],
     ["missing results", '{"hits":[]}', /"results" array/],
     ["top-level array", '[{"id":"a"}]', /"results" array/],
     ["null", "null", /"results" array/],
-    ["numeric id", '{"results":[{"id":3}]}', /results\[0\].*string "id"/],
+    ["numeric id", '{"results":[{"id":3}]}', /results\[0\]\.id must be a string \(got number\)/],
     ["missing id on second result", '{"results":[{"id":"a"},{"text":"x"}]}', /results\[1\]/],
     ["result is not an object", '{"results":["a"]}', /results\[0\]/],
     ["null result", '{"results":[null]}', /results\[0\]/],
@@ -221,8 +235,14 @@ describe("summariseRetrieval", () => {
     expect(summariseRetrieval([check({ kind: "contains" })])).toBeUndefined();
   });
 
-  it("is undefined when every retrieval check errored or was skipped", () => {
-    expect(summariseRetrieval([check({ status: "error" }), check({ status: "skipped" })])).toBeUndefined();
+  it("is undefined when every retrieval check was skipped", () => {
+    expect(summariseRetrieval([check({ status: "skipped" }), check({ status: "skipped" })])).toBeUndefined();
+  });
+
+  it("counts errored checks (timeouts, crashes) as zero so they cannot flatter the means", () => {
+    const timedOut: CheckResult = { id: "t", kind: "retrieval", status: "error", score: 0, weight: 1, judged: false, message: "command timed out" };
+    const s = summariseRetrieval([check({ metrics: { recall_at_k: 1, mrr: 1, ndcg_at_k: 1 } }), timedOut]);
+    expect(s).toEqual({ checks: 2, errored: 1, k: 5, recall_at_k: 0.5, mrr: 0.5, ndcg_at_k: 0.5 });
   });
 
   it("averages the three metrics over pass and fail checks", () => {
@@ -230,26 +250,25 @@ describe("summariseRetrieval", () => {
       check({ metrics: { recall_at_k: 1, mrr: 1, ndcg_at_k: 1 } }),
       check({ status: "fail", metrics: { recall_at_k: 0.5, mrr: 0, ndcg_at_k: 0.25 } }),
     ]);
-    expect(s).toEqual({ checks: 2, k: 5, recall_at_k: 0.75, mrr: 0.5, ndcg_at_k: 0.625 });
+    expect(s).toEqual({ checks: 2, errored: 0, k: 5, recall_at_k: 0.75, mrr: 0.5, ndcg_at_k: 0.625 });
   });
 
   it("reports k as null when cases differ", () => {
     expect(summariseRetrieval([check({ k: 5 }), check({ k: 10 })])?.k).toBeNull();
   });
 
-  it("excludes error and skipped checks and other kinds from the means", () => {
+  it("excludes skipped checks and other kinds from the means", () => {
     const s = summariseRetrieval([
       check({ metrics: { recall_at_k: 1, mrr: 1, ndcg_at_k: 1 } }),
-      check({ status: "error", metrics: { recall_at_k: 0, mrr: 0, ndcg_at_k: 0 } }),
       check({ status: "skipped", metrics: { recall_at_k: 0, mrr: 0, ndcg_at_k: 0 } }),
       check({ kind: "contains", metrics: { recall_at_k: 0, mrr: 0, ndcg_at_k: 0 } }),
     ]);
-    expect(s).toEqual({ checks: 1, k: 5, recall_at_k: 1, mrr: 1, ndcg_at_k: 1 });
+    expect(s).toEqual({ checks: 1, errored: 0, k: 5, recall_at_k: 1, mrr: 1, ndcg_at_k: 1 });
   });
 
-  it("gives null means when details are missing", () => {
+  it("counts a check with missing details as zero", () => {
     const c: CheckResult = { id: "c", kind: "retrieval", status: "fail", score: 0, weight: 1, judged: false, message: "retrieval: bad" };
-    expect(summariseRetrieval([c])).toEqual({ checks: 1, k: null, recall_at_k: null, mrr: null, ndcg_at_k: null });
+    expect(summariseRetrieval([c])).toEqual({ checks: 1, errored: 0, k: null, recall_at_k: 0, mrr: 0, ndcg_at_k: 0 });
   });
 });
 
@@ -283,8 +302,13 @@ describe("retrieval config", () => {
     expect(s.min.ndcg_at_k).toBe(0.6);
   });
 
-  it("turns numeric expected ids into strings", () => {
-    expect(specOf(parse("      - { type: retrieval, expected: [1, 2] }")).expected).toEqual(["1", "2"]);
+  it("refuses numeric expected ids instead of converting them (007 would silently become 7)", () => {
+    expect(issues("      - { type: retrieval, expected: [007, b] }").join("\n")).toMatch(/quote numeric ids/);
+    expect(specOf(parse("      - { type: retrieval, expected: ['007'] }")).expected).toEqual(["007"]);
+  });
+
+  it("rejects an empty metrics map", () => {
+    expect(issues("      - { type: retrieval, expected: [a], metrics: {} }").join("\n")).toMatch(/at least one metric/);
   });
 
   it("rejects a missing expected", () => {
