@@ -3,7 +3,8 @@
 // summarise and suiteReliability): each attempt's pass or fail, the overall score, the count of skipped judged checks
 // and pass^k with its k. The comparison and every gate read only the recomputed figures. Each stored figure that
 // differs is listed, so compare can warn about it. The checks' statuses, kinds and weights are trusted, as compare
-// has no suite file, but a score its status rules out, or an unbounded weight, makes the file unusable.
+// has no suite file, but a score its status rules out, a skipped check of a kind that is never skipped, or an
+// unbounded weight makes the file unusable.
 // Pure functions, no I/O.
 
 import { UsageError } from "../errors.ts";
@@ -60,19 +61,36 @@ export function scoreProblem(k: Pick<StoredCheck, "status" | "score" | "kind">):
   return `has status ${status} but the score ${score}; ${which} scores 1 for a pass and 0 for a fail`;
 }
 
+/**
+ * The kinds of check that can be skipped: those a judge decides. The runner skips an llm-rubric check when no judge
+ * is available, and markscheme copy skips its tone and claim checks. Every other kind always runs.
+ */
+export const SKIPPABLE_KINDS: readonly string[] = ["llm-rubric", "tone", "claim"];
+
+/**
+ * Why a check cannot be skipped, or null when it is not skipped or its kind is in SKIPPABLE_KINDS. A check with no
+ * kind cannot be skipped either. A skipped check is left out of the score, so a skipped deterministic check would turn
+ * a failure into no result at all.
+ */
+export function skipProblem(k: Pick<StoredCheck, "status" | "kind">): string | null {
+  if (k.status !== "skipped" || (k.kind !== undefined && SKIPPABLE_KINDS.includes(k.kind))) return null;
+  return `is skipped, but only judged checks (${SKIPPABLE_KINDS.join(", ")}) are ever skipped`;
+}
+
 function weightProblem(weight: number): string | null {
   return weight <= MAX_CHECK_WEIGHT ? null : `has the weight ${weight}; compare accepts weights from 0 to ${MAX_CHECK_WEIGHT}`;
 }
 
 /**
  * Throws a UsageError naming the file, case and check for the first check whose score its status rules out (see
- * scoreProblem) or whose weight is above MAX_CHECK_WEIGHT. Such a file was not written by the runner as it stands,
- * and its checks would turn failures into credit. `where` names the file in the message.
+ * scoreProblem), that is skipped though its kind is never skipped (see skipProblem), or whose weight is above
+ * MAX_CHECK_WEIGHT. Such a file was not written by the runner as it stands, and its checks would turn failures into
+ * credit. `where` names the file in the message.
  */
 export function refuseInconsistentChecks(run: ComparableRun, where: string): void {
   for (const c of run.cases) {
     c.checks.forEach((k, j) => {
-      const problem = scoreProblem(k) ?? weightProblem(k.weight);
+      const problem = scoreProblem(k) ?? skipProblem(k) ?? weightProblem(k.weight);
       if (problem === null) return;
       const kind = k.kind === undefined ? "no kind" : `kind ${quoted(k.kind)}`;
       throw new UsageError(`${where} cannot be compared: check ${j + 1} (${kind}) of case ${quoted(c.caseId)} ${problem}`);

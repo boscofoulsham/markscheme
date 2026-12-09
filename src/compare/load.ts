@@ -9,7 +9,7 @@ export const MAX_RESULTS_BYTES = 50 * 1024 * 1024;
 
 const check = z.object({
   status: z.enum(["pass", "fail", "skipped", "error"]),
-  // Read only to apply the runner's scoring rule for the kind (see scoreProblem in verify.ts).
+  // Read only to apply the runner's rules for the kind: its scoring and whether it can be skipped (see verify.ts).
   kind: z.string().optional(),
   // A skipped check may carry no score. verify.ts refuses a score that its status and kind rule out.
   score: z.number().min(0).max(1).nullable().optional(),
@@ -48,8 +48,8 @@ export type ComparableRun = z.infer<typeof runSchema> & {
 /**
  * Reads and validates one results file, and returns it with each attempt's pass or fail, its summary and its
  * reliability recomputed from its checks (see verify.ts), and the stored figures that differed in storedMismatches.
- * A check whose score its status rules out, or whose weight is above MAX_CHECK_WEIGHT, makes the file unusable.
- * Throws a UsageError with a short, specific message.
+ * A check whose score its status rules out, a skipped check of a kind that is never skipped, or a weight above
+ * MAX_CHECK_WEIGHT makes the file unusable. Throws a UsageError with a short, specific message.
  */
 export function loadRun(path: string, label: string): ComparableRun {
   let text: string;

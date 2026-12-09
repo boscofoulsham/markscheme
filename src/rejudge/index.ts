@@ -15,15 +15,15 @@ import { DEFAULT_CONCURRENCY, MAX_OUTPUT_BYTES } from "../runner.ts";
 import { mapLimit } from "../util/concurrency.ts";
 import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig } from "../types.ts";
 import { planRun, type PlannedCase, type Slot } from "./match.ts";
-import { checkId, keptFromResults, lowerOf, outputWasMasked, withSuiteFields } from "./recheck.ts";
+import { checkId, keptFromResults, leakNotCheckedAgain, lowerOf, notReadAgain, outputWasMasked, withSuiteFields } from "./recheck.ts";
 import { rescoreCase, rescoreRun } from "./rescore.ts";
-import { loadAttemptTraces, type AttemptTraces, type TraceDirs } from "./traces.ts";
+import { loadAttemptTraces, type AttemptTraces, type TraceDirs, type TraceLoad } from "./traces.ts";
 
 export { loadResults, parseResults } from "./load.ts";
 export { expectedAttempts, planCase, planRun, suiteAttempts } from "./match.ts";
-export { FROM_RESULTS_NOTE, lowerOf } from "./recheck.ts";
+export { FROM_RESULTS_NOTE, leakNotCheckedAgain, looksMasked, lowerOf, MIN_MASKED_STARS, notReadAgain, outputWasMasked } from "./recheck.ts";
 export { failureReasonsFor, rescoreCase, rescoreRun, type Gates } from "./rescore.ts";
-export { MAX_TRACE_FILES_PER_ATTEMPT, resolveStoredTrace, type TraceDirs } from "./traces.ts";
+export { loadAttemptTraces, MAX_TRACE_FILES_PER_ATTEMPT, resolveStoredTrace, type TraceDirs, type TraceLoad } from "./traces.ts";
 
 export interface RejudgeOptions {
   judge: Judge;
@@ -32,8 +32,9 @@ export interface RejudgeOptions {
   /** Fail the run when a judged check is skipped (--require-judge or the suite's require_judge). */
   requireJudge: boolean;
   /**
-   * Where stored trace paths are relative to. Without it, trajectory checks that read trace files keep the status
-   * results.json gives them, with a note in their message.
+   * Where stored trace paths are relative to (the CLI always gives it). A stored trace file that is not a trace file
+   * inside one of these folders makes the attempt's trajectory checks errors. Without it, trajectory checks that read
+   * trace files keep the status results.json gives them, with a note in their message.
    */
   traceDirs?: TraceDirs;
 }
@@ -46,8 +47,13 @@ export interface RejudgeOutcome {
   kept: number;
   /** Other checks evaluated again from the stored output, exit code and (for trajectory checks) trace files. */
   recomputed: number;
-  /** Trajectory checks whose status was taken from results.json, because rejudge could not read their trace files. */
+  /** Trajectory checks whose status was taken from results.json, because rejudgeRun was given no traceDirs. */
   fromResults: number;
+  /**
+   * Checks rejudge could not evaluate again: trajectory checks whose stored trace files it could not find (they become
+   * errors), and privacy-leak checks on a masked output (a stored fail or error is kept, anything else becomes an error).
+   */
+  notCheckedAgain: number;
 }
 
 /**
@@ -111,6 +117,7 @@ interface Counts {
   kept: number;
   recomputed: number;
   fromResults: number;
+  notCheckedAgain: number;
 }
 
 interface CaseOutcome extends Counts {
@@ -125,10 +132,10 @@ interface AttemptPlan {
   stored: StoredAttempt;
   /** Every check is the error the runner writes when the attempt itself failed, so no check ran on its output. */
   failed: boolean;
-  /** The runner masked the stored output, so it is not the output the checks saw. */
+  /** The runner masked the stored output, so it is not the output the checks saw (see outputWasMasked). */
   masked: boolean;
-  /** The attempt's traces read again, or null when rejudge could not read them. */
-  traces: AttemptTraces | null;
+  /** The attempt's traces read again, or why they were not; null when no check of the attempt needs them. */
+  traces: TraceLoad | null;
 }
 
 /** The check that stands for one slot, and which count it adds to. */
@@ -143,14 +150,17 @@ async function decideCheck(slot: Slot, plan: AttemptPlan, ctx: Omit<AssertionCon
     return [await evaluateAgain(slot, c, judgeCtx), "rejudged"];
   }
   if (plan.failed) return [stored, null];
+  if (plan.masked && slot.assertion.type === "privacy-leak") return [leakNotCheckedAgain(stored), "notCheckedAgain"];
   const trajectory = isTrajectoryType(slot.assertion.type);
-  if (trajectory && plan.traces === null) return [keptFromResults(stored), "fromResults"];
+  if (trajectory && plan.traces?.status === "no-folders") return [keptFromResults(stored), "fromResults"];
+  if (trajectory && plan.traces?.status === "unreadable") return [notReadAgain(stored, plan.traces.problem), "notCheckedAgain"];
   const recomputed = await evaluateAgain(slot, c, ctx);
   return [trajectory || plan.masked ? lowerOf(stored, recomputed) : recomputed, "recomputed"];
 }
 
 async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOptions): Promise<CheckResult[]> {
-  const ctx = attemptContext(plan.c, plan.suiteCase, plan.stored, plan.traces);
+  const traces = plan.traces?.status === "read" ? plan.traces.traces : null;
+  const ctx = attemptContext(plan.c, plan.suiteCase, plan.stored, traces);
   const checks: CheckResult[] = [];
   for (const slot of plan.slots) {
     const [check, counted] = await decideCheck(slot, plan, ctx, opts);
@@ -162,16 +172,25 @@ async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOpt
   return maskLeakedAttempt(privacyValues, plan.stored.output, checks).checks;
 }
 
+/**
+ * True when the checks of this attempt see an output the runner masked. Only a case with a privacy-leak check is ever
+ * masked, and a fixed-output case is checked against the suite's own copy, which is never masked.
+ */
+function maskedOutput(slots: readonly Slot[], suiteCase: SuiteCase, stored: StoredAttempt): boolean {
+  if (suiteCase.output !== undefined || !suiteCase.assert.some((a) => a.type === "privacy-leak")) return false;
+  return outputWasMasked(slots.map((s) => s.check), stored.output);
+}
+
 async function planAttempt(slots: Slot[], c: CaseResult, suiteCase: SuiteCase, attempt: number, opts: RejudgeOptions): Promise<AttemptPlan> {
   const stored = storedAttempt(c, attempt);
   const failed = slots.length > 0 && slots.every((s) => attemptFailed(s.check));
   const needsTraces = !failed && slots.some((s) => isTrajectoryType(s.assertion.type));
   const traces = needsTraces ? await loadAttemptTraces(suiteCase, stored.traceFiles, opts.traceDirs) : null;
-  return { slots, c, suiteCase, stored, failed, masked: outputWasMasked(slots.map((s) => s.check)), traces };
+  return { slots, c, suiteCase, stored, failed, masked: maskedOutput(slots, suiteCase, stored), traces };
 }
 
 async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeOptions): Promise<CaseOutcome> {
-  const counts: Counts = { rejudged: 0, kept: 0, recomputed: 0, fromResults: 0 };
+  const counts: Counts = { rejudged: 0, kept: 0, recomputed: 0, fromResults: 0, notCheckedAgain: 0 };
   const perAttempt: CheckResult[][] = [];
   for (const [i, slots] of groups.entries()) {
     const plan = await planAttempt(slots, c, suiteCase, i + 1, opts);
@@ -205,5 +224,6 @@ export async function rejudgeRun(run: RunResult, config: SuiteConfig, opts: Reju
     kept: total(outcomes, "kept"),
     recomputed: total(outcomes, "recomputed"),
     fromResults: total(outcomes, "fromResults"),
+    notCheckedAgain: total(outcomes, "notCheckedAgain"),
   };
 }
