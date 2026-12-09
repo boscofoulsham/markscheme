@@ -225,7 +225,7 @@ cases:
 - The corrected pass rate on unlabelled items uses the Rogan-Gladen estimator, (p_obs + TNR - 1) / (TPR + TNR - 1), clipped to [0, 1], with a percentile bootstrap 95% interval. Each iteration resamples the labelled test pairs and the unlabelled verdicts. Resampling the unlabelled verdicts as well is an extension of judgy, which holds p_obs fixed.
 - `calibration.json` (`markscheme.calibration/v1`) records the rubric id and SHA-256 hash, the judge id, the labels file hash, the split seed and counts, the few-shot examples, dev and test metrics, the corrected pass rate and warnings.
 - `--verdicts` takes judge answers recorded elsewhere (`{id, verdict, reason?, judge?}` per line). The report then says `source: "verdicts-file"`. This is how the bundled example was made without an API key.
-- Gate: with `judge.require_calibration`, a judged check reports `error` with a plain message in three cases: the rubric has no calibration, the calibration is stale (the rubric hash or judge id differs), or the test TPR or TNR is below the minimum. A calibrated rubric's few-shot examples go into the CI judge prompt, so CI runs exactly the prompt that was measured.
+- Gate: with `judge.require_calibration` (`true` checks only that a fresh calibration exists; `{ min_tpr, min_tnr }` adds minimums, and a missing minimum is not checked), a judged check reports `error` with a plain message in three cases: the rubric has no calibration, the calibration is stale (the rubric hash or judge id differs), or the test TPR or TNR is below the minimum. A calibrated rubric's few-shot examples go into the CI judge prompt, so CI runs exactly the prompt that was measured.
 - One dimension per call. A rubric file holds one criterion. Several criteria means several `llm-rubric` assertions, each calibrated on its own.
 
 ### 7.4 Reliability (repeat, pass@k, pass^k, cost)
@@ -255,7 +255,7 @@ These are standard IR metrics with binary relevance, against the `{"results":[{"
 
 ### 7.8 Comparison and gating
 
-`markscheme compare base.json candidate.json` diffs results per case. For pass/fail per case it uses McNemar's test: exact binomial when there are fewer than 25 discordant pairs, otherwise chi-square with continuity correction. For per-case scores it uses a paired bootstrap of the mean difference. It writes markdown for a PR comment. `--fail-on-regression significant` fails only when the candidate is worse with p < 0.05. `any` fails on any case that went from pass to fail. The action exposes the same option.
+`markscheme compare base.json candidate.json` diffs results per case. For pass/fail per case it uses McNemar's test: exact binomial when there are fewer than 25 discordant pairs, otherwise chi-square with continuity correction. For per-case scores it uses a paired bootstrap of the mean difference. It writes markdown for a PR comment. `--fail-on-regression significant` fails only when the candidate is worse with p < 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped. The action exposes the same option.
 
 ### 7.9 Reports
 

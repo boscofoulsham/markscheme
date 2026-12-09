@@ -4,47 +4,445 @@
 [![CI](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml/badge.svg)](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-Small, honest eval loops for AI agents: a CI score badge, scoring of agent hand-offs against what happened next, and copy-and-claims checks.
+Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories on real traces. And it runs an error-analysis loop that turns failures into tests.
 
-**Want to try it?** Follow the [Quick start](#quick-start-about-5-minutes). It runs the bundled examples on your machine in about five minutes, with no accounts and no API key.
+- **Who it is for:** founders, operators and engineers at AI-first startups who ship an agent and need to know if it still works, and whether the number saying so is any good.
+- **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report.
+- **What it costs to try:** nothing. The quick start runs on your machine with no account and no API key.
 
-**Status:** v0.1, built December 2026.
-**Built by Bosco Foulsham.** Half of a pair with [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace), the shared agent memory: public method, private data.
+**Status:** v2.0, December 2026. **Built by Bosco Foulsham.**
 
-One rule applies everywhere: **a check that did not run is reported as skipped and never counts as a pass.** Deterministic checks need no API key. The LLM judge needs an `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` for an OpenAI-compatible endpoint); without one, judged checks are skipped and the badge says "(no judge)". The badge above is this repository grading its own example suite on every push.
+The score badge above comes from this repository grading itself: [`evals/self`](evals/self/markscheme.yml) runs the real CLI on the bundled examples and checks the output, on every push to the default branch.
+
+One rule applies everywhere: **a check that did not run is reported as skipped and never counts as a pass.** Deterministic checks need no API key. The LLM judge needs an `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` for an OpenAI-compatible endpoint), or a signed-in `claude` CLI. Without a judge, judged checks are skipped and the badge says "(no judge)".
+
+**Want to try it?** Follow the [Quick start](#quick-start-no-api-key-about-10-minutes).
 
 ## What it looks like
 
-Real output from the example suite, with no API key set:
+All output below is real, copied from runs on the bundled example data (the "results written to" line is left out each time, because it prints a path on your machine).
+
+**A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times.
 
 ```text
-$ node src/cli.ts run --config examples/agent-suite/markscheme.yml
+$ node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
+markscheme: flaky-tickly-assistant: 81% (threshold 70%) PASSED
+  deterministic 81%, judged n/a; 57 pass, 13 fail, 0 error, 0 skipped
+  reliability: 10 attempts per case; pass@10 100%, pass^10 20%; pass rate 80% (95% CI 67% to 89%)
+  usage: 21786 tokens (50 LLM calls, 0 tool calls); estimated cost $0.0270
+```
+
+The average says 81%. Only one case in five passes every time (pass^10 is 20%). Every case passes at least once in ten tries (pass@10 is 100%), which is why a single lucky run misleads.
+
+**Calibrating a judge.** This measures a judge against labelled items and then uses its error rates to correct the pass rate on items nobody labelled. It runs on [bundled synthetic example data](#about-the-example-calibration-numbers), not on a real product. First the judge with the product facts in its rubric:
+
+```text
+$ node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
+Rubric rubric (sha256 19856969443d), judge claude-haiku-5-5 (agent session, isolated batches) (recorded in examples/calibration/verdicts.jsonl)
+Labels: 100 labelled, 60 unlabelled. Split (seed 1): train 20, dev 40, test 40.
+
+split   n   TPR   TNR  accuracy  kappa  TP  FN  FP  TN  unknown
+dev    40  1.00  1.00      1.00   1.00  22   0   0  18        0
+test   40  1.00  1.00      1.00   1.00  22   0   0  18        0
+
+Corrected pass rate on 60 unlabelled items: 0.55 (95% interval 0.42 to 0.67, 2000 bootstrap resamples); the judge passed 0.55 of them.
+
+Warnings:
+- TPR and TNR of 1.00 on 40 test items: check the labels and the verdicts were produced independently
+```
+
+(abridged: a note about ignored train verdicts, the few-shot line, the second warning and the "Wrote" line are left out.) The same judge with the facts taken out of the rubric:
+
+```text
+$ node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out .markscheme/calibration-ungrounded.json
+split   n   TPR   TNR  accuracy  kappa  TP  FN  FP  TN  unknown
+dev    40  0.00  1.00      0.45   0.00   0  22   0  18       34
+test   40  0.00  1.00      0.45   0.00   0  22   0  18       36
+
+Corrected pass rate on 60 unlabelled items: not available (see warnings).
+
+Warnings:
+- test kappa is 0.00, below 0.40: agreement with the human labels is weak or no better than chance
+- the judge answered unknown on 127 items (dev 34, test 36, unlabelled 57); unknown counts as a judge fail
+```
+
+(abridged: the header lines, the ignored-verdicts note and the last two warnings are left out.) A judge that cannot check the facts says `unknown` instead of guessing, and the report refuses to correct anything with it.
+
+**Comparing two runs.** A candidate that broke ten cases the baseline passed:
+
+```text
+$ node src/cli.ts compare examples/compare/baseline.json examples/compare/candidate-bad.json --fail-on-regression significant
+## markscheme comparison: baseline 92% vs candidate 82%
+
+Baseline 92% (24 of 30 cases passed). Candidate 82% (14 of 30 cases passed).
+
+**Verdict: regression.** Triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero).
+
+Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 added, 0 removed.
+(abridged: the per-case table and the test details are left out)
+
+markscheme: failing because of --fail-on-regression significant: significant regression, triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero)
+```
+
+The exit code is 1, so a pull request fails. A candidate with small, noisy changes gets "no significant change" instead, and passes.
+
+## Can I trust this score?
+
+Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. The code and the words here are my own.
+
+**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` turns a judged check into an error in three cases. The rubric has no calibration. Or the calibration is stale (the rubric text or the judge changed). Or the test TPR or TNR is below your minimum. Details are in [docs/judges.md](docs/judges.md).
+
+**2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with Wilson 95% intervals. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
+
+**3. Trajectory checks on real traces.** Point a case at an OpenTelemetry GenAI trace (JSONL, pinned to OTel GenAI semantic conventions v0.1.0) or a Claude Code transcript, and assert on what the agent did: `tool-called`, `tool-not-called`, `tool-order`, `tool-args`, `step-budget`, `token-budget`, `cost-budget`, `latency-budget`, `no-loop` and `no-error-unhandled`. Outcome checks stay primary. Path checks are secondary, because a valid but unexpected path should not fail a good result. Use them for hard rules (never call `cancel_*`) and budgets.
+
+**4. An error-analysis loop.** `markscheme review` opens a local page where you mark outputs pass or fail and write a note for each failure. That writes `labels.jsonl`. Then `markscheme taxonomy` groups the notes into failure modes. `markscheme export-cases` turns the failures into regression cases. It writes them to a review file, never straight into your suite. `markscheme calibrate` reads the same labels, so your judge is measured on the failures you actually found.
+
+**5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. Pass or fail per case goes through McNemar's test (exact for fewer than 25 discordant pairs). Scores go through a paired bootstrap. `--fail-on-regression significant` fails only when the candidate is worse at p < 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped.
+
+Two more things sit alongside. **Retrieval checks** score ranked ids with recall at k, MRR and nDCG at k, against a contract shared with [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace) (see [Retrieval checks](#retrieval-checks)). **The HTML report** (`.markscheme/report.html`, written by every run) is one file with no external assets. It shows scores, cases, reliability, retrieval, usage and calibration status, with a methodology and limitations section.
+
+## About the example calibration numbers
+
+Read this before you quote any number from the calibration example.
+
+- **The data is synthetic.** It is 160 answers from the fictional Tickly support assistant. Labels are known by construction: a seeded generator wrote a correct answer for each question, then injected a defect into about 45% of them. No human labelled anything.
+- **No API key was available when I built this.** So the judge verdicts were not made through the API. They were recorded by Claude Haiku 5.5 running as a blind judge inside agent sessions. The judge saw the rubric and the items, never the labels.
+- **Isolated batches.** I recorded the verdicts in isolated batches with one item per question template. My first attempt judged all items in one context. The judge could compare near-duplicate items, and it scored perfectly even without the facts. That run told me nothing, so I threw it away.
+- **With the facts in the rubric**, the judge agreed with every label: TPR and TNR 1.00 on 40 test items. The report itself warns that a perfect score needs independent checking, and it is right to.
+- **Without the facts**, the judge answered `unknown` on most items: test TPR 0.00 and kappa 0.00. The CI gate refuses it. That is the gate doing its job, and [`examples/calibration/gated.yml`](examples/calibration/gated.yml) shows it.
+- **The corrected pass rate** on the 60 unlabelled items is 0.55 with a 95% interval of 0.42 to 0.67. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55.
+
+What this shows: the workflow runs end to end, the numbers are computed correctly, a judge with no way to check the facts is caught, and the gate refuses it. What it does not show: how well any API judge does on real data. Synthetic defects are easier than real ones, and a perfect score on 40 items is weak evidence. To measure your own judge, run one of these on your own labels:
+
+```sh
+export ANTHROPIC_API_KEY=YOUR-API-KEY
+node src/cli.ts calibrate --labels labels.jsonl --rubric rubric.md --judge anthropic:claude-haiku-5-5
+# or, with a signed-in Claude Code CLI and no API key (slower, one process per item):
+node src/cli.ts calibrate --labels labels.jsonl --rubric rubric.md --judge claude-cli:claude-haiku-5-5
+```
+
+The full recipe, with the files and regeneration commands, is in [examples/calibration/README.md](examples/calibration/README.md).
+
+## Quick start (no API key, about 10 minutes)
+
+This runs the bundled examples on your own machine. No accounts and no API key are needed.
+
+**You need:** [Node.js](https://nodejs.org/) 22.18 or newer, [git](https://git-scm.com/downloads), and a terminal.
+
+### 1. Check your Node version
+
+```sh
+node -v
+```
+
+It must print `v22.18.0` or higher. If it does not, install the current LTS from [nodejs.org](https://nodejs.org/en/download).
+
+### 2. Get the code
+
+```sh
+git clone https://github.com/boscofoulsham/markscheme.git
+cd markscheme
+npm ci
+```
+
+`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step.
+
+### 3. Score an example agent
+
+```sh
+node src/cli.ts run --config examples/agent-suite/markscheme.yml
+```
+
+You should see this (the path on the last line will be yours):
+
+```text
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
   results written to /path/to/markscheme/.markscheme
+```
 
-$ node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge
+"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`.
+
+### 4. See a skipped judge fail on purpose
+
+```sh
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge
+```
+
+With no API key this prints `FAILED` and exits with code 1:
+
+```text
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
   - judge required but 1 judged check was skipped (judge anthropic:claude-haiku-5-5 unavailable)
 ```
 
-And the weekly handback report, which turns a recurring failure into a lesson in agent memory (abridged; run on the fixture in `tests/fixtures/handbacks/memory-clone`, where 7 of 8 handbacks are still waiting for an outcome):
+That is the point: a check that did not run is never a pass.
 
-```text
-$ node src/cli.ts weekly --dir tests/fixtures/handbacks/memory-clone --week 2026-W49
-| Agent | Model | Handbacks | Scored | Mean score | Bug rate | Rework rate | Unverified-claim rate |
-| claude-code | claude-sonnet-5-5 | 8 | 1 | 70% | 13% | 0% | 38% |
+### 5. Run a flaky agent ten times
 
-- [observed] claude-code (claude-sonnet-5-5) reported tests passing without running them in 3 of 8
-  handbacks in 2026-W49; ask for the test command and output before accepting.
+```sh
+node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 ```
 
-## Why
+You should see the output shown in [What it looks like](#what-it-looks-like): 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
 
-Most eval tooling answers "did this prompt change score better?". I had three different questions. Is my agent repo still behaving after this pull request? Can I trust my coding agents' hand-offs? Does my written copy stay on-style and within its sources? markscheme answers those three with a small TypeScript core: two runtime dependencies (`yaml`, `zod`) and no build step.
+### 6. Calibrate a judge on the bundled data
 
-## The three loops
+```sh
+node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
+```
+
+This prints the table shown above and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+
+### 7. Compare two runs, and check a trace
+
+```sh
+node src/cli.ts compare examples/compare/baseline.json examples/compare/candidate-bad.json --fail-on-regression significant
+node src/cli.ts run --config examples/traces/markscheme.yml --out .markscheme/traces-demo
+```
+
+The first prints the regression report and exits with code 1. The second runs trajectory checks on hand-written traces of a fictional booking agent. It should pass:
+
+```text
+markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
+  deterministic 100%, judged n/a; 25 pass, 0 fail, 0 error, 0 skipped
+```
+
+### 8. Score agent hand-offs (the weekly report)
+
+This copies a small fixture memory repo, then reports on one week of fake hand-offs:
+
+```sh
+cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
+node src/cli.ts weekly --dir /tmp/memory-demo --week 2026-W49 --write-lessons
+```
+
+The report is printed and saved to `/tmp/memory-demo/evals/reports/2026-W49.md`. The lesson it found is saved to `/tmp/memory-demo/topics/agent-lessons.md`:
+
+```text
+- [observed] claude-code (claude-sonnet-5-5) reported tests passing without running them in 3 of 8 handbacks in 2026-W49; ask for the test command and output before accepting.
+```
+
+The "Scored" and "Pending" counts in the table depend on the date you run it. A handback with no outcome after 7 days counts as accepted, so the older the fixture looks, the more handbacks are scored. The lesson does not change. The fixture also includes one deliberately broken line, so the report lists an invalid record.
+
+### 9. Optional: switch the judge on
+
+Get an API key from the [Anthropic Console](https://console.anthropic.com/), then, in the same terminal:
+
+```sh
+export ANTHROPIC_API_KEY=YOUR-API-KEY
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5
+```
+
+The key is read from the environment only. It is never written to results.
+
+### Next steps
+
+- Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`, then see the [CLI reference](#cli-reference).
+- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c).
+- Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
+
+In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
+
+### If something goes wrong
+
+| What you see | Why | Fix |
+|---|---|---|
+| `node: command not found` | Node is not installed | Install Node 22.18 or newer from [nodejs.org](https://nodejs.org/en/download), then open a new terminal |
+| An error about `.ts` files or unexpected syntax | Node is older than 22.18 | Run `node -v`, then upgrade Node |
+| `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
+| `Cannot find package 'yaml'` | `npm ci` has not run | Run `npm ci` inside the clone |
+| `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
+| `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 9 to switch the judge on |
+| `FAILED` with `judge required but 1 judged check was skipped` | You used `--require-judge` without a working key | Set `ANTHROPIC_API_KEY` (step 9), or drop `--require-judge` |
+| `markscheme: command not found` | There is no global command | Use `node src/cli.ts ...`, or run `npm link` in the clone |
+
+## Use it in your own repo
+
+1. Copy [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) to `.github/workflows/markscheme.yml` in your agent repo. (The v1 workflow, [`agent-repo.yml`](examples/workflows/agent-repo.yml), still works.)
+2. Write a `markscheme.yml` at the repo root. Start from [`examples/agent-suite/markscheme.yml`](examples/agent-suite/markscheme.yml): point `run.command` at your agent (it receives the case input on stdin and in `MARKSCHEME_INPUT`) and add 10 to 30 cases.
+3. Optional: add an `ANTHROPIC_API_KEY` repository secret (on GitHub: your repository, **Settings**, **Secrets and variables**, **Actions**, **New repository secret**) to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
+4. Add the badge to your README, replacing the owner and repository:
+
+   ```markdown
+   [![markscheme](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/OWNER/REPO/badges/score.json)](https://github.com/OWNER/REPO/actions)
+   ```
+
+The badge needs a public repository, because Shields reads the JSON from `raw.githubusercontent.com`. It only appears after the first push to your default branch has run the workflow.
+
+The v2 workflow runs each case 3 times on pull requests. It compares the result with the last run on the default branch, read from the `badges` branch (which now also holds `results.json`). It fails the job only on a significant regression. The first run has no baseline, so the comparison is skipped with a warning.
+
+### Action inputs and outputs
+
+| Input | Default | Meaning |
+|---|---|---|
+| `config` | `markscheme.yml` | Suite file, relative to `working-directory` |
+| `working-directory` | `.` | Where to run |
+| `judge` | none | Judge spec, e.g. `anthropic:claude-haiku-5-5`. Key comes from `ANTHROPIC_API_KEY` |
+| `require-judge` | `false` | Fail if any judged check was skipped (use on the default branch) |
+| `publish-badge` | `false` | Force-push `score.json` and `results.json` to the badge branch (push to default branch only) |
+| `badge-branch` | `badges` | Orphan branch for the badge |
+| `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
+| `artifact-name` | `markscheme-results` | Change it if you call the action more than once per run |
+| `github-token` | job token | Pushes the badge branch, and reads it when `compare-to` is `badge-branch` |
+| `repeat` | none | Run every case this many times to measure reliability. Empty uses the suite file |
+| `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. A missing baseline is a warning and skips the comparison |
+| `fail-on-regression` | `none` | With `compare-to`: `none`, `significant` or `any` |
+
+| Output | Meaning |
+|---|---|
+| `score` | Overall score from 0 to 1 over the checks that ran (empty if nothing ran) |
+| `passed` | `true` if the run met its threshold and any judge requirement |
+| `judge-skipped` | Number of judged checks that were skipped |
+| `pass-hat-k` | Share of cases that passed on every attempt, 0 to 1. Empty unless the run used `repeat` |
+| `comparison-verdict` | `regression`, `improvement` or `no significant change`. Empty when `compare-to` is not set or no baseline was found |
+
+The action uploads `results.json`, `score.json`, `summary.md`, `report.html`, and the comparison files when there is one, as an artefact, and writes the table to the job summary. The job fails if the suite does not pass, or if the comparison fails under your `fail-on-regression` setting.
+
+CLI exit codes: 0 passed, 1 below threshold, a required judge was skipped, or a regression gate failed, 2 usage or configuration error.
+
+## Config reference
+
+```yaml
+version: 2                # optional label; 1 and 2 parse the same way
+name: my-agent
+threshold: 0.8            # overall score needed to pass, 0 to 1
+repeat: 5                 # run every case 5 times (1 to 100); --repeat wins
+badge: pass_hat_k         # badge shows pass^k instead of the overall score (default: overall)
+judge:                    # a plain string such as anthropic:claude-haiku-5-5 still works
+  spec: anthropic:claude-haiku-5-5
+  calibration: calibration/          # a calibration.json, or a directory of them
+  require_calibration: { min_tpr: 0.8, min_tnr: 0.8 }   # or true: needs a fresh calibration, no minimums
+require_judge: false      # true: a skipped judge fails the run
+run:
+  command: node agent.mjs # input on stdin and in MARKSCHEME_INPUT
+  timeout_ms: 10000
+cases_file: more-cases.jsonl   # optional, merged with cases below
+cases:
+  - id: greets
+    input: hello
+    repeat: 10                          # overrides the suite repeat for this case
+    traces: traces/greets.jsonl         # trace files or directories, for trajectory checks
+    vars: { tone: friendly }            # exposed as MARKSCHEME_VAR_TONE
+    # output: "fixed text"              # use instead of a command, for snapshot suites
+    assert:
+      - { type: contains, value: hello, weight: 2, name: says hello }
+      - { type: llm-rubric, rubric_file: rubrics/polite.md }   # or value: "rubric text"
+      - { type: tool-called, value: { name: search, args: { query: hello } } }
+```
+
+Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JUDGE` environment variable, if set, overrides both `--judge` and `judge:` in the file.
+
+With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL into the directory in `MARKSCHEME_TRACES_DIR`, that attempt's trajectory checks and usage numbers come from it. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces.
+
+Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `claude-cli[:<model>]` (a signed-in Claude Code CLI, for local runs), `mock` for tests, or `none`. See [docs/judges.md](docs/judges.md).
+
+### Assertions
+
+| Type | Value | Passes when |
+|---|---|---|
+| `contains` | string | Output includes it (case-sensitive) |
+| `not-contains` | string | Output does not include it |
+| `icontains` | string | Output includes it, ignoring case |
+| `regex` | string or `/pattern/flags` | Output matches |
+| `not-regex` | string or `/pattern/flags` | Output does not match |
+| `equals` | string, or any JSON value | Trimmed text equals it; for non-strings the output is parsed as JSON and deep-compared |
+| `is-json` | none | Output parses as JSON |
+| `json-schema` | schema object | Output is JSON and satisfies a schema subset (type, properties, required, items, enum, const, additionalProperties, length, range and item-count limits) |
+| `max-length` | integer | At most that many characters (trimmed) |
+| `min-length` | integer | At least that many characters (trimmed) |
+| `exit-code` | integer, default 0 | The command exited with it |
+| `no-em-dash` | none | No U+2014 in the output |
+| `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
+| `llm-rubric` | rubric text in `value`, or a path in `rubric_file` | The judge says the output meets the rubric (judged, skipped without a judge). One criterion per rubric |
+| `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
+| trajectory types | see below | The case's traces satisfy the check |
+
+### Trajectory assertions
+
+These need traces for the case, from `traces:` or from the agent. A case with no readable traces gets an `error` with a message, never a pass. In tool names, `*` is allowed only at the end, as a prefix wildcard (`cancel_*`).
+
+| Type | Value | Passes when |
+|---|---|---|
+| `tool-called` | a tool name, or `{ name, args?, min?, max? }` | The tool was called at least `min` times (default 1) and at most `max`. `args` must match the call's arguments (nested objects match as subsets, arrays exactly) |
+| `tool-not-called` | a tool name, or `{ name, args? }` | No call matches |
+| `tool-order` | a list of tool names | The names appear as a subsequence of the calls, in that order |
+| `tool-args` | `{ name, schema }` | Every call to that tool has arguments that satisfy the JSON schema |
+| `step-budget` | a number of LLM calls, or `{ llm_calls?, tool_calls? }` | The trace stays within the budgets |
+| `token-budget` | a total, or `{ input?, output?, total? }` | Token counts stay within the budgets |
+| `cost-budget` | a number of US dollars | The estimated cost stays within it (needs a price for the model) |
+| `latency-budget` | milliseconds | The run stays within it |
+| `no-loop` | optional whole number of 2 or more (default 3) | No tool is called with identical arguments that many times or more |
+| `no-error-unhandled` | none | Every errored span is followed by a later LLM call that could react to it |
+
+A runnable example with OTel GenAI and Claude Code traces is in [`examples/traces`](examples/traces). `bad.yml` there fails on purpose, on a looping trace.
+
+### Retrieval checks
+
+Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`. Ids are strings: quote anything that looks like a number (`'007'`), because a bare number is refused rather than silently changed.
+
+As with any suite, the agent is your `run.command`. It runs in the folder that holds `markscheme.yml` (or `run.cwd`, if you set it) and gets the query (the case `input`) on stdin and in the `MARKSCHEME_INPUT` environment variable.
+
+```yaml
+- type: retrieval
+  expected: [docs/snoozly.md#L7, docs/snoozly.md#L3]
+  k: 5                      # default 10
+  metrics: [recall_at_k, mrr, ndcg_at_k]   # default: all three
+  min: 0.5                  # minimum for every listed metric, default 0.5
+```
+
+To set a different minimum for each metric, give `metrics` as a map: `metrics: { recall_at_k: 0.8, mrr: 0.5 }`. The map and `min` cannot be used together, and the config check says so.
+
+The agent prints JSON on stdout, best result first:
+
+```json
+{"results":[{"id":"docs/snoozly.md#L7","score":3},{"id":"docs/snoozly.md#L3"}]}
+```
+
+Extra fields such as `score` or `text` are ignored. Ids are compared exactly: no trimming, no case folding and no Unicode normalisation. The JSON must be the whole output (pretty-printed is fine). Or it must be the last non-empty line, with log lines before it. markscheme does not look anywhere else, so print it once and print nothing after it. Output without such a result, or a result whose `id` is not a string, fails the check with a score of 0.
+
+Relevance is binary: an id is either in `expected` or not.
+
+- **Recall at k:** the share of expected ids that appear in the top `k` results.
+- **MRR:** 1 divided by the rank of the first expected id. It looks at the whole list, not just the top `k`. It is 0 if none appear.
+- **nDCG at k:** rewards expected ids that appear early in the top `k`. DCG adds 1/log2(rank + 1) for each expected id in the top `k`. The ideal DCG puts min(number expected, `k`) hits at ranks 1 onwards. nDCG is DCG divided by the ideal, so 1 means a perfect order.
+
+Duplicate ids in the results, and in `expected`, are dropped, keeping the first. The check scores the mean of the listed metrics, whether it passes or fails, so partial credit counts towards the suite score. That means a suite can meet its threshold while some retrieval checks fail their minimums; set the threshold with that in mind. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). In `.markscheme/results.json` each retrieval check's `details` records all three metrics, the hits and the rank of the first hit. The run's `retrieval` block holds the mean of each metric over every retrieval check that was not skipped. A check that errored, for example because the agent timed out, counts as 0 there and is counted in `errored`, so a flaky agent cannot improve its averages by timing out on hard queries.
+
+A runnable example is in [`examples/retrieval`](examples/retrieval):
+
+```text
+$ node src/cli.ts run --config examples/retrieval/markscheme.yml --out /tmp/ret-out
+markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
+  deterministic 95%, judged n/a; 6 pass, 0 fail, 0 error, 0 skipped
+  retrieval: recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks
+  results written to /tmp/ret-out
+```
+
+### How scores work
+
+- Each check is `pass`, `fail`, `error` or `skipped`. Pass scores 1, fail 0, and error counts as 0 (a broken check is not a free pass). This includes `llm-rubric`: the judge's own 0 to 1 score is recorded in the results but does not change the check's score. The exception is `retrieval`, which scores the mean of its listed metrics whether it passes or fails.
+- **Skipped is excluded from every mean and never counts as a pass.** An `llm-rubric` check with no API key is skipped.
+- Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
+- The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.
+- **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@k, pass^k, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases, so pass^k is the share of cases that passed every attempt.
+- **The badge** shows the overall score. With `badge: pass_hat_k` and a repeated run it shows pass^k instead, for example `pass^10 20%`.
+
+| Badge | Meaning |
+|---|---|
+| Bright green | Passed, shown number 90% or more |
+| Green | Passed, 80% to 89% |
+| Yellow | Passed with a threshold below 80%, shown number under 80% |
+| Red | Failed (also when the judge was skipped under `require_judge`) |
+| Pale blue, "(no judge)" | Passed, but at least one judged check was skipped, so the number is partial |
+| Grey, "no checks" | Nothing ran |
+
+## Handbacks and copy checks (loops b and c)
+
+markscheme started as three loops that share one engine. Loop (a), agent repos in CI, is everything above. Loops (b) and (c) are older and unchanged.
 
 | Loop | Question | Input | Where results go |
 |---|---|---|---|
@@ -72,234 +470,7 @@ flowchart LR
 
 Loop (b) closes the circle. Agents log handbacks and outcomes through [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace)'s `log_handback` and `log_outcome` tools. A recurring failure becomes a one-line lesson in the memory that agents read at the start of the next task. Details are in [docs/loops.md](docs/loops.md) and [docs/DESIGN.md](docs/DESIGN.md) (section 4).
 
-## Quick start (about 5 minutes)
-
-This runs the bundled example suite on your own machine. No accounts and no API key are needed.
-
-**You need:** [Node.js](https://nodejs.org/) 22.18 or newer, [git](https://git-scm.com/downloads), and a terminal.
-
-### 1. Check your Node version
-
-```sh
-node -v
-```
-
-It must print `v22.18.0` or higher. If it does not, install the current LTS from [nodejs.org](https://nodejs.org/en/download).
-
-### 2. Get the code
-
-```sh
-git clone https://github.com/boscofoulsham/markscheme.git
-cd markscheme
-npm ci
-```
-
-`npm ci` installs the two runtime dependencies (`yaml` and `zod`). There is no build step.
-
-### 3. Try it: score an example agent
-
-```sh
-node src/cli.ts run --config examples/agent-suite/markscheme.yml
-```
-
-You should see this (the path on the last line will be yours):
-
-```text
-markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
-  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
-  results written to /path/to/markscheme/.markscheme
-```
-
-"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the full table of every check, open `.markscheme/summary.md`.
-
-### 4. See a skipped judge fail on purpose
-
-```sh
-node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge
-```
-
-With no API key this prints `FAILED` and exits with code 1. That is the point: a check that did not run is never a pass.
-
-### 5. Score agent hand-offs (the weekly report)
-
-This copies a small fixture memory repo, then reports on one week of fake hand-offs:
-
-```sh
-cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
-node src/cli.ts weekly --dir /tmp/memory-demo --week 2026-W49 --write-lessons
-```
-
-The report is printed and saved to `/tmp/memory-demo/evals/reports/2026-W49.md`. The lesson it found is saved to `/tmp/memory-demo/topics/agent-lessons.md`. The fixture includes one deliberately broken line, so the report also lists an invalid record.
-
-### 6. Optional: switch the judge on
-
-Get an API key from the [Anthropic Console](https://console.anthropic.com/), then, in the same terminal:
-
-```sh
-export ANTHROPIC_API_KEY=YOUR-API-KEY
-node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5
-```
-
-The key is read from the environment only. It is never written to results.
-
-### Next steps
-
-- Put it in CI for your own agent repo: see [Use it in your own agent repo](#use-it-in-your-own-agent-repo).
-- Check your writing for em dashes, American spellings and unsupported claims: see [Copy and claims](#copy-and-claims-loop-c).
-- Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
-
-In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
-
-### If something goes wrong
-
-| What you see | Why | Fix |
-|---|---|---|
-| `node: command not found` | Node is not installed | Install Node 22.18 or newer from [nodejs.org](https://nodejs.org/en/download), then open a new terminal |
-| An error about `.ts` files or unexpected syntax | Node is older than 22.18 | Run `node -v`, then upgrade Node |
-| `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
-| `Cannot find package 'yaml'` | `npm ci` has not run | Run `npm ci` inside the clone |
-| `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
-| `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 6 to switch the judge on |
-| `FAILED` with `judge required but 1 judged check was skipped` | You used `--require-judge` without a working key | Set `ANTHROPIC_API_KEY` (step 6), or drop `--require-judge` |
-| `markscheme: command not found` | There is no global command | Use `node src/cli.ts ...`, or run `npm link` in the clone |
-
-## Use it in your own agent repo
-
-1. Copy [`examples/workflows/agent-repo.yml`](examples/workflows/agent-repo.yml) to `.github/workflows/markscheme.yml` in your agent repo.
-2. Write a `markscheme.yml` at the repo root. Start from [`examples/agent-suite/markscheme.yml`](examples/agent-suite/markscheme.yml): point `run.command` at your agent (it receives the case input on stdin and in `MARKSCHEME_INPUT`) and add 10 to 30 cases.
-3. Optional: add an `ANTHROPIC_API_KEY` repository secret (on GitHub: your repository, **Settings**, **Secrets and variables**, **Actions**, **New repository secret**) to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
-4. Add the badge to your README, replacing the owner and repository:
-
-   ```markdown
-   [![markscheme](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/OWNER/REPO/badges/score.json)](https://github.com/OWNER/REPO/actions)
-   ```
-
-The badge needs a public repository, because Shields reads the JSON from `raw.githubusercontent.com`.
-
-The badge only appears after the first push to your default branch has run the workflow.
-
-### Action inputs and outputs
-
-| Input | Default | Meaning |
-|---|---|---|
-| `config` | `markscheme.yml` | Suite file, relative to `working-directory` |
-| `working-directory` | `.` | Where to run |
-| `judge` | none | Judge spec, e.g. `anthropic:claude-haiku-5-5`. Key comes from `ANTHROPIC_API_KEY` |
-| `require-judge` | `false` | Fail if any judged check was skipped (use on the default branch) |
-| `publish-badge` | `false` | Force-push `score.json` to the badge branch (push to default branch only) |
-| `badge-branch` | `badges` | Orphan branch for the badge |
-| `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
-| `artifact-name` | `markscheme-results` | Change it if you call the action more than once per run |
-| `github-token` | job token | Used only to push the badge branch |
-
-Outputs: `score` (0 to 1), `passed`, `judge-skipped`. The action uploads `results.json`, `score.json` and `summary.md` as an artefact and writes the table to the job summary. The job fails if the suite does not pass.
-
-CLI exit codes: 0 passed, 1 below threshold or a required judge was skipped, 2 configuration error.
-
-## Config reference
-
-```yaml
-version: 1
-name: my-agent
-threshold: 0.8            # overall score needed to pass, 0 to 1
-judge: anthropic:claude-haiku-5-5   # optional
-require_judge: false      # true: a skipped judge fails the run
-run:
-  command: node agent.mjs # input on stdin and in MARKSCHEME_INPUT
-  timeout_ms: 10000
-cases_file: more-cases.jsonl   # optional, merged with cases below
-cases:
-  - id: greets
-    input: hello
-    vars: { tone: friendly }   # exposed as MARKSCHEME_VAR_TONE
-    # output: "fixed text"     # use instead of a command, for snapshot suites
-    assert:
-      - { type: contains, value: hello, weight: 2, name: says hello }
-```
-
-Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JUDGE` environment variable, if set, overrides both `--judge` and `judge:` in the file.
-
-Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `mock` for tests, or `none`.
-
-| Type | Value | Passes when |
-|---|---|---|
-| `contains` | string | Output includes it (case-sensitive) |
-| `not-contains` | string | Output does not include it |
-| `icontains` | string | Output includes it, ignoring case |
-| `regex` | string or `/pattern/flags` | Output matches |
-| `not-regex` | string or `/pattern/flags` | Output does not match |
-| `equals` | string, or any JSON value | Trimmed text equals it; for non-strings the output is parsed as JSON and deep-compared |
-| `is-json` | none | Output parses as JSON |
-| `json-schema` | schema object | Output is JSON and satisfies a schema subset (type, properties, required, items, enum, const, additionalProperties, length, range and item-count limits) |
-| `max-length` | integer | At most that many characters (trimmed) |
-| `min-length` | integer | At least that many characters (trimmed) |
-| `exit-code` | integer, default 0 | The command exited with it |
-| `no-em-dash` | none | No U+2014 in the output |
-| `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
-| `llm-rubric` | rubric text | The judge says the output meets the rubric (judged, skipped without a judge) |
-| `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
-
-### Retrieval checks
-
-Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`. Ids are strings: quote anything that looks like a number (`'007'`), because a bare number is refused rather than silently changed.
-
-As with any suite, the agent is your `run.command`. It runs in the folder that holds `markscheme.yml` (or `run.cwd`, if you set it) and gets the query (the case `input`) on stdin and in the `MARKSCHEME_INPUT` environment variable.
-
-```yaml
-- type: retrieval
-  expected: [docs/snoozly.md#L7, docs/snoozly.md#L3]
-  k: 5                      # default 10
-  metrics: [recall_at_k, mrr, ndcg_at_k]   # default: all three
-  min: 0.5                  # minimum for every listed metric, default 0.5
-```
-
-To set a different minimum for each metric, give `metrics` as a map: `metrics: { recall_at_k: 0.8, mrr: 0.5 }`. The map and `min` cannot be used together, and the config check says so.
-
-The agent prints JSON on stdout, best result first:
-
-```json
-{"results":[{"id":"docs/snoozly.md#L7","score":3},{"id":"docs/snoozly.md#L3"}]}
-```
-
-Extra fields such as `score` or `text` are ignored. Ids are compared exactly: no trimming, no case folding and no Unicode normalisation. The JSON must be the whole output (pretty-printed is fine) or the last non-empty line (log lines before it are fine). markscheme does not hunt for it anywhere else, so print it once and print nothing after it. Output without such a result, or a result whose `id` is not a string, fails the check with a score of 0.
-
-Relevance is binary: an id is either in `expected` or not.
-
-- **Recall at k:** the share of expected ids that appear in the top `k` results.
-- **MRR:** 1 divided by the rank of the first expected id. It looks at the whole list, not just the top `k`. It is 0 if none appear.
-- **nDCG at k:** rewards expected ids that appear early in the top `k`. DCG adds 1/log2(rank + 1) for each expected id in the top `k`; the ideal DCG puts min(number expected, `k`) hits at ranks 1 onwards; nDCG is DCG divided by the ideal, so 1 means a perfect order.
-
-Duplicate ids in the results, and in `expected`, are dropped, keeping the first. The check scores the mean of the listed metrics, whether it passes or fails, so partial credit counts towards the suite score. That means a suite can meet its threshold while some retrieval checks fail their minimums; set the threshold with that in mind. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). In `.markscheme/results.json` each retrieval check's `details` records all three metrics, the hits and the rank of the first hit. The run's `retrieval` block holds the mean of each metric over every retrieval check that was not skipped. A check that errored, for example because the agent timed out, counts as 0 there and is counted in `errored`, so a flaky agent cannot improve its averages by timing out on hard queries.
-
-A runnable example is in [`examples/retrieval`](examples/retrieval):
-
-```text
-$ node src/cli.ts run --config examples/retrieval/markscheme.yml --out /tmp/ret-out
-markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
-  deterministic 95%, judged n/a; 6 pass, 0 fail, 0 error, 0 skipped
-  retrieval: recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks
-  results written to /tmp/ret-out
-```
-
-## How scores work
-
-- Each check is `pass`, `fail`, `error` or `skipped`. Pass scores 1, fail 0, and error counts as 0 (a broken check is not a free pass). This includes `llm-rubric`: the judge's own 0 to 1 score is recorded in the results but does not change the check's score. The exception is `retrieval`, which scores the mean of its listed metrics whether it passes or fails.
-- **Skipped is excluded from every mean and never counts as a pass.** An `llm-rubric` check with no API key is skipped.
-- Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
-- The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.
-
-Badge colours:
-
-| Badge | Meaning |
-|---|---|
-| Bright green | Passed, overall 90% or more |
-| Green | Passed, 80% to 89% |
-| Yellow | Passed with a threshold below 80%, overall under 80% |
-| Red | Failed (also when the judge was skipped) |
-| Pale blue, "(no judge)" | Passed, but at least one judged check was skipped, so the number is partial |
-| Grey, "no checks" | Nothing ran |
-
-## Handback log format (loop b)
+### Handback log format (loop b)
 
 Agents write one JSON object per line when they finish a task; outcomes are logged later. In a memory repo they live in `evals/handbacks/*.jsonl` and `evals/outcomes/*.jsonl` ([examples](examples/handbacks)).
 
@@ -316,7 +487,7 @@ markscheme weekly --dir ../my-memory-clone --write-lessons
 
 By default it reports on the last complete ISO week (Monday to Sunday, UTC); pass `--week 2026-W49` for another week. Lines that are not valid JSON or do not match the schema are listed in the report, not dropped silently. It writes `evals/reports/<week>.md` and, when a pattern appears at least twice and in at least 25% of an agent's handbacks that week, appends a lesson to `topics/agent-lessons.md`. A weekly workflow for a private memory repo is in [`examples/workflows/weekly-report.yml`](examples/workflows/weekly-report.yml).
 
-## Copy and claims (loop c)
+### Copy and claims (loop c)
 
 ```sh
 markscheme copy README.md docs/*.md --sources sources.yml --config copy.yml --judge anthropic:claude-haiku-5-5
@@ -328,29 +499,101 @@ markscheme copy README.md docs/*.md --sources sources.yml --config copy.yml --ju
 
 The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/private-repo-copy-check.md) for running it from a private app repo.
 
-## Design choices
+## CLI reference
+
+This is the output of `node src/cli.ts --help`.
+
+```text
+markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
+markscheme badge --results <results.json> [--label markscheme]
+markscheme report --results <results.json> [--out report.html]
+markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
+                   [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1]
+markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
+                     [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
+markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
+markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
+markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
+markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
+markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
+markscheme export-promptfoo [--config markscheme.yml]
+markscheme --version | --help
+```
+
+| Command | What it does |
+|---|---|
+| `run` | Runs a suite and writes `results.json`, `score.json`, `summary.md` and `report.html` to `--out` |
+| `badge` | Prints a Shields endpoint badge for a `results.json` |
+| `report` | Renders the HTML report for a `results.json` |
+| `compare` | Compares two `results.json` files with McNemar and a paired bootstrap, and can fail on regression |
+| `calibrate` | Measures a judge against human labels and writes `calibration.json`. `--judge` calls a judge live, `--verdicts` reads answers recorded elsewhere |
+| `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
+| `taxonomy` | Groups failure notes into failure modes by keyword |
+| `export-cases` | Writes regression cases from labelled failures to a file for you to review |
+| `weekly` | Scores agent handbacks against outcomes and writes the weekly report and lessons |
+| `copy` | Checks text files for style problems and unsupported claims |
+| `export-promptfoo` | One-way, best-effort conversion of a suite to a promptfoo config |
+
+Judge specs: `anthropic:<model>`, `openai-compatible:<model>`, `claude-cli[:<model>]`, `mock[:<fixture.json>]`, `none`. `MARKSCHEME_JUDGE` in the environment overrides `--judge` and any judge in a config file.
+
+Exit codes: 0 passed, 1 below threshold or judge required but skipped (or a regression gate failed), 2 usage or config error.
+
+## Architecture
+
+The CLI is TypeScript run directly by Node 22.18 or newer, which strips types natively. There is no build step. Runtime dependencies are still only `yaml` and `zod`. Statistics, trace parsing, the review server, the HTML report and the HTTP calls to judges all use the Node standard library.
+
+| Module | What it does |
+|---|---|
+| `src/cli.ts`, `src/config.ts`, `src/runner.ts`, `src/types.ts` | Command dispatch, suite parsing with zod, the case runner (repeat, traces, attempts), and the shared types |
+| `src/assertions/` | Deterministic checks, `retrieval`, `llm-rubric` with the calibration gate, and the trajectory checks |
+| `src/stats/` | Wilson intervals, pass@k and pass^k, Cohen's kappa, Rogan-Gladen, bootstrap, McNemar, seeded random numbers and the stratified split |
+| `src/traces/` | Reads OTel GenAI JSONL and Claude Code transcripts into one `Trace` type |
+| `src/calibrate/` | `markscheme calibrate`, the calibration report format and the CI gate |
+| `src/reliability/` | Per-case and per-run reliability, usage and the example price table |
+| `src/review/` | The local labelling server and page, the failure taxonomy and `export-cases` |
+| `src/compare/` | Run-to-run comparison and the pull request markdown |
+| `src/report/` | The self-contained HTML report |
+| `src/judge/` | Judge adapters (`anthropic`, `openai-compatible`, `claude-cli`, `mock`), prompt building and the on-disk cache |
+| `src/handbacks/`, `src/copy/` | Loops (b) and (c) |
+
+Design decisions are written down in [docs/DESIGN.md](docs/DESIGN.md). Section 7 covers v2: compatibility rules, the calibration method, reliability, trajectory checks, the error-analysis loop and comparison. The short version of the rules I held to:
+
+- **v1 keeps working.** Every v1 config and the `@v1` action behave as before. New config keys and result fields are optional, and `results.json` keeps `schema: "markscheme.run/v1"`.
+- **Untrusted data stays data.** Agent output, traces, labels and model output are parsed and never executed, with sizes capped.
+- **Skipped is never a pass, and an estimate is labelled as one.**
+
+### Design choices
 
 [promptfoo](https://github.com/promptfoo/promptfoo), [Inspect](https://inspect.aisi.org.uk/) and [DeepEval](https://github.com/confident-ai/deepeval) are good tools, and for prompt matrices, red-teaming or research benchmarks you should use them. I did not build on them for three reasons. None models "score a past event once outcomes arrive" (loop b). The copy checks are bespoke code in any framework. And a drop-in Action is easier to trust when it installs two small dependencies rather than dozens or a second language runtime. A composite action with no build step is also fully readable in `action.yml`.
 
 To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.yml > promptfooconfig.yaml` emits a best-effort, one-way conversion: an `exec` provider for your command (or `echo` for fixed outputs), and the assertions promptfoo also has (`contains`, `not-contains`, `icontains`, `regex` and `not-regex` without flags, string `equals`, `is-json`, `json-schema` as `is-json` with a schema, and `llm-rubric`). Anything it cannot map is listed in a comment at the top. It does not round-trip.
 
-## Limits
+## Limits and what is not done
 
+- **No live API judge numbers in this repository yet.** The calibration example uses verdicts recorded in agent sessions, on synthetic data. See [About the example calibration numbers](#about-the-example-calibration-numbers).
+- **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own.
+- **OTel GenAI conventions are still in Development status.** The trace reader is pinned to v0.1.0 of the GenAI conventions (core v1.45.0). Field names may change upstream.
+- **The taxonomy is keyword grouping, not LLM axial coding.** Read the groups before you trust their names. LLM-assisted coding is planned for v2.1.
+- **The review page was tested through its API, not driven in a browser.** The page itself has had less testing than the code behind it.
+- **Synthetic data is easier than real data.** A judge that does well on the bundled example may do worse on yours. Calibrate on your own labels.
+- **pass^k uses k equal to the number of attempts run.** It is not an estimate of pass^k for a larger k.
 - Suites are meant for 10 to 30 cases run by shell command, four at a time, not large matrices.
-- Judged checks (`llm-rubric`, claims, tone, handback overclaiming) need an API key. Without one they are skipped, so a run with no key measures deterministic checks only.
-- One judge sample per check. LLM judges are noisy; the rubric hash, model and harness version are recorded so runs are reproducible, but a verdict is not ground truth.
-- The spelling list is curated, not exhaustive. Claim extraction is cue-based and will miss claims without a cue.
-- Handback grading regexes catch the obvious overclaims, not subtle ones.
+- One judge sample per check. LLM judges are noisy; the rubric hash, model and harness version are recorded, but a verdict is not ground truth.
+- The spelling list is curated, not exhaustive. Claim extraction is cue-based and will miss claims without a cue. Handback grading regexes catch the obvious overclaims, not subtle ones.
 - Badges need a public repository. Requires Node 22.18 or newer.
 
 ## Security notes
 
-- Only the badge job gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish.
+- Only the badge job gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. The comparison reads the badge branch with a read-only fetch.
 - The action does not use `pull_request_target`. Note that `markscheme.yml` runs a shell command, so treat changes to it as code review, the same as any CI script. The command inherits the step's environment, including `ANTHROPIC_API_KEY` when you set it.
 - Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax.
 - All action inputs reach shell scripts through environment variables, never interpolated into the script.
+- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. The judge never sees raw traces unless a rubric asks for them.
+- **The review server** binds to 127.0.0.1 by default, requires a per-session token on every request, and checks the `Host` header, which blocks DNS rebinding. Binding to another address needs an explicit `--host` and prints a warning.
+- **`claude-cli`** sends the material to judge on standard input, never on the command line, starts with no tools and no saved session, and kills a call after 120 seconds.
 - Judge input (agent output, copy, sources) is framed as untrusted data, the answer must be structured JSON, and quotes are checked deterministically. This reduces prompt-injection risk; it does not remove it. The judge has no tools.
 - Judge API keys are read only from environment variables (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), set from a repository secret. They are never put in config and never written to results.
+- Every judge except `mock` and `none` sends the material being judged to its provider. Do not judge material you are not allowed to share.
 - Third-party actions in this repository's workflows are pinned to major versions. Pinning to commit SHAs is stricter.
 
 ## Licence

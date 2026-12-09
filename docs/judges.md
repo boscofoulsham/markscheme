@@ -29,3 +29,7 @@ Every judge except `mock` and `none` sends the material being judged (agent outp
 ## Skipped is not a pass
 
 When a judge is unavailable (no key, no binary, not signed in, or spec `none`), judged checks are reported as skipped. A skipped check never counts as a pass. A judge that is reachable but returns something unusable gives an error, which also does not count as a pass.
+
+## Calibration
+
+A judge is a measuring instrument, so `markscheme calibrate` measures it against human pass/fail labels. It works with any judge in the table above except `none`, and with verdicts recorded elsewhere (`--verdicts`). `claude-cli` is the way to calibrate without an API key, at one process per item. With `judge.require_calibration` in the suite config, a judged check is an error, not a pass, when the rubric has no calibration, the calibration is stale (the rubric text or the judge id changed), or the test TPR or TNR is under your minimum. Because the judge id is part of the match, a calibration made with one model never covers another. The bundled example and its caveats are in [examples/calibration/README.md](../examples/calibration/README.md).
