@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { validatePrivacyLeakValue, validateStaleFactValue } from "./assertions/memory.ts";
 import { isTrajectoryType, TRAJECTORY_TYPES, validateTrajectoryValue } from "./assertions/trajectory.ts";
 import type { Assertion, AssertionType, CalibrationRequirement, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
 
@@ -25,6 +26,8 @@ export const ASSERTION_TYPES = [
   "british-english",
   "llm-rubric",
   "retrieval",
+  "stale-fact",
+  "privacy-leak",
   ...TRAJECTORY_TYPES,
 ] as const satisfies readonly AssertionType[];
 
@@ -182,6 +185,9 @@ const assertionSchema = z
       if (!ok) bad(`"british-english" value, if given, must be { allow_ize: true|false }`);
     } else if (a.type === "is-json" || a.type === "no-em-dash") {
       if (a.value !== undefined) bad(`"${a.type}" takes no value`);
+    } else if (a.type === "stale-fact" || a.type === "privacy-leak") {
+      const problem = a.type === "stale-fact" ? validateStaleFactValue(a.value) : validatePrivacyLeakValue(a.value);
+      if (problem) bad(problem);
     } else if (a.type === "retrieval") {
       if (a.value !== undefined) bad(`"retrieval" takes expected, k, metrics and min instead of a value`);
       for (const problem of metricsProblems(a.metrics)) ctx.addIssue({ code: "custom", message: problem, path: ["metrics"] });
