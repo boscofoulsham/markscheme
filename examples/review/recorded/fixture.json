@@ -1,0 +1,43 @@
+{
+  "byHash": {
+    "22858fc29aaa07faf3a3ae7efd74957808215a4e0ce695e6194a01f1e4a8c587": {
+      "modes": [
+        {
+          "name": "Wrong menu path",
+          "definition": "Directs the person to a menu location that does not exist or does not hold the setting.",
+          "ids": [
+            "n1",
+            "n5"
+          ]
+        },
+        {
+          "name": "Invented feature",
+          "definition": "Describes a feature, tool or integration that the product does not have, stated with confidence.",
+          "ids": [
+            "n2",
+            "n6"
+          ]
+        },
+        {
+          "name": "Excess length",
+          "definition": "Buries a simple answer under extra sentences, paragraphs or unrequested background.",
+          "ids": [
+            "n3",
+            "n7"
+          ]
+        },
+        {
+          "name": "Question ignored",
+          "definition": "Talks about an unrelated subject instead of answering the question asked.",
+          "ids": [
+            "n4",
+            "n8"
+          ]
+        }
+      ]
+    }
+  },
+  "default": {
+    "$error": "no recorded answer for this request (the prompt differs from the one that was recorded)"
+  }
+}
