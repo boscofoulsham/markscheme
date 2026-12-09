@@ -68,13 +68,31 @@ export function truncateText(text: string, max = TOOL_RESULT_MAX_CHARS): string 
   return text.slice(0, cut) + TRUNCATION_MARK;
 }
 
-/** Tool arguments: parsed when the string is JSON, otherwise kept as the raw string. */
-export function parseToolArgs(v: unknown): unknown {
-  if (typeof v !== "string") return v;
+/** A tool call's recorded arguments: their value, or unknown with the reason, worded to follow the field that held them. */
+export type ToolArgs = { known: true; value: unknown } | { known: false; reason: string };
+
+/**
+ * Reads a tool call's recorded arguments. A value that is not a string (an object from OTLP kvlistValue or a Claude
+ * Code tool_use input) is kept as it is. A string must hold JSON. When the JSON is itself a string (arguments encoded
+ * twice), that string is parsed once more, and it must give a value that is not a string. Anything else is unknown:
+ * text that is not JSON (often cut off by an attribute length limit) is not the arguments the tool was given, so it
+ * must not be compared as if it were.
+ */
+export function readToolArgs(v: unknown): ToolArgs {
+  if (typeof v !== "string") return { known: true, value: v };
+  const once = parseArgsText(v);
+  if (once === undefined) return { known: false, reason: "is not valid JSON (it may have been cut off)" };
+  if (typeof once.value !== "string") return { known: true, value: once.value };
+  const twice = parseArgsText(once.value);
+  if (twice === undefined || typeof twice.value === "string") return { known: false, reason: "is a JSON string that does not hold JSON" };
+  return { known: true, value: twice.value };
+}
+
+function parseArgsText(text: string): { value: unknown } | undefined {
   try {
-    return JSON.parse(v);
+    return { value: JSON.parse(text) as unknown };
   } catch {
-    return v;
+    return undefined;
   }
 }
 

@@ -96,11 +96,12 @@ describe("a folder with Claude Code subagent transcripts", () => {
     expect(await check("tool-not-called", "Write", loaded)).toMatchObject({ status: "pass" });
   });
 
-  it("reads the subagents folder when the trace path is the session folder", async () => {
+  it("reads the session transcript beside the session folder, and its subagents folder, when the trace path is the session folder", async () => {
     const project = projectFolder();
-    const loaded = await loadTraces([SESSION, `${SESSION}.jsonl`], project);
-    expect(loaded.files).toEqual([join(SESSION, "subagents", "agent-abc.jsonl"), join(SESSION, "subagents", "agent-abc.meta.json"), `${SESSION}.jsonl`]);
+    const loaded = await loadTraces([SESSION], project);
+    expect(loaded.files).toEqual([`${SESSION}.jsonl`, join(SESSION, "subagents", "agent-abc.jsonl"), join(SESSION, "subagents", "agent-abc.meta.json")]);
     expect(loaded.errors).toEqual([]);
+    expect(toolNames(loaded.traces).sort()).toEqual(["Bash", "Task"]);
   });
 
   it("reads a nested subagent, which Claude Code writes beside its parent in the same folder", async () => {
@@ -134,7 +135,7 @@ describe("a subagent rollup whose transcript was not read", () => {
     const project = projectFolder();
     const loaded = await loadTraces([`${SESSION}.jsonl`], project);
     expect(loaded.errors).toEqual([
-      `${SESSION}.jsonl: the "Task" call "toolu_1" ran a subagent (agentId "abc"), but no line of its transcript was read, so its tool calls and tokens are missing. Claude Code writes it to <session>/subagents/agent-<agentId>.jsonl, which is read when the trace path is the folder that holds <session>.jsonl`,
+      `${SESSION}.jsonl: the "Task" call "toolu_1" ran a subagent (agentId "abc"), but no line of its transcript was read, so its tool calls and tokens are missing. Claude Code writes it to <session>/subagents/agent-<agentId>.jsonl: point traces: at the <session> folder, which reads it and the <session>.jsonl beside it`,
     ]);
   });
 

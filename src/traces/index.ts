@@ -1,13 +1,14 @@
 // Trace ingestion: OTel GenAI JSONL (flat lines or OTLP/JSON resourceSpans) and Claude Code / Agent SDK
 // transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
 // A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts. Links that must hold across the
-// files of a load (a subagent's transcript, the tool span of a tool_call in a message) are checked in links.ts.
+// files of a load (a subagent's transcript and the parent call that ran it, the tool span of a tool_call in a message)
+// are checked in links.ts. A folder in `traces:` that holds more than one Claude Code session is refused: see loadTraces.
 // Trace content is untrusted data: it is parsed, never executed, and tool results are truncated.
 
 import type { Dirent } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import type { Trace } from "../types.ts";
+import type { Trace, TraceSpan } from "../types.ts";
 import { TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
 import { SpanDeduper, type SpanCopy } from "./dedupe.ts";
 import { isRecord, parseJson, truncateText, type JsonRecord } from "./json.ts";
@@ -36,21 +37,25 @@ export const MAX_TRACE_FOLDER_DEPTH = 5;
 const TRACE_EXTENSIONS = /\.(jsonl|ndjson|json)$/i;
 /** The folder in which Claude Code writes a session's subagent transcripts: <project>/<session>/subagents/. */
 const SUBAGENTS_FOLDER = "subagents";
+/** Most session files named when a folder is refused for holding several sessions. */
+const MAX_NAMED_SESSIONS = 5;
 
-/** Collects one file's problems: the first MAX_ERRORS_PER_FILE in full, then only a count. */
+/** Collects one file's problems (or notes): the first MAX_ERRORS_PER_FILE in full, then only a count. */
 class ProblemList {
   private readonly kept: string[] = [];
   private dropped = 0;
   private readonly label: string;
-  constructor(label: string) {
+  private readonly noun: string;
+  constructor(label: string, noun = "problem") {
     this.label = label;
+    this.noun = noun;
   }
   add(message: string): void {
     if (this.kept.length < MAX_ERRORS_PER_FILE) this.kept.push(message);
     else this.dropped++;
   }
   list(): string[] {
-    return this.dropped === 0 ? [...this.kept] : [...this.kept, `${this.label}: and ${this.dropped} more problem${this.dropped === 1 ? "" : "s"}`];
+    return this.dropped === 0 ? [...this.kept] : [...this.kept, `${this.label}: and ${this.dropped} more ${this.noun}${this.dropped === 1 ? "" : "s"}`];
   }
 }
 
@@ -75,6 +80,11 @@ export interface ParsedTraceText {
   notes?: string[];
 }
 
+/** One file of a load, parsed: ParsedTraceText with the Claude Code sessions whose own (not subagent) lines it holds. */
+interface ParsedFile extends ParsedTraceText {
+  mainSessions: string[];
+}
+
 interface JsonLine {
   lineNo: number;
   value: unknown;
@@ -85,30 +95,36 @@ interface JsonLine {
  * several lines (for example a pretty-printed OTLP envelope) is read as a single record. Problems are
  * reported as "<file>:<line>: <message>", at most MAX_ERRORS_PER_FILE of them plus a count of the rest, and
  * at most MAX_SPANS_PER_FILE spans are kept. A repeated span is kept once, with one note (identical copies) or one
- * problem (copies that differ) for the file. Links that do not hold within the text (a subagent whose lines are not
- * in it, a tool_call part with no tool span: see links.ts) are problems too. This function never throws for bad content.
+ * problem (copies that differ) for the file. A tool call whose arguments are text but not JSON keeps no arguments, with
+ * a note (see readToolArgs in json.ts). Links that do not hold within the text (a subagent whose lines are not in it,
+ * subagent lines with no parent call, a tool_call part with no tool span: see links.ts) are problems too. This
+ * function never throws for bad content.
  */
 export function parseTraceText(text: string, file?: string): ParsedTraceText {
   const links = new TraceLinks();
   const parsed = parseFileText(text, file, new SpanDeduper(), links);
-  return { ...parsed, errors: [...parsed.errors, ...links.problems()] };
+  const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...links.problems()] };
+  if (parsed.notes !== undefined) result.notes = parsed.notes;
+  return result;
 }
 
 /**
  * parseTraceText with a deduper and links shared by every file of a load, so a span repeated in a later file is caught
  * too, and a link can be made from one file to another.
  */
-function parseFileText(text: string, file: string | undefined, deduper: SpanDeduper, links: TraceLinks): ParsedTraceText {
+function parseFileText(text: string, file: string | undefined, deduper: SpanDeduper, links: TraceLinks): ParsedFile {
   const label = file ?? "trace";
   const fallbackTraceId = file === undefined ? "trace" : basename(file);
   const problems = new ProblemList(label);
+  const argNotes = new ProblemList(label, "note");
   const items: SpanCopy[] = [];
   const transcripts = new TranscriptCollector(fallbackTraceId, label, links);
   let dropped = 0;
   const keep = (parsed: ParsedSpan, format: SpanCopy["format"]): void => {
-    const { messageToolCalls, ...rest } = parsed;
+    const { messageToolCalls, unreadArgs, ...rest } = parsed;
     const item: SpanCopy = { ...rest, format };
     if (!deduper.admit(item)) return;
+    if (unreadArgs !== undefined) argNotes.add(unreadArgsNote(label, item.span, unreadArgs));
     if (item.span.tool?.callId !== undefined) links.sawToolSpan(item.span.tool.callId);
     if (messageToolCalls !== undefined) links.expectToolSpans(label, item.span.id, messageToolCalls);
     if (items.length < MAX_SPANS_PER_FILE) items.push(item);
@@ -140,9 +156,16 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   const grouped: string[] = [];
   const traces = groupTraces(items, file, grouped);
   for (const g of grouped) problems.add(`${label}: ${g}`);
-  const parsed: ParsedTraceText = { traces, errors: problems.list() };
-  if (duplicates.note !== undefined) parsed.notes = [duplicates.note];
+  const parsed: ParsedFile = { traces, errors: problems.list(), mainSessions: transcripts.mainSessions() };
+  const notes = [...(duplicates.note === undefined ? [] : [duplicates.note]), ...argNotes.list()];
+  if (notes.length > 0) parsed.notes = notes;
   return parsed;
+}
+
+/** The note for a tool call whose arguments could not be read (`why`), so they count as not recorded. */
+function unreadArgsNote(label: string, span: TraceSpan, why: string): string {
+  const name = span.tool === undefined ? "" : ` to ${JSON.stringify(truncateText(span.tool.name, 100))}`;
+  return `${label}: tool call ${JSON.stringify(truncateText(span.id, 100))}${name}: ${why}, so its arguments count as not recorded`;
 }
 
 /**
@@ -208,6 +231,14 @@ interface TraceFile {
   /** As shown in results and errors: see TracePathDisplay. */
   display: string;
   absolute: string;
+  /** The `traces:` folder that listed it, when a folder did (see loadTraces). */
+  folder?: SourceFolder;
+}
+
+/** A folder given as a trace path, as shown in messages. Its absolute path tells it apart from other folders. */
+interface SourceFolder {
+  absolute: string;
+  shown: string;
 }
 
 /**
@@ -223,30 +254,55 @@ const showConfigured: TracePathDisplay = (_absolute, configured) => configured;
 export type TraceSource = string | { path: string; allSubfolders: true };
 
 /**
- * Reads trace files. Each source is a file (.jsonl, .json, .ndjson) or a folder. A folder gives its files with those
- * extensions, sorted by name, and then Claude Code's subagent transcripts: the files in its `subagents` folder and in
- * the `subagents` folder of each of its subfolders (<project>/<session>/subagents/agent-<agentId>.jsonl). Its other
+ * Reads trace files. Each source is a file (.jsonl, .json, .ndjson) or a folder. A folder gives, in this order: the
+ * file beside it named after it with .jsonl added, when there is one (Claude Code writes a session's own transcript to
+ * <project>/<session>.jsonl, beside the <session> folder that holds only its subagents); its own files with those
+ * extensions, sorted by name; and Claude Code's subagent transcripts, the files in its `subagents` folder and in the
+ * `subagents` folder of each of its subfolders (<project>/<session>/subagents/agent-<agentId>.jsonl). Its other
  * subfolders are not read, since Claude Code keeps other data there (tool-results, mcp-tasks, memory). A source
  * `{ path, allSubfolders: true }` is read with every subfolder instead, up to MAX_TRACE_FOLDER_DEPTH levels down (the
  * runner uses it for the folder an agent writes its traces to). Links to folders are never followed. At most
  * MAX_TRACE_FILES files are read; the rest are counted in a problem. Relative paths resolve against baseDir. A missing
  * path is reported in errors. Traces with the same format and id in several files are merged, and a span already read
- * from an earlier file is not counted again (see parseTraceText). Never throws: every problem, including an unreadable
- * folder, is reported in errors.
+ * from an earlier file is not counted again (see parseTraceText).
+ * A folder source whose files hold the own lines of more than one Claude Code session (a live project folder holds
+ * every session run there) is refused: none of its files is read, and an error names the session files. Merged, the
+ * sessions would make one trajectory, so a check could pass on another session's calls. Never throws: every problem,
+ * including an unreadable folder, is reported in errors.
  */
 export async function loadTraces(paths: readonly TraceSource[], baseDir: string, show: TracePathDisplay = showConfigured): Promise<LoadedTraces> {
+  const { files, problems } = await listTraceFiles(paths, baseDir, show);
+  const first = await readTraceFiles(files);
+  const refused = foldersWithSeveralSessions(first.sessions);
+  const loaded = refused.size === 0 ? first : await readTraceFiles(files.filter((f) => f.folder === undefined || !refused.has(f.folder.absolute)));
+  return { traces: loaded.traces, files: loaded.files, errors: [...problems, ...refused.values(), ...loaded.errors], notes: loaded.notes };
+}
+
+/** The Claude Code sessions found in the files of one folder source: each session id with the first file that holds it. */
+interface FolderSessions {
+  folder: SourceFolder;
+  sessions: Map<string, string>;
+}
+
+/** LoadedTraces without the listing problems, and the sessions found in the files of each folder source. */
+interface ReadResult extends LoadedTraces {
+  /** By the folder's absolute path. */
+  sessions: Map<string, FolderSessions>;
+}
+
+/** Reads and parses `files` in order, with one deduper and one set of links (see loadTraces). */
+async function readTraceFiles(files: readonly TraceFile[]): Promise<ReadResult> {
   const errors: string[] = [];
   const notes: string[] = [];
-  const { files, problems } = await listTraceFiles(paths, baseDir, show);
-  for (const p of problems) errors.push(p);
   const traces: Trace[] = [];
   const read: string[] = [];
+  const sessions = new Map<string, FolderSessions>();
   const deduper = new SpanDeduper();
   const links = new TraceLinks();
   for (const f of files) {
     const text = await readTraceFile(f, errors);
     if (text === null) continue;
-    let parsed: ParsedTraceText;
+    let parsed: ParsedFile;
     try {
       parsed = parseFileText(text, f.display, deduper, links);
     } catch (err) {
@@ -258,11 +314,37 @@ export async function loadTraces(paths: readonly TraceSource[], baseDir: string,
     for (const t of parsed.traces) traces.push(t);
     for (const e of parsed.errors) errors.push(e);
     for (const n of parsed.notes ?? []) notes.push(n);
+    if (f.folder !== undefined) noteSessions(sessions, f.folder, parsed.mainSessions, f.display);
     read.push(f.display);
   }
   for (const p of links.problems()) errors.push(p);
   const merged = mergeTraces(traces, errors);
-  return { traces: merged, files: read, errors, notes };
+  return { traces: merged, files: read, errors, notes, sessions };
+}
+
+function noteSessions(all: Map<string, FolderSessions>, folder: SourceFolder, found: readonly string[], file: string): void {
+  if (found.length === 0) return;
+  let entry = all.get(folder.absolute);
+  if (entry === undefined) {
+    entry = { folder, sessions: new Map() };
+    all.set(folder.absolute, entry);
+  }
+  for (const id of found) if (!entry.sessions.has(id)) entry.sessions.set(id, file);
+}
+
+/** The folder sources whose files hold more than one Claude Code session, each with the error that refuses it. */
+function foldersWithSeveralSessions(all: ReadonlyMap<string, FolderSessions>): Map<string, string> {
+  const refused = new Map<string, string>();
+  for (const [key, { folder, sessions }] of all) {
+    if (sessions.size < 2) continue;
+    const files = [...new Set(sessions.values())];
+    const named = files.slice(0, MAX_NAMED_SESSIONS).join(", ") + (files.length > MAX_NAMED_SESSIONS ? ` and ${files.length - MAX_NAMED_SESSIONS} more` : "");
+    refused.set(
+      key,
+      `${folder.shown}: holds ${sessions.size} Claude Code sessions (${named}), so it was not read, because they would be merged into one trajectory. Point traces: at one session: its <session>.jsonl file, or its <session> folder, which reads the <session>.jsonl beside it too`,
+    );
+  }
+  return refused;
 }
 
 /** A folder to list: its absolute path and the path shown for it (see TracePathDisplay). */
@@ -293,11 +375,17 @@ class FileList {
     return this.#show(folder.absolute, folder.configured);
   }
 
-  add(file: Folder): void {
+  /** Adds a file once, with the folder source that listed it, if any. */
+  add(file: Folder, source?: SourceFolder): void {
     if (this.#seen.has(file.absolute)) return;
     this.#seen.add(file.absolute);
-    if (this.files.length < MAX_TRACE_FILES) this.files.push({ display: this.shown(file), absolute: file.absolute });
-    else this.#overflow++;
+    if (this.files.length >= MAX_TRACE_FILES) {
+      this.#overflow++;
+      return;
+    }
+    const entry: TraceFile = { display: this.shown(file), absolute: file.absolute };
+    if (source !== undefined) entry.folder = source;
+    this.files.push(entry);
   }
 
   /** The folder's entries, or null (with a problem) when it cannot be read or too many folders were read already. */
@@ -344,17 +432,22 @@ async function listTraceFiles(sources: readonly TraceSource[], baseDir: string, 
 }
 
 /** Adds a folder's trace files in name order, and returns its real subfolders (not links) in name order. */
-function addTraceFiles(list: FileList, folder: Folder, entries: readonly Dirent[]): string[] {
-  for (const name of entries.filter((e) => !e.isDirectory() && TRACE_EXTENSIONS.test(e.name)).map((e) => e.name).sort()) list.add(list.child(folder, name));
+function addTraceFiles(list: FileList, folder: Folder, entries: readonly Dirent[], source?: SourceFolder): string[] {
+  for (const name of entries.filter((e) => !e.isDirectory() && TRACE_EXTENSIONS.test(e.name)).map((e) => e.name).sort()) list.add(list.child(folder, name), source);
   return entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
 }
 
-/** A folder's trace files, then those of its `subagents` folder and of each subfolder's `subagents` folder. */
+/**
+ * A folder source: the <name>.jsonl beside it, its own trace files, then those of its `subagents` folder and of each
+ * subfolder's `subagents` folder. Each file is listed with the folder as its source (see loadTraces).
+ */
 async function addFolderWithSubagents(list: FileList, folder: Folder): Promise<void> {
+  const source: SourceFolder = { absolute: folder.absolute, shown: list.shown(folder) };
+  await addSessionTranscript(list, folder, source);
   const entries = await list.entries(folder);
   if (entries === null) return;
-  const subfolders = addTraceFiles(list, folder, entries);
-  if (subfolders.includes(SUBAGENTS_FOLDER)) await addSubagents(list, list.child(folder, SUBAGENTS_FOLDER));
+  const subfolders = addTraceFiles(list, folder, entries, source);
+  if (subfolders.includes(SUBAGENTS_FOLDER)) await addSubagents(list, list.child(folder, SUBAGENTS_FOLDER), source);
   for (const name of subfolders) {
     if (name === SUBAGENTS_FOLDER) continue;
     const subagents = list.child(list.child(folder, name), SUBAGENTS_FOLDER);
@@ -362,15 +455,30 @@ async function addFolderWithSubagents(list: FileList, folder: Folder): Promise<v
     if (info instanceof Error) {
       if (info.code !== "ENOENT" && info.code !== "ENOTDIR") list.problems.push(`${list.shown(subagents)}: could not be checked for subagent transcripts (${info.code ?? info.message})`);
     } else if (info.isDirectory()) {
-      await addSubagents(list, subagents);
+      await addSubagents(list, subagents, source);
     }
   }
 }
 
+/**
+ * Adds the file beside `folder` named after it with .jsonl added, when it is a file. For a Claude Code session folder
+ * (<project>/<session>/) that is the session's own transcript, which the folder does not hold.
+ */
+async function addSessionTranscript(list: FileList, folder: Folder, source: SourceFolder): Promise<void> {
+  const name = `${basename(folder.absolute)}.jsonl`;
+  const file: Folder = { absolute: join(folder.absolute, "..", name), configured: join(folder.configured, "..", name) };
+  const info = await stat(file.absolute).catch((err: NodeJS.ErrnoException) => err);
+  if (info instanceof Error) {
+    if (info.code !== "ENOENT" && info.code !== "ENOTDIR") list.problems.push(`${list.shown(file)}: could not be checked for a session transcript (${info.code ?? info.message})`);
+  } else if (info.isFile()) {
+    list.add(file, source);
+  }
+}
+
 /** The trace files of a `subagents` folder (its own subfolders are not read: Claude Code keeps every level here). */
-async function addSubagents(list: FileList, folder: Folder): Promise<void> {
+async function addSubagents(list: FileList, folder: Folder, source: SourceFolder): Promise<void> {
   const entries = await list.entries(folder);
-  if (entries !== null) addTraceFiles(list, folder, entries);
+  if (entries !== null) addTraceFiles(list, folder, entries, source);
 }
 
 /** A folder's trace files, then each subfolder's, in name order, up to MAX_TRACE_FOLDER_DEPTH levels down. */
