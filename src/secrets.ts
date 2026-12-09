@@ -25,11 +25,22 @@ const KEY_AGENT_NAMES: ReadonlySet<string> = new Set(["SSH_AUTH_SOCK", "GPG_AGEN
  */
 const HIDDEN_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS_", "AWS_", "AZURE_", "GIT_CONFIG_"];
 /**
- * Names that end in one of these words, alone or after an underscore: API_KEY, KEY, TOKEN (so AUTH_TOKEN too),
- * PASSWORD, PASSWD, AUTH, PAT (personal access token) or DSN. KEYBOARD and PATH do not match, because the word must
- * end the name.
+ * Names that end in one of these words, alone or after an underscore: API_KEY, KEY, TOKEN, PASSWORD, PASSWD, AUTH,
+ * PAT (personal access token) or DSN. KEYBOARD, MONKEY and PATH do not match, because the word must end the name
+ * and stand alone or follow an underscore.
  */
 const SECRET_SUFFIX = /(^|_)(API_KEY|KEY|TOKEN|PASSWORD|PASSWD|AUTH|PAT|DSN)$/i;
+/** A numbered key: KEY_1, GOOGLE_API_KEY_2. */
+const NUMBERED_KEY = /(^|_)KEY_\d+$/i;
+/** Names that end in _PWD (MYSQL_PWD) or _JWT (CI_JOB_JWT). A bare PWD is the working directory, so it is not matched. */
+const PWD_OR_JWT_SUFFIX = /_(PWD|JWT)$/i;
+/**
+ * Names that contain one of these anywhere, because they run words together or add a suffix: PASSWORD (PGPASSWORD,
+ * DB_PASSWORD_1), PASSWD, TOKEN (GITHUBTOKEN, MAPBOX_ACCESSTOKEN) or APIKEY.
+ */
+const SECRET_CONTAINS = /PASSWORD|PASSWD|TOKEN|APIKEY/i;
+/** Names that look like TOKEN but are tokenizer settings: TOKENIZERS_PARALLELISM and TOKENIZER_PATH. */
+const TOKENIZER_NAME = /^(TOKENIZERS_|TOKENIZER_PATH$)/i;
 /**
  * Names that contain one of these anywhere: SECRET (MY_SECRET_VALUE), PASSPHRASE, PRIVATE_KEY (PRIVATE_KEY_PEM),
  * COOKIE (SESSION_COOKIE) or CREDENTIAL (GOOGLE_APPLICATION_CREDENTIALS). Unlike the suffixes these are not ordinary
@@ -108,6 +119,9 @@ function hasSecretName(name: string): boolean {
     KEY_AGENT_NAMES.has(upper) ||
     HIDDEN_PREFIXES.some((p) => upper.startsWith(p)) ||
     SECRET_SUFFIX.test(name) ||
+    NUMBERED_KEY.test(name) ||
+    PWD_OR_JWT_SUFFIX.test(name) ||
+    (SECRET_CONTAINS.test(name) && !TOKENIZER_NAME.test(name)) ||
     SECRET_ANYWHERE.test(name) ||
     NPM_TOKEN.test(name)
   );
@@ -151,12 +165,12 @@ export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly 
 
 /**
  * True when a variable's value is redacted: a hidden name or suffix (not the prefixes, so AWS_REGION or a judge
- * setting such as MARKSCHEME_JUDGE stays readable, nor the key agent sockets, whose values are paths), or a name
+ * setting such as MARKSCHEME_JUDGE stays readable, nor the key agent sockets, whose values are paths), a name ending in _PWD or _JWT, or a name
  * containing KEY, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, COOKIE or CREDENTIAL (so AWS_SECRET_ACCESS_KEY and
  * AWS_ACCESS_KEY_ID are redacted).
  */
 function isRedactedName(name: string): boolean {
-  return HIDDEN_NAMES.has(name.toUpperCase()) || SECRET_NAME_PART.test(name) || SECRET_SUFFIX.test(name) || NPM_TOKEN.test(name);
+  return HIDDEN_NAMES.has(name.toUpperCase()) || SECRET_NAME_PART.test(name) || SECRET_SUFFIX.test(name) || PWD_OR_JWT_SUFFIX.test(name) || NPM_TOKEN.test(name);
 }
 
 /**
