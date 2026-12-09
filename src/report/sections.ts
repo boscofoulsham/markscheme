@@ -1,9 +1,8 @@
 // One render function per report section. All run data is escaped: text through escapeHtml, plain numbers through num
 // (which prints "n/a" for anything that is not a finite number), and statuses only from a fixed list.
 
-import type { AttemptResult, CalibrationReport, CaseResult, CheckResult, ClassifierMetrics, RunResult, Status, Usage } from "../types.ts";
+import type { AttemptResult, CalibrationReport, CaseReliability, CaseResult, CheckResult, ClassifierMetrics, RunResult, Status, SuiteReliability, Usage } from "../types.ts";
 import { passRateInterval, scoredSuite } from "../reliability/index.ts";
-import type { CaseReliabilityWithSkips, ScorableAttempt, SuiteReliabilityWithInterval } from "../reliability/index.ts";
 import { costEstimate, duration, fixed, integer, interval, num, percent } from "./format.ts";
 import { definitionList, escapeHtml, preBlock, slug, table } from "./html.ts";
 
@@ -95,9 +94,9 @@ function usageItems(u: Usage): Array<[string, string]> {
 }
 
 /** Per-case reliability for the table: n is the case's own scored attempt count. */
-type ReliableCase = CaseResult & { reliability: CaseReliabilityWithSkips };
+type ReliableCase = CaseResult & { reliability: CaseReliability };
 
-function caseRate(r: CaseReliabilityWithSkips, text: string): string {
+function caseRate(r: CaseReliability, text: string): string {
   return r.n === 0 ? "not scored" : escapeHtml(text);
 }
 
@@ -120,7 +119,7 @@ function reliabilityTable(cases: ReliableCase[]): string {
 }
 
 /** How many times cases ran, and what k the suite figures use. */
-function attemptsIntro(run: RunResult, r: SuiteReliabilityWithInterval): string {
+function attemptsIntro(run: RunResult, r: SuiteReliability): string {
   const scored = scoredSuite(run.cases);
   const counts = scored.cases.map((c) => c.n);
   let text: string;
@@ -137,7 +136,7 @@ function attemptsIntro(run: RunResult, r: SuiteReliabilityWithInterval): string 
 }
 
 export function renderReliability(run: RunResult): string {
-  const r = run.reliability as SuiteReliabilityWithInterval | undefined;
+  const r = run.reliability as SuiteReliability | undefined;
   if (!r) return "";
   const per = r.perAttempt;
   const cases = run.cases.filter((c): c is ReliableCase => c.reliability !== undefined);
@@ -263,7 +262,7 @@ function checksTable(c: CaseResult): string {
   );
 }
 
-function attemptResult(a: ScorableAttempt): string {
+function attemptResult(a: AttemptResult): string {
   if (a.passed === null) return '<span class="status skipped">NOT SCORED</span>';
   return a.passed ? '<span class="status pass">PASS</span>' : '<span class="status fail">FAIL</span>';
 }
@@ -273,7 +272,7 @@ function attemptsTable(c: CaseResult, attempts: AttemptResult[]): string {
     `Attempts for ${c.caseId}`,
     [
       { header: "Attempt", cell: (a) => num(a.attempt), numeric: true, rowHeader: true },
-      { header: "Result", cell: (a) => attemptResult(a as ScorableAttempt) },
+      { header: "Result", cell: (a) => attemptResult(a as AttemptResult) },
       { header: "Score", cell: (a) => escapeHtml(fixed(a.score, 2)), numeric: true },
       { header: "Exit code", cell: (a) => (a.exitCode === null ? "none" : num(a.exitCode)), numeric: true },
       { header: "Duration", cell: (a) => escapeHtml(duration(a.durationMs)), numeric: true },

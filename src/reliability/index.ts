@@ -6,25 +6,8 @@ import type { ClusterCount } from "../stats/index.ts";
 import type { AttemptResult, CaseReliability, CaseResult, SuiteReliability, Trace, TraceSpan, Usage } from "../types.ts";
 import { estimateCostUsd } from "./prices.ts";
 
-// ---------------------------------------------------------------------------------------------------------------
-// LOCAL TYPE EXTENSIONS, proposed for src/types.ts (owned by the lead). Remove these once the contract has them.
-// - AttemptResult.passed becomes boolean | null, where null means no check ran in that attempt.
-// - CaseReliability and SuiteReliability gain skippedAttempts?: number.
-// - SuiteReliability gains passRateInterval?: { lo: number; hi: number; method: "case-bootstrap" }.
-// ---------------------------------------------------------------------------------------------------------------
-
-/** An attempt whose passed may be null: no check ran, so it neither passed nor failed. */
-export type ScorableAttempt = Omit<AttemptResult, "passed"> & { passed: boolean | null };
-
 /** The suite pass-rate interval that accounts for attempts of one case being alike. */
-export interface PassRateInterval {
-  lo: number;
-  hi: number;
-  method: "case-bootstrap";
-}
-
-export type CaseReliabilityWithSkips = CaseReliability & { skippedAttempts?: number };
-export type SuiteReliabilityWithInterval = SuiteReliability & { passRateInterval?: PassRateInterval; skippedAttempts?: number };
+export type PassRateInterval = NonNullable<SuiteReliability["passRateInterval"]>;
 
 /** Bootstrap resamples and seed for the suite pass-rate interval. Fixed, so a run's report is reproducible. */
 export const PASS_RATE_BOOTSTRAP = { iterations: 2000, seed: 1 } as const;
@@ -108,7 +91,7 @@ function scoresOf(attempts: readonly AttemptResult[]): number[] {
 }
 
 /** Attempts that were scored (passed is true or false) and how many were not (passed is null). */
-export function scoredCounts(attempts: readonly ScorableAttempt[]): { n: number; passes: number; skipped: number } {
+export function scoredCounts(attempts: readonly AttemptResult[]): { n: number; passes: number; skipped: number } {
   let n = 0;
   let passes = 0;
   for (const a of attempts) {
@@ -126,13 +109,13 @@ export function scoredCounts(attempts: readonly ScorableAttempt[]): { n: number;
  * attempt was scored, n, passes, k and every rate are 0 and the Wilson interval is 0 to 1: read n = 0 as "not scored".
  * meanScore and scoreVariance (n - 1 denominator, null for fewer than 2 scores) ignore attempts whose score is null.
  */
-export function caseReliability(attempts: readonly AttemptResult[]): CaseReliabilityWithSkips {
+export function caseReliability(attempts: readonly AttemptResult[]): CaseReliability {
   if (attempts.length === 0) throw new RangeError("caseReliability needs at least one attempt");
-  const { n, passes, skipped } = scoredCounts(attempts as readonly ScorableAttempt[]);
+  const { n, passes, skipped } = scoredCounts(attempts);
   const { lo, hi } = wilson(passes, n);
   const scores = scoresOf(attempts);
   const scored = n > 0;
-  const result: CaseReliabilityWithSkips = {
+  const result: CaseReliability = {
     n,
     passes,
     passRate: scored ? passes / n : 0,
@@ -165,7 +148,7 @@ export interface ScoredSuite {
 
 /** Scored attempt counts per case with attempts. Cases whose attempts all have passed null are left out. */
 export function scoredSuite(cases: readonly CaseResult[]): ScoredSuite {
-  const counts = repeatedCases(cases).map((c) => ({ caseId: c.caseId, ...scoredCounts(c.attempts as readonly ScorableAttempt[]) }));
+  const counts = repeatedCases(cases).map((c) => ({ caseId: c.caseId, ...scoredCounts(c.attempts) }));
   const scored = counts.filter((c) => c.n > 0);
   return {
     cases: scored.map(({ caseId, n, passes }) => ({ caseId, n, passes })),
@@ -202,7 +185,7 @@ export function passRateInterval(cases: readonly CaseResult[]): PassRateInterval
  * covers every attempt, scored or not, and perAttempt divides it by the attempt count; its cost is null when the
  * total is.
  */
-export function suiteReliability(cases: readonly CaseResult[]): SuiteReliabilityWithInterval | undefined {
+export function suiteReliability(cases: readonly CaseResult[]): SuiteReliability | undefined {
   const repeated = repeatedCases(cases);
   const scored = scoredSuite(repeated);
   const interval = passRateInterval(repeated);
@@ -216,7 +199,7 @@ export function suiteReliability(cases: readonly CaseResult[]): SuiteReliability
   const scores = scoresOf(attempts);
   const usage = addUsage(attempts.map((a) => a.usage ?? emptyUsage(a.durationMs)));
   const count = attempts.length;
-  const result: SuiteReliabilityWithInterval = {
+  const result: SuiteReliability = {
     k,
     cases: scored.cases.length,
     passAtK: mean(perCase.map((p) => p.atK)) as number,

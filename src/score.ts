@@ -1,6 +1,5 @@
 import type { CheckResult, RunResult, ScoreSummary, ShieldsBadge, Status, SuiteReliability } from "./types.ts";
 import { passRateInterval, scoredSuite } from "./reliability/index.ts";
-import type { SuiteReliabilityWithInterval } from "./reliability/index.ts";
 
 function weightedMean(checks: CheckResult[]): number | null {
   let total = 0;
@@ -86,7 +85,7 @@ export function leftOutText(run: RunResult): string {
  * attempts and says so.
  */
 export function reliabilityLines(run: RunResult): string[] {
-  const r = run.reliability as SuiteReliabilityWithInterval | undefined;
+  const r = run.reliability as SuiteReliability | undefined;
   if (!r) return [];
   const pct = (x: number): string => `${Math.round(x * 100)}%`;
   const clustered = r.passRateInterval ?? passRateInterval(run.cases);

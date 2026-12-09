@@ -286,13 +286,14 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `working-directory` | `.` | Where to run |
 | `judge` | none | Judge spec, e.g. `anthropic:claude-haiku-5-5`. Key comes from `ANTHROPIC_API_KEY` |
 | `require-judge` | `false` | Fail if any judged check was skipped (use on the default branch) |
-| `publish-badge` | `false` | Force-push `score.json` and `results.json` to the badge branch (push to default branch only) |
+| `publish-badge` | `false` | Force-push `score.json` to the badge branch (push to default branch only) |
+| `publish-results` | `false` | Also push `results.json` (every case input and output) to the badge branch. `compare-to: badge-branch` needs it. Anyone who can read the repository can read it |
 | `badge-branch` | `badges` | Orphan branch for the badge |
 | `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
 | `artifact-name` | `markscheme-results` | Change it if you call the action more than once per run |
 | `github-token` | job token | Pushes the badge branch, and reads it when `compare-to` is `badge-branch` |
 | `repeat` | none | Run every case this many times to measure reliability. Empty uses the suite file |
-| `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. A missing baseline is a warning and skips the comparison |
+| `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. With `badge-branch`, the default branch must set `publish-results: "true"`. A missing baseline is a warning and skips the comparison |
 | `fail-on-regression` | `none` | With `compare-to`: `none`, `significant` or `any` |
 
 | Output | Meaning |
@@ -323,6 +324,7 @@ require_judge: false      # true: a skipped judge fails the run
 run:
   command: node agent.mjs # input on stdin and in MARKSCHEME_INPUT
   timeout_ms: 10000
+  env_passthrough: [MY_SERVICE_TOKEN]   # optional: let a secret-looking variable through to the agent
 cases_file: more-cases.jsonl   # optional, merged with cases below
 cases:
   - id: greets
@@ -527,6 +529,7 @@ These are the usage lines from `node src/cli.ts --help` (the full help also list
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
+               [--judge-cache <dir>]
 markscheme badge --results <results.json> [--label markscheme]
 markscheme report --results <results.json> [--out report.html]
 markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
@@ -606,15 +609,18 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 
 ## Security notes
 
-- Only the badge job gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. The comparison reads the badge branch with a read-only fetch.
-- The action does not use `pull_request_target`. Note that `markscheme.yml` runs a shell command, so treat changes to it as code review, the same as any CI script. The command inherits the step's environment, including `ANTHROPIC_API_KEY` when you set it.
-- Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax.
-- All action inputs reach shell scripts through environment variables, never interpolated into the script.
-- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. Traces never reach a judge: trajectory checks are deterministic.
-- **The review server** binds to 127.0.0.1 by default, requires a per-session token on every request, and checks the `Host` header, which blocks DNS rebinding. Binding to another address needs an explicit `--host` and prints a warning.
-- **`claude-cli`** sends the material to judge on standard input, never on the command line, starts with no tools and no saved session, and kills a call after 120 seconds.
-- Judge input (agent output, copy, sources) is framed as untrusted data, the answer must be structured JSON, and quotes are checked deterministically. This reduces prompt-injection risk; it does not remove it. The judge has no tools.
-- Judge API keys are read only from environment variables (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), set from a repository secret. They are never put in config and never written to results.
+- Only the badge step gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. Git gets the token through environment variables, never on a command line, and ignores global and system git config. That step still runs in the same job as your agent. For an agent you do not trust, run the eval in a read-only job and publish from a second job that runs no agent code, as [`.github/workflows/self-eval.yml`](.github/workflows/self-eval.yml) does. Use `persist-credentials: false` on checkouts in jobs that run agents.
+- The action does not use `pull_request_target`. `markscheme.yml` runs a shell command, so review changes to it as you would any CI script.
+- **Secrets are kept from the agent.** The command does not see `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `MARKSCHEME_JUDGE*`, `ACTIONS_*` or any variable whose name ends in `API_KEY`, `TOKEN`, `SECRET` or `PASSWORD`, unless you list it in `run.env_passthrough`.
+- **Outputs are redacted.** Before results, summaries, reports and badges are written, the values of environment variables whose names contain `KEY`, `TOKEN`, `SECRET` or `PASSWORD` (8 characters or more) are replaced with `***`. This catches exact copies only, which is why secrets are kept from the agent in the first place. `results.json` reaches the badge branch only with `publish-results: "true"`.
+- **No planted judge answers.** `markscheme run` uses no judge cache unless you pass `--judge-cache <dir>`. A cached answer is trusted as it is, so choose a folder the agent cannot write to.
+- Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax. All action inputs reach shell scripts through environment variables, never interpolated into the script.
+- **Traces and agent output are untrusted data.** They are parsed, never executed, with file, line, error and span counts capped and tool results truncated. Traces never reach a judge: trajectory checks are deterministic. Trace folders are named from a hash of the case id and never leave the output folder.
+- **The review server** binds to 127.0.0.1 by default, requires a per-session token on every request (reading items included), and checks the `Host` header, which blocks DNS rebinding. Another address needs `--host <address> --allow-remote`.
+- **`claude-cli`** sends the material on standard input and the system prompt in a private temporary file, never on the command line. It runs in an empty temporary folder with no tools, MCP servers, settings files or CLAUDE.md, and kills the whole process group after 120 seconds. [docs/judges.md](docs/judges.md) says what is not isolated.
+- **Judge input** (agent input and output, few-shot examples, copy, sources) is HTML-escaped, so no tag can end the block it sits in. The prompt treats it as untrusted data and the answer must be structured JSON. This reduces prompt-injection risk; it does not remove it.
+- **`report.html`** has no scripts and a Content-Security-Policy that blocks them and all external loads. `markscheme report` checks every field it renders.
+- Judge API keys are read only from environment variables (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), set from a repository secret. They are never put in config.
 - Every judge except `mock` and `none` sends the material being judged to its provider. Do not judge material you are not allowed to share.
 - Third-party actions in this repository's workflows are pinned to major versions. Pinning to commit SHAs is stricter.
 

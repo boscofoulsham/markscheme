@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clusteredPassRate, passHatK, seededRng, wilson } from "../src/stats/index.ts";
 import { caseReliability, passRateInterval, scoredSuite, suiteReliability } from "../src/reliability/index.ts";
-import type { ScorableAttempt } from "../src/reliability/index.ts";
 import { reliabilityLines } from "../src/score.ts";
 import type { AttemptResult, CaseResult } from "../src/types.ts";
 import { baseRun } from "./report-helpers.ts";
@@ -11,7 +10,7 @@ import { baseRun } from "./report-helpers.ts";
  * lead widens it to boolean | null, hence the cast.
  */
 function attempt(n: number, passed: boolean | null): AttemptResult {
-  const a: ScorableAttempt = { attempt: n, output: "", exitCode: 0, durationMs: 10, score: passed === null ? null : passed ? 1 : 0, passed };
+  const a: AttemptResult = { attempt: n, output: "", exitCode: 0, durationMs: 10, score: passed === null ? null : passed ? 1 : 0, passed };
   return a as AttemptResult;
 }
 
