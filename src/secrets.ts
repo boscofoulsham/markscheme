@@ -12,28 +12,61 @@ export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
 
 /**
  * The one rule set for secret names. A variable whose name matches any of these is kept from the agent, and its
- * value is redacted from everything markscheme writes. Names match in any letter case.
+ * value is redacted from everything markscheme writes. Names match in any letter case. The rules are tested on the
+ * name after HARMLESS_WORDS are taken out of it.
  */
 const SECRET_NAME_RULES: readonly RegExp[] = [
-  // Ends in one of these words, as the whole name or after an underscore, optionally followed by _ and digits:
-  // KEY (so API_KEY), KEYS, TOKEN, PASSWORD, PASSWD, AUTH, PAT (personal access token) or DSN. KEYBOARD, MONKEY, PATH
-  // and AUTHOR do not match, because the word must end the name and stand alone or follow an underscore.
-  /(^|_)(KEY|KEYS|TOKEN|PASSWORD|PASSWD|AUTH|PAT|DSN)(_\d+)?$/i,
+  // Ends in one of these words, as the whole name or after an underscore: KEY (so API_KEY), KEYS, TOKEN, PASSWORD,
+  // PASSWD, AUTH, PAT (personal access token) or DSN. Digits may follow, with or without an underscore (API_KEY2,
+  // API_KEY_2), or a version (GITHUB_TOKEN_V2). KEYBOARD, MONKEY, PATH and AUTHOR do not match, because the word must
+  // end the name (but for digits or a version) and stand alone or follow an underscore.
+  /(^|_)(KEY|KEYS|TOKEN|PASSWORD|PASSWD|AUTH|PAT|DSN)(_?\d+|_V\d+)?$/i,
   // KEY as a word with more of the name after it (API_KEY_PROD, STRIPE_KEY_LIVE), unless the next word says where the
   // key is or what it is called (API_KEY_FILE_DIR, SSH_KEY_PATH, GPG_KEY_ID, KEY_VAULT_NAME).
   /(^|_)KEY_(?!(FILE|PATH|DIR|ID|NAME|ARN|URL|URI|ALIAS|TYPE|VAULT|RING|SERVER|STORE)(_|$))/i,
+  // KEYS as a word followed by a format that holds them (API_KEYS_JSON, SIGNING_KEYS_PEM). KEYS followed by
+  // anything else is more often a list of names or a setting about keys (ENV_KEYS_FACT), so it does not match.
+  /(^|_)KEYS_(JSON|YAML|YML|TOML|CSV|LIST|PEM|B64|BASE64)(_|$)/i,
   // Ends in _PWD (MYSQL_PWD), _JWT (CI_JOB_JWT), _PASS (DB_PASS), _PW (DB_PW) or _SK (STRIPE_SK), optionally followed
-  // by _ and digits. The underscore is required: PWD is the working directory, and PASS, BYPASS and COMPASS are not secrets.
-  /_(PWD|JWT|PASS|PW|SK)(_\d+)?$/i,
-  // Contains TOKEN anywhere (GITHUBTOKEN, MAPBOX_ACCESSTOKEN), except as part of TOKENIZER (TOKENIZERS_PARALLELISM).
-  /TOKEN(?!IZER)/i,
+  // by digits or a version (CI_JOB_JWT_V2). The underscore is required: PWD is the working directory, and PASS,
+  // BYPASS and COMPASS are not secrets.
+  /_(PWD|JWT|PASS|PW|SK)(_?\d+|_V\d+)?$/i,
+  // Contains TOKEN anywhere (GITHUBTOKEN, MAPBOX_ACCESSTOKEN). Token counts, TIKTOKEN and TOKENIZER are taken out
+  // of the name first, so MAX_TOKENS and TOKENIZERS_PARALLELISM do not match.
+  /TOKEN/i,
   // Contains a word that is not an ordinary part of other names, anywhere. An underscore inside the word is optional.
-  /PASSWORD|PASSWD|APIKEY|SECRET|PASSPHRASE|PRIVATE_?KEY|COOKIE|CREDENTIAL|WEBHOOK|CONNECTION_?STRING|CONN_?STR|KEYFILE|SERVICE_?ACCOUNT|WRITE_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|ACCESS_?KEY|MASTERKEY|APPKEY|LICENSEKEY/i,
+  /PASSWORD|PASSWD|APIKEY|SECRET|PASSPHRASE|PRIVATE_?KEY|COOKIE|CREDENTIAL|WEBHOOK|CONNECTION_?STRING|CONN_?STR|KEYFILE|SERVICE_?ACCOUNT|WRITE_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|ACCESS_?KEY|MASTERKEY|APPKEY|LICENSEKEY|AUTHORIZATION/i,
   // A service account file in a variable (GCP_SA_JSON). SA must start the name or follow an underscore.
   /(^|_)SA_JSON/i,
   // A value of git config set through the environment, which can carry an authorisation header.
   /^GIT_CONFIG_VALUE_\d+$/i,
+  // Password managers and login tools that read a secret from one fixed name: sshpass -e (SSHPASS), the Bitwarden
+  // CLI session key (BW_SESSION) and the 1Password CLI session token (OP_SESSION_<account>).
+  /^(SSHPASS|BW_SESSION)$/i,
+  /^OP_SESSION_/i,
 ];
+
+/**
+ * Parts of a name that hold no secret, taken out (replaced by "_") before SECRET_NAME_RULES are tested, so that the
+ * rest of the name still decides. Token counts: TOKENS after a word that limits or counts them (MAX_TOKENS,
+ * MAX_THINKING_TOKENS, CLAUDE_CODE_MAX_OUTPUT_TOKENS, MAX_NEW_TOKENS) or TOKEN or TOKENS before one (TOKEN_LIMIT,
+ * TOKENS_PER_MINUTE). TIKTOKEN (a tokeniser and its cache) and TOKENIZER. And keys of a sorted or partitioned table
+ * (SORT_KEY, PARTITION_KEY, RANGE_KEY, FOREIGN_KEY), which are column names, not credentials. So MAX_TOKENS_API_KEY
+ * still matches, through API_KEY.
+ * Ambiguous names stay hidden: S3_KEY and PRIMARY_KEY are often access keys (Azure calls its keys primary and
+ * secondary), CACHE_KEY can be the key of a hosted cache, and HASH_KEY can be an HMAC key.
+ */
+const HARMLESS_WORDS: readonly RegExp[] = [
+  /(^|_)(MAX|MIN|NUM|LIMIT|BUDGET|OUTPUT|INPUT|THINKING|COMPLETION|CONTEXT|PROMPT|NEW|RESPONSE|REASONING|RESERVED|WINDOW)_TOKENS(?=_|$)/gi,
+  /(^|_)TOKENS?_(LIMIT|BUDGET|COUNT|PER)(?=_|$)/gi,
+  /TIKTOKEN|TOKENIZER/gi,
+  /(^|_)(SORT|PARTITION|RANGE|FOREIGN)_KEY(?=_|$)/gi,
+];
+
+/** The name with HARMLESS_WORDS replaced by "_", upper case. */
+function withoutHarmlessWords(name: string): string {
+  return HARMLESS_WORDS.reduce((rest, words) => rest.replace(words, "_"), name.toUpperCase());
+}
 
 /**
  * Settings that are kept from the agent but whose values are not secrets, so they are not redacted: judge settings
@@ -57,6 +90,17 @@ const SECRET_VALUE_RULES: readonly RegExp[] = [
   // A URL with a password: scheme://user:password@host. The password stops at the "@" that starts the host (an "@"
   // inside a password must be percent-encoded). The lookbehind makes the match start where the scheme starts.
   /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)([^\s/?#@]+)(?=@)/gi,
+  // A URL with a token as its user name and no password: https://ghp_xxx@github.com/o/r.git, a common git remote in
+  // CI. The user name must be 20 or more letters, digits or "_.~%-", with at least one digit, so an ordinary login
+  // (git@host, deploy-user@host) is kept.
+  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi,
+  // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=... The
+  // name must start the text or follow "?", "&", ";", a space or a quote. The secret stops at "&", "#", ";", a space
+  // or a quote. Names match in lower case only, as query strings and form bodies write them, so the PWD=/home/...
+  // line that `env` prints is kept.
+  /((?:^|[?&;\s'"])(?:password|passwd|pwd|secret|client_secret|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)([^\s&#;'"<>]+)/g,
+  // An HTTP Authorization or Proxy-Authorization header. The scheme (Bearer, Basic, token, Bot, Digest) is kept.
+  /(\b(?:proxy-)?authorization\s*:\s*(?:(?:bearer|basic|token|bot|digest)\s+)?)([^\s'"]+)/gi,
   // A PEM private key ("-----BEGIN RSA PRIVATE KEY-----" and the like). The secret is everything up to the next "-----".
   /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)((?:[^-]|-(?!----))+)/gi,
   // A JSON string field named private_key, as in a cloud service account file.
@@ -112,7 +156,10 @@ export function hasUrlPassword(value: string): boolean {
   return value.search(URL_WITH_PASSWORD) !== -1;
 }
 
-/** True when a value holds a secret whatever its name: a URL with a password, a private key or a webhook URL. */
+/**
+ * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
+ * query or form parameter, an Authorization header, a private key or a webhook URL.
+ */
 export function hasSecretValue(value: string): boolean {
   return SECRET_VALUE_RULES.some((rule) => value.search(rule) !== -1);
 }
@@ -125,7 +172,8 @@ function secretParts(text: string): string[] {
 
 /** True when a variable's name matches the secret name rules: it is hidden from the agent and its value redacted. */
 export function isSecretName(name: string): boolean {
-  return SECRET_NAME_RULES.some((rule) => rule.test(name));
+  const rest = withoutHarmlessWords(name);
+  return SECRET_NAME_RULES.some((rule) => rule.test(rest));
 }
 
 /** True for settings and key agent sockets that are hidden from the agent but whose values are not redacted. */
@@ -146,6 +194,19 @@ export function isRunnerFileCommand(name: string): boolean {
  */
 export function isHiddenFromAgent(name: string, value?: string): boolean {
   return isSecretName(name) || isHiddenSetting(name) || isRunnerFileCommand(name) || (value !== undefined && hasSecretValue(value));
+}
+
+/**
+ * The names (never the values) of the variables in `base` that the agent does not get because they look like secrets
+ * or secret settings, and that `passthrough` (run.env_passthrough) could let through, sorted. The GitHub Actions
+ * file commands are left out, because no setting lets them through.
+ */
+export function hiddenVariableNames(base: Record<string, string | undefined>, passthrough: readonly string[] = []): string[] {
+  const allowed = new Set(passthrough);
+  return Object.entries(base)
+    .filter(([name, value]) => value !== undefined && !allowed.has(name) && !isRunnerFileCommand(name) && isHiddenFromAgent(name, value))
+    .map(([name]) => name)
+    .sort();
 }
 
 /** True when `minimal` mode passes the variable on (before the secret check). */
@@ -197,9 +258,10 @@ function decodePercent(text: string): string {
 
 /**
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
- * whole. Then replaces the secret part of every value rule match, whoever wrote it: the password of a URL with a
- * password, the body of a PEM private key, a JSON private_key field and the path of a webhook URL. So a short secret,
- * or one that came from somewhere other than the environment, is hidden too.
+ * whole. Then replaces the secret part of every value rule match, whoever wrote it: the password or token user name
+ * of a URL, the value of a secret parameter, the credential of an Authorization header, the body of a PEM private
+ * key, a JSON private_key field and the path of a webhook URL. So a short secret, or one that came from somewhere
+ * other than the environment, is hidden too.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;

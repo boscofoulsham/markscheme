@@ -14,7 +14,7 @@ import { badgeFor, formatPercent, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
-import { redactDeep, secretValues } from "./secrets.ts";
+import { hiddenVariableNames, redactDeep, secretValues } from "./secrets.ts";
 import { markdownCell } from "./util/markdown.ts";
 import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
@@ -259,6 +259,15 @@ function checkDeferJudge(values: { judge?: string; "require-judge": boolean; "ju
   if (clashes.length > 0) throw new UsageError(`--defer-judge builds no judge, so it cannot be used with ${clashes.join(", ")}. Give those to markscheme rejudge.`);
 }
 
+/**
+ * Says once per run which variables the agent does not get because they look like secrets, by name only, so a user
+ * whose agent needs one knows to list it in run.env_passthrough.
+ */
+function noteHiddenVariables(env: Record<string, string | undefined>, passthrough: readonly string[] | undefined, io: CliIo): void {
+  const hidden = hiddenVariableNames(env, passthrough);
+  if (hidden.length > 0) io.stderr(`markscheme: hidden from the agent because they look like secrets or secret settings: ${hidden.join(", ")}. To pass one on, list it in run.env_passthrough.\n`);
+}
+
 async function cmdRun(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -306,6 +315,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
       );
     }
   }
+  if (config.run && config.cases.some((c) => c.output === undefined)) noteHiddenVariables(env, config.run.envPassthrough, io);
   // --defer-judge builds no judge at all, so no judge key or setting is read in this process.
   const judge = deferJudge ? undefined : await makeJudge(values.judge ?? config.judge, io, cacheDir, values["escalate-to"] ?? config.judgeEscalateTo);
   const raw = await runSuite(config, { cwd: dirname(configPath), judge, env, outDir });
