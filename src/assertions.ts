@@ -4,6 +4,7 @@
 
 import { compileRegex } from "./config.ts";
 import { findAmericanSpellings, findEmDashes } from "./copy/checks.ts";
+import { evaluatePrivacyLeak, evaluateStaleFact } from "./assertions/memory.ts";
 import { evaluateRetrieval } from "./assertions/retrieval.ts";
 import { judgeRubric, type CalibrationGate } from "./assertions/rubric.ts";
 import { evaluateTrajectory, isTrajectoryType } from "./assertions/trajectory.ts";
@@ -139,6 +140,10 @@ async function check(a: Assertion, ctx: AssertionContext): Promise<Verdict> {
       if (typeof v !== "object" || v === null || !Array.isArray((v as RetrievalSpec).expected)) return error("retrieval needs expected ids");
       return evaluateRetrieval(v as RetrievalSpec, output);
     }
+    case "stale-fact":
+      return evaluateStaleFact(v, output);
+    case "privacy-leak":
+      return evaluatePrivacyLeak(v, output);
     default:
       if (isTrajectoryType(a.type)) return evaluateTrajectory(a, ctx);
       return error(`unknown assertion type "${String((a as { type: unknown }).type)}"`);

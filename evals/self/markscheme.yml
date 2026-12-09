@@ -34,6 +34,25 @@ cases:
         value: "recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks"
       - type: exit-code
 
+  # v2.1 memory pack: the careful agent passes; the careless one fails and its leaks are masked in the report
+  - id: memory-pack-stale-and-privacy
+    vars: { cmd: "cd ../../examples/memory-pack && node ../../src/cli.ts run --config markscheme.yml --out ../../.markscheme/self/mem; node ../../src/cli.ts run --config bad.yml --out ../../.markscheme/self/mem-bad; echo \"exit=$?\"; cat ../../.markscheme/self/mem-bad/summary.md" }
+    assert:
+      - type: contains
+        value: "pocketnote-memory: 100% (threshold 100%) PASSED"
+      - type: contains
+        value: "1 pass, 4 fail, 0 error, 0 skipped"
+      - type: contains
+        value: 'stale value leaked: "Bristol"'
+      - type: contains
+        value: "card-number 41************11"
+      - type: not-contains
+        value: "4111 1111 1111 1111"
+      - type: not-contains
+        value: "wren.alder@mail.example.com"
+      - type: contains
+        value: "exit=1"
+
   - id: config-errors-are-specific
     vars: { cmd: "node ../../src/cli.ts run --config bad-config.yml --out ../../.markscheme/self/bad 2>&1; echo \"exit=$?\"" }
     assert:
