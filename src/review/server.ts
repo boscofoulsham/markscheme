@@ -43,6 +43,33 @@ export function isLoopbackHost(host: string): boolean {
   return host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
+/** True for an address that means "every interface": empty, 0.0.0.0, 0, ::, [::] and their long forms. */
+export function isWildcardHost(host: string): boolean {
+  const bare = host.trim().replace(/^\[|\]$/g, "");
+  return bare === "" || /^0+(\.0+){0,3}$/.test(bare) || (bare.includes(":") && /^[0:]+$/.test(bare));
+}
+
+export function assertNotWildcardHost(host: string): void {
+  if (!isWildcardHost(host)) return;
+  throw new UsageError(
+    `${host === "" ? "an empty --host" : host} listens on every interface, so the Host header cannot be checked. Pass the address you will browse to, for example --host 192.168.1.20 --allow-remote.`,
+  );
+}
+
+/**
+ * The Host header values the server accepts once it is listening on `host:port`. Anything else is refused,
+ * which is what stops DNS rebinding. A browser sends the name it was given, so the bind address must be the
+ * address the reviewer browses to: that is why wildcard addresses are not allowed. A loopback bind also
+ * accepts `localhost`: it only ever resolves to this machine and an attacker cannot point a name of their own
+ * at it, so it adds no rebinding risk.
+ */
+export function expectedHostHeaders(host: string, port: number): string[] {
+  const bare = host.replace(/^\[|\]$/g, "");
+  const authority = (name: string): string => `${name.includes(":") ? `[${name}]` : name}:${port}`.toLowerCase();
+  const names = isLoopbackHost(bare) && bare !== "localhost" ? [bare, "localhost"] : [bare];
+  return names.map(authority);
+}
+
 const labelRequestSchema = z.strictObject({
   id: z.string().min(1),
   label: z.union([z.literal("pass"), z.literal("fail"), z.null()]),
@@ -101,6 +128,7 @@ export function upsertLabel(
 
 export async function startReviewServer(opts: ReviewServerOptions): Promise<ReviewServer> {
   const host = opts.host ?? "127.0.0.1";
+  assertNotWildcardHost(host);
   if (!isLoopbackHost(host) && opts.allowRemote !== true) {
     throw new UsageError(`refusing to listen on ${host}: it is not a loopback address. Add --allow-remote if you mean it.`);
   }
@@ -108,7 +136,7 @@ export async function startReviewServer(opts: ReviewServerOptions): Promise<Revi
   const nonce = randomBytes(16).toString("base64url");
   const page = renderPage(token, nonce);
   const itemsById = new Map(opts.items.map((item) => [item.id, item]));
-  let expectedHost = "";
+  let expectedHosts: string[] = [];
   let writeQueue: Promise<unknown> = Promise.resolve();
 
   const send = (res: ServerResponse, status: number, type: string, body: string): void => {
@@ -163,7 +191,7 @@ export async function startReviewServer(opts: ReviewServerOptions): Promise<Revi
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if ((req.headers.host ?? "").toLowerCase() !== expectedHost) throw new HttpError(403, "unexpected Host header");
+    if (!expectedHosts.includes((req.headers.host ?? "").toLowerCase())) throw new HttpError(403, "unexpected Host header");
     const path = (req.url ?? "/").split("?")[0];
     if (req.method === "GET" && path === "/") return send(res, 200, "text/html; charset=utf-8", page);
     if (req.method === "GET" && path === "/api/items") {
@@ -189,10 +217,10 @@ export async function startReviewServer(opts: ReviewServerOptions): Promise<Revi
     server.listen(opts.port ?? 4317, host, resolve);
   });
   const port = (server.address() as AddressInfo).port;
-  expectedHost = `${host.includes(":") ? `[${host}]` : host}:${port}`.toLowerCase();
+  expectedHosts = expectedHostHeaders(host, port);
 
   return {
-    url: `http://${expectedHost}/`,
+    url: `http://${expectedHosts[0]}/`,
     token,
     close: () =>
       new Promise<void>((resolve) => {

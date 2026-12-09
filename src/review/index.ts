@@ -10,7 +10,7 @@ import type { CliIo, Judge, LabelRecord } from "../types.ts";
 import { DEFAULT_EXPORT_FILE, exportableFailures, renderRegressionSuite } from "./export.ts";
 import { loadItems } from "./items.ts";
 import { readLabels, writeLabels } from "./labels.ts";
-import { isLoopbackHost, startReviewServer } from "./server.ts";
+import { assertNotWildcardHost, isLoopbackHost, startReviewServer } from "./server.ts";
 import { createJudge } from "../judge/index.ts";
 import { axialCode, type AxialCoding, axialGroups, DEFAULT_MAX_MODES, MAX_MODES_LIMIT, renderAxial } from "./axial.ts";
 import { buildTaxonomy, DEFAULT_MIN_COUNT, measureAgreement, MIN_AGREEMENT_ITEMS, renderAgreement, renderTaxonomy } from "./taxonomy.ts";
@@ -22,7 +22,9 @@ const REVIEW_HELP = `Usage: markscheme review <results.json | traces file or dir
 Starts a local page for labelling items pass or fail and writing notes.
   --labels <file>   where labels are saved (default: the labels.jsonl you pass, else ./labels.jsonl)
   --port <n>        port to listen on (default ${DEFAULT_PORT})
-  --host <address>  address to bind (default 127.0.0.1). A non-loopback address also needs --allow-remote.
+  --host <address>  address to bind and to browse to (default 127.0.0.1; localhost also works on loopback).
+                    Not 0.0.0.0 or ::. Requests must use this exact address and port in their Host header.
+                    A non-loopback address also needs --allow-remote, e.g. --host 192.168.1.20 --allow-remote.
   --allow-remote    allow a non-loopback --host. Anyone who can reach it can read your outputs.
   --no-open         do not open a browser
 Press Ctrl+C to stop.
@@ -119,6 +121,7 @@ export async function cmdReview(args: string[], io: CliIo): Promise<number> {
     io.stdout(REVIEW_HELP);
     return 0;
   }
+  if (values.host !== undefined) assertNotWildcardHost(values.host);
   const remote = !isLoopbackOrAbsent(values.host);
   if (remote && values["allow-remote"] !== true) {
     throw new UsageError(`${values.host} is not a loopback address. Add --allow-remote if you mean to let other machines reach the review page.`);

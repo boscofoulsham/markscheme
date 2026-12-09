@@ -155,20 +155,13 @@ describe("review server host and bind guards", () => {
   });
 
   it("refuses non-loopback hosts unless allowed", async () => {
-    await expect(startReviewServer({ items: ITEMS, labelsPath: "x", host: "0.0.0.0", port: 0 })).rejects.toThrow("not a loopback address");
+    await expect(startReviewServer({ items: ITEMS, labelsPath: "x", host: "192.168.1.20", port: 0 })).rejects.toThrow("not a loopback address");
   });
 
   it("reports a busy port clearly", async () => {
     const { server } = await start();
     const port = Number(new URL(server.url).port);
     await expect(startReviewServer({ items: ITEMS, labelsPath: "x", port })).rejects.toThrow(`port ${port} is already in use`);
-  });
-
-  it("allows a non-loopback host when asked, and reports it", async () => {
-    const server = await startReviewServer({ items: ITEMS, labelsPath: "x", host: "0.0.0.0", port: 0, allowRemote: true });
-    open.push(server);
-    const res = await fetch(`http://127.0.0.1:${new URL(server.url).port}/`);
-    expect(res.status).toBe(403);
   });
 });
 
@@ -193,13 +186,13 @@ describe("cmdReview", () => {
     await expect(fetch(url)).rejects.toThrow();
   });
 
-  it("warns when --host is not loopback", async () => {
+  it("does not warn on a loopback --host", async () => {
     const { io, err, out } = setup();
-    const done = cmdReview(["results.json", "--port", "0", "--no-open", "--host", "0.0.0.0", "--allow-remote"], io);
+    const done = cmdReview(["results.json", "--port", "0", "--no-open", "--host", "127.0.0.1"], io);
     await waitFor(() => out.join("").includes("Open http://"));
     process.emit("SIGTERM");
     await done;
-    expect(err.join("")).toContain("0.0.0.0 is not a loopback address");
+    expect(err.join("")).toBe("");
   });
 
   it("rejects bad usage", async () => {
