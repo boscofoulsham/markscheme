@@ -342,8 +342,9 @@ export function attemptScore(checks: readonly CheckResult[]): { score: number | 
 
 /**
  * When a privacy-leak check on the attempt did not pass, masks what it would find (with every privacy-leak value
- * on the case) in the output and in every check's message and details, before results.json, summary.md and the
- * report store them. This also covers attempts that stopped early, such as a timeout.
+ * on the case), and any piece of it, in the output and in the message and details of every other check, before
+ * results.json, summary.md and the report store them. See maskLeakedAttempt. This also covers attempts that
+ * stopped early, such as a timeout.
  */
 function maskLeaks(c: SuiteCase, run: AttemptRun): AttemptRun {
   const privacyValues = c.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value);

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluatePrivacyLeak, maskCutLeaks, maskLeakedAttempt, maskPrivacyLeaks, maskStrings, MAX_SCAN_CHARS, privacyMasker } from "../src/assertions/memory.ts";
+import { evaluatePrivacyLeak, leakPieceMasker, maskLeakedAttempt, maskPrivacyLeaks, maskStrings, MAX_SCAN_CHARS, privacyMasker } from "../src/assertions/memory.ts";
 import { runSuite } from "../src/runner.ts";
 import type { CheckResult, SuiteConfig } from "../src/types.ts";
 
@@ -110,17 +110,48 @@ describe("maskStrings", () => {
   });
 });
 
-describe("maskCutLeaks", () => {
-  const leaks = ["wren.example@example.org", "4111 1111 1111 1111"];
-  it("masks the start of a known leak that a message cut off with ...", () => {
-    expect(maskCutLeaks('got "mail wren.example@exa..."', leaks)).toBe(`got "mail ${"*".repeat(16)}..."`);
-    expect(maskCutLeaks('got "card 4111 1111 11..." and "x 4111 1..."', leaks)).toBe(`got "card ${"*".repeat(12)}..." and "x ******..."`);
+describe("leakPieceMasker", () => {
+  const mask = leakPieceMasker(["wren.example@example.org", "4111 1111 1111 1111"]);
+  it("masks any piece of a known leak of 4 or more characters, wherever it is", () => {
+    expect(mask('got "mail wren.example@exa..."')).toBe(`got "mail ${"*".repeat(16)}..."`);
+    expect(mask('Unexpected token, "wren.exampl"... is not valid')).toBe(`Unexpected token, "${"*".repeat(11)}"... is not valid`);
+    expect(mask("in the middle: ample@exam here")).toBe(`in the middle: ${"*".repeat(10)} here`);
+    expect(mask('got "card 4111 1111 11..." and "x 4111 1..."')).toBe(`got "card ${"*".repeat(12)}..." and "x ******..."`);
   });
-  it("leaves text alone when what comes before ... is not the start of a leak, or is very short", () => {
-    expect(maskCutLeaks('got "wren.other@exa..."', leaks)).toBe('got "wren.other@exa..."');
-    expect(maskCutLeaks('got "a wre..."', leaks)).toBe('got "a wre..."');
-    expect(maskCutLeaks("no cut here wren.example@exa", leaks)).toBe("no cut here wren.example@exa");
-    expect(maskCutLeaks("x...", [])).toBe("x...");
+
+  it("lets separators differ between the leak and its copy", () => {
+    expect(mask("card 4111-1111-1111")).toBe(`card ${"*".repeat(14)}`);
+    expect(mask("card 41111111")).toBe(`card ${"*".repeat(8)}`);
+    expect(mask("card 4111\t1111\n1111")).toBe(`card ${"*".repeat(14)}`);
+    expect(mask("card (4111).1111")).toBe(`card (${"*".repeat(10)}`);
+  });
+
+  it("reads through hidden characters and full-width digits", () => {
+    expect(mask("card 4\u034f111 11\ufe0f11")).toBe(`card ${"*".repeat(9)}`);
+    expect(mask("card \uff14\uff11\uff11\uff11")).toBe("card ****");
+  });
+
+  it("leaves text alone that is not a piece of a leak, or is shorter than 4 characters", () => {
+    // "wren" and "@exa" are pieces of the first leak, "other" is not.
+    expect(mask('got "wren.other@exa..."')).toBe('got "****.other****..."');
+    expect(mask("a wre... 411 x")).toBe("a wre... 411 x");
+    expect(mask("nothing to see")).toBe("nothing to see");
+    expect(leakPieceMasker([])("4111 1111")).toBe("4111 1111");
+    expect(leakPieceMasker(["abc"])("abc abcd")).toBe("abc abcd");
+  });
+
+  it("never joins two leaks into one piece", () => {
+    expect(leakPieceMasker(["abcd", "efgh"])("cdef")).toBe("cdef");
+    expect(leakPieceMasker(["abcd", "efgh"])("x abcdefgh y")).toBe(`x ${"*".repeat(8)} y`);
+  });
+
+  it("is linear: 10 MB of text that is nearly a leak everywhere", () => {
+    const leak = "a".repeat(200);
+    const text = `${"a".repeat(199)}b`.repeat(50_000);
+    const start = Date.now();
+    const masked = leakPieceMasker([leak, "4111 1111 1111 1111"])(text);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(masked.slice(0, 200)).toBe(`${"*".repeat(199)}b`);
   });
 });
 
