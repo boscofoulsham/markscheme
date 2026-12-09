@@ -275,7 +275,7 @@ describe("cmdCompare", () => {
     expect(json.options).toEqual({ alpha: 0.05, iterations: 500, seed: 7 });
     expect(json.counts.regressed).toBe(6);
     expect(json.cases[0]).toMatchObject({ caseId: "c0", change: "regressed", baseline: { passed: true }, candidate: { passed: false } });
-    expect(json.gate).toEqual({ policy: "none", failed: false, reason: "" });
+    expect(json.gate).toEqual({ policy: "none", allowMissing: false, failed: false, reason: "" });
     expect(json.baseline).toMatchObject({ cases: 16, casesPassed: 16 });
   });
   it.each([

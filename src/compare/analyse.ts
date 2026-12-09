@@ -72,12 +72,21 @@ export interface Comparison {
 
 type RunCase = ComparableRun["cases"][number];
 
+/** At most this many characters of a case id or other text from a results file are quoted in a message. */
+const MAX_QUOTED = 80;
+
+/** Untrusted text from a results file, quoted with control characters escaped and cut to MAX_QUOTED characters. */
+export function quoted(text: string): string {
+  return JSON.stringify(text.length > MAX_QUOTED ? `${text.slice(0, MAX_QUOTED)}...` : text);
+}
+
 /**
  * A stored check in the shape the runner's scoring functions (summarise, attemptScore) take. They read only status,
- * score, weight and judged, so the other fields are left empty. A check without judged counts as deterministic.
+ * score, weight and judged, so the other fields are left empty. A check without judged counts as deterministic. Only
+ * a skipped check may lack a score (see verify.ts), and its score is never read, so a missing score becomes 0.
  */
 export function asCheckResult(k: RunCase["checks"][number]): CheckResult {
-  return { id: "", kind: "", message: "", status: k.status, score: k.score, weight: k.weight, judged: k.judged ?? false };
+  return { id: "", kind: k.kind ?? "", message: "", status: k.status, score: k.score ?? 0, weight: k.weight, judged: k.judged ?? false };
 }
 
 /**
@@ -203,8 +212,23 @@ function unscoredWarning(cases: readonly CaseComparison[], side: "baseline" | "c
   return [`${count} ${count === 1 ? "case was" : "cases were"} not scored in the ${side} (all checks skipped, for example no judge key); ${count === 1 ? "it is" : "they are"} left out of every test`];
 }
 
+/**
+ * Cases that went from pass to fail with no lower score, for example because the failed check has weight 0. The
+ * verdict test reads only scores, so it does not see them; the any gate does.
+ */
+function hiddenRegressionWarning(scored: readonly CaseComparison[]): string[] {
+  const hidden = scored.filter((c) => c.change === "regressed" && (c.candidate?.score as number) >= (c.baseline?.score as number) - SCORE_EPSILON).map((c) => c.caseId);
+  if (hidden.length === 0) return [];
+  const shown = hidden.slice(0, 5).map(quoted).join(", ");
+  const more = hidden.length > 5 ? ` and ${hidden.length - 5} more` : "";
+  const one = hidden.length === 1;
+  return [
+    `${hidden.length} ${one ? "case" : "cases"} went from pass to fail without a lower score (${shown}${more}), for example because the failed check has weight 0, so the verdict test does not see ${one ? "it" : "them"}; --fail-on-regression any fails on ${one ? "it" : "them"}`,
+  ];
+}
+
 function scoringWarnings(both: readonly CaseComparison[], scored: readonly CaseComparison[]): string[] {
-  const warnings = [...unscoredWarning(both, "baseline"), ...unscoredWarning(both, "candidate")];
+  const warnings = [...unscoredWarning(both, "baseline"), ...unscoredWarning(both, "candidate"), ...hiddenRegressionWarning(scored)];
   const mixed = scored.filter((c) => c.baseline?.fromAttempts !== c.candidate?.fromAttempts).map((c) => c.caseId);
   if (mixed.length > 0) {
     const shown = mixed.slice(0, 5).map((id) => `"${id}"`).join(", ");
@@ -253,14 +277,41 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
   };
 }
 
-/** Whether the policy fails the build, and why. */
-export function gate(policy: FailPolicy, result: Comparison): { failed: boolean; reason: string } {
-  if (policy === "significant" && result.verdict === "regression") return { failed: true, reason: `significant regression, ${result.verdictReason}` };
+export interface GateOptions {
+  /** When true, baseline cases missing from the candidate do not fail the gate (they still get a warning). */
+  allowMissing: boolean;
+}
+
+/** At most this many missing case ids are named when missing cases fail the gate; the rest are counted. */
+export const MAX_MISSING_LISTED = 10;
+
+function regressionReason(policy: FailPolicy, result: Comparison): string | null {
+  if (policy === "significant" && result.verdict === "regression") return `significant regression, ${result.verdictReason}`;
   if (policy === "any") {
     // Any shared case from pass to fail, or a lower overall score, fails; no test is involved.
-    if (result.counts.regressed > 0) return { failed: true, reason: `${result.counts.regressed} case${result.counts.regressed === 1 ? "" : "s"} went from pass to fail` };
+    if (result.counts.regressed > 0) return `${result.counts.regressed} case${result.counts.regressed === 1 ? "" : "s"} went from pass to fail`;
     const { baselineOverall: b, candidateOverall: c } = result;
-    if (b !== null && c !== null && c < b - SCORE_EPSILON) return { failed: true, reason: "the overall score dropped" };
+    if (b !== null && c !== null && c < b - SCORE_EPSILON) return "the overall score dropped";
   }
-  return { failed: false, reason: "" };
+  return null;
+}
+
+/** Why missing cases fail the gate, naming the first MAX_MISSING_LISTED, or null when none is missing. */
+function missingReason(result: Comparison): string | null {
+  const missing = result.cases.filter((c) => c.change === "removed").map((c) => c.caseId);
+  if (missing.length === 0) return null;
+  const shown = missing.slice(0, MAX_MISSING_LISTED).map(quoted).join(", ");
+  const more = missing.length > MAX_MISSING_LISTED ? ` and ${missing.length - MAX_MISSING_LISTED} more` : "";
+  const one = missing.length === 1;
+  return `${missing.length} baseline ${one ? "case is" : "cases are"} missing from the candidate (${shown}${more}), and a dropped case could hide a regression; use --allow-missing if ${one ? "it was" : "they were"} removed on purpose`;
+}
+
+/**
+ * Whether the policy fails the build, and why. Under significant or any, baseline cases missing from the candidate
+ * fail it too, unless options.allowMissing is set. The policy none never fails.
+ */
+export function gate(policy: FailPolicy, result: Comparison, options: GateOptions = { allowMissing: false }): { failed: boolean; reason: string } {
+  if (policy === "none") return { failed: false, reason: "" };
+  const reasons = [regressionReason(policy, result), options.allowMissing ? null : missingReason(result)].filter((r) => r !== null);
+  return { failed: reasons.length > 0, reason: reasons.join("; ") };
 }

@@ -2,14 +2,16 @@
 // the figures it stores. It recomputes them from the file's checks with the functions the runner uses (attemptScore,
 // summarise and suiteReliability): each attempt's pass or fail, the overall score, the count of skipped judged checks
 // and pass^k with its k. The comparison and every gate read only the recomputed figures. Each stored figure that
-// differs is listed, so compare can warn about it. Pure functions, no I/O.
+// differs is listed, so compare can warn about it. The checks' statuses, kinds and weights are trusted, as compare
+// has no suite file, but a score its status rules out, or an unbounded weight, makes the file unusable.
+// Pure functions, no I/O.
 
 import { UsageError } from "../errors.ts";
 import { suiteReliability } from "../reliability/index.ts";
 import { attemptScore } from "../runner.ts";
 import { summarise } from "../score.ts";
 import type { AttemptResult, CaseResult } from "../types.ts";
-import { asCheckResult } from "./analyse.ts";
+import { asCheckResult, quoted } from "./analyse.ts";
 import type { ComparableRun } from "./load.ts";
 
 /**
@@ -26,6 +28,56 @@ type Reliability = NonNullable<ComparableRun["reliability"]>;
 export interface RecomputedRun {
   run: ComparableRun;
   mismatches: string[];
+}
+
+/**
+ * The largest check weight compare accepts. Weights come from the file, so this keeps every weighted sum finite (a
+ * weight near the largest number would turn the case scores into NaN) and stops one check from drowning the rest.
+ */
+export const MAX_CHECK_WEIGHT = 1_000_000;
+
+/** The only kind the runner scores between 0 and 1: a retrieval check scores the mean of its metrics. */
+const PARTIAL_SCORE_KIND = "retrieval";
+
+/**
+ * Why a check's score cannot go with its status under the runner's rules, or null when it can. The runner scores
+ * an error 0, and a skipped check 0 (compare also accepts no score, as the score of a skipped check is never read).
+ * A retrieval check scores the mean of its metrics: a pass may score anything from 0 to 1 (0 when every minimum is
+ * 0), and a fail scores below 1, as at least one metric is below its minimum. Every other kind, llm-rubric included,
+ * scores 1 for a pass and 0 for a fail. A check with no kind follows that rule too.
+ */
+export function scoreProblem(k: Pick<StoredCheck, "status" | "score" | "kind">): string | null {
+  const { status, score } = k;
+  if (status === "skipped") return score === undefined || score === null || score === 0 ? null : `is skipped but has the score ${score}; a skipped check has no score`;
+  if (score === undefined || score === null) return `has status ${status} but no score`;
+  if (status === "error") return score === 0 ? null : `is an error but has the score ${score}; an error scores 0`;
+  if (k.kind === PARTIAL_SCORE_KIND) {
+    return status === "fail" && score >= 1 ? `has status fail but the score ${score}; a failed retrieval check scores below 1` : null;
+  }
+  const expected = status === "pass" ? 1 : 0;
+  if (score === expected) return null;
+  const which = k.kind === undefined ? "a check with no kind" : "a check of this kind";
+  return `has status ${status} but the score ${score}; ${which} scores 1 for a pass and 0 for a fail`;
+}
+
+function weightProblem(weight: number): string | null {
+  return weight <= MAX_CHECK_WEIGHT ? null : `has the weight ${weight}; compare accepts weights from 0 to ${MAX_CHECK_WEIGHT}`;
+}
+
+/**
+ * Throws a UsageError naming the file, case and check for the first check whose score its status rules out (see
+ * scoreProblem) or whose weight is above MAX_CHECK_WEIGHT. Such a file was not written by the runner as it stands,
+ * and its checks would turn failures into credit. `where` names the file in the message.
+ */
+export function refuseInconsistentChecks(run: ComparableRun, where: string): void {
+  for (const c of run.cases) {
+    c.checks.forEach((k, j) => {
+      const problem = scoreProblem(k) ?? weightProblem(k.weight);
+      if (problem === null) return;
+      const kind = k.kind === undefined ? "no kind" : `kind ${quoted(k.kind)}`;
+      throw new UsageError(`${where} cannot be compared: check ${j + 1} (${kind}) of case ${quoted(c.caseId)} ${problem}`);
+    });
+  }
 }
 
 function sameScore(a: number | null, b: number | null): boolean {

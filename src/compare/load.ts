@@ -3,15 +3,18 @@
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { UsageError } from "../errors.ts";
-import { recomputeFigures } from "./verify.ts";
+import { recomputeFigures, refuseInconsistentChecks } from "./verify.ts";
 
 export const MAX_RESULTS_BYTES = 50 * 1024 * 1024;
 
 const check = z.object({
   status: z.enum(["pass", "fail", "skipped", "error"]),
-  score: z.number().min(0).max(1),
+  // Read only to apply the runner's scoring rule for the kind (see scoreProblem in verify.ts).
+  kind: z.string().optional(),
+  // A skipped check may carry no score. verify.ts refuses a score that its status and kind rule out.
+  score: z.number().min(0).max(1).nullable().optional(),
   // Optional so hand-written files without it still load; it defaults to 1, as in the runner. Never negative, as in
-  // the suite file: a negative weight could hide a failed check from the case score.
+  // the suite file: a negative weight could hide a failed check from the case score. verify.ts caps it above.
   weight: z.number().min(0).default(1),
   // judged and details.attempt are read only to recompute the stored figures. A file without judged counts every
   // check as deterministic.
@@ -45,6 +48,7 @@ export type ComparableRun = z.infer<typeof runSchema> & {
 /**
  * Reads and validates one results file, and returns it with each attempt's pass or fail, its summary and its
  * reliability recomputed from its checks (see verify.ts), and the stored figures that differed in storedMismatches.
+ * A check whose score its status rules out, or whose weight is above MAX_CHECK_WEIGHT, makes the file unusable.
  * Throws a UsageError with a short, specific message.
  */
 export function loadRun(path: string, label: string): ComparableRun {
@@ -73,6 +77,8 @@ export function loadRun(path: string, label: string): ComparableRun {
     if (seen.has(c.caseId)) throw new UsageError(`${label} file ${path} has the case id "${c.caseId}" more than once`);
     seen.add(c.caseId);
   }
-  const { run, mismatches } = recomputeFigures(parsed.data, `${label} file ${path}`);
+  const where = `${label} file ${path}`;
+  refuseInconsistentChecks(parsed.data, where);
+  const { run, mismatches } = recomputeFigures(parsed.data, where);
   return { ...run, storedMismatches: mismatches };
 }

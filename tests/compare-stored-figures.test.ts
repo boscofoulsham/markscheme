@@ -187,9 +187,10 @@ describe("recomputeFigures", () => {
 
 describe("a forged summary cannot change the result", () => {
   // Twelve cases that pass in both runs, and one whose score drops from 0.8 to 0.4 without going from pass to fail.
+  // Only a retrieval check may fail with a partial score.
   const steady = Array.from({ length: 12 }, (_, i) => theCase(`c${i}`, [pass]));
-  const base = honest([...steady, theCase("x", [{ status: "fail", score: 0.8 }])]);
-  const cand = honest([...steady, theCase("x", [{ status: "fail", score: 0.4 }])]);
+  const base = honest([...steady, theCase("x", [{ kind: "retrieval", status: "fail", score: 0.8 }])]);
+  const cand = honest([...steady, theCase("x", [{ kind: "retrieval", status: "fail", score: 0.4 }])]);
 
   it("the any gate fails on the real drop even when the candidate claims a higher overall score", async () => {
     const t = setup();

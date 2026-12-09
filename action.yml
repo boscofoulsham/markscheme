@@ -58,8 +58,11 @@ inputs:
     description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped. Compare judged results only: with defer-judge, set compare-to on the rejudge step, not on the run step.'
     default: ""
   fail-on-regression:
-    description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped.'
+    description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped. Under "significant" or "any", baseline cases missing from this run also fail it, unless allow-missing is "true".'
     default: none
+  allow-missing:
+    description: 'Set to "true" so that baseline cases missing from this run do not fail the comparison under fail-on-regression "significant" or "any" (use it when you removed cases on purpose). They are still listed as a warning.'
+    default: "false"
 
 outputs:
   score:
@@ -175,6 +178,7 @@ runs:
       env:
         MS_COMPARE_TO: ${{ inputs.compare-to }}
         MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
+        MS_ALLOW_MISSING: ${{ inputs.allow-missing }}
         MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
         MS_TOKEN: ${{ inputs.github-token }}
         MS_ACTION_PATH: ${{ github.action_path }}
@@ -207,9 +211,10 @@ runs:
           echo "::warning::Baseline file $MS_COMPARE_TO was not found, so the comparison was skipped."
           exit 0
         fi
+        args=(--fail-on-regression "$MS_FAIL_POLICY" --markdown .markscheme/comparison.md --json)
+        if [ "$MS_ALLOW_MISSING" = "true" ]; then args+=(--allow-missing); fi
         set +e
-        node "$MS_ACTION_PATH/src/cli.ts" compare "$baseline" "$candidate" \
-          --fail-on-regression "$MS_FAIL_POLICY" --markdown .markscheme/comparison.md --json > .markscheme/comparison.json
+        node "$MS_ACTION_PATH/src/cli.ts" compare "$baseline" "$candidate" "${args[@]}" > .markscheme/comparison.json
         code=$?
         set -e
         echo "compare-exit-code=$code" >> "$GITHUB_OUTPUT"
