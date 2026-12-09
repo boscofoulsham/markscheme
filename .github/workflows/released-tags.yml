@@ -1,0 +1,59 @@
+name: Released action tags
+
+# Uses the published action the way another repository would (boscofoulsham/markscheme@v1 and @v2, fetched from
+# GitHub, not this checkout), on markscheme's own example suite, so a moved or broken tag shows up here. It runs no
+# secrets: the example suite is judged with no key, so judged checks are skipped, never passed.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, v2.1]
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ref: v1
+          - ref: v2
+    name: "@${{ matrix.ref }} on the example suite"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - id: v1
+        if: matrix.ref == 'v1'
+        uses: boscofoulsham/markscheme@v1
+        with:
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          publish-badge: "false"
+          artifact-name: markscheme-tag-v1
+      - id: v2
+        if: matrix.ref == 'v2'
+        uses: boscofoulsham/markscheme@v2
+        with:
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          publish-badge: "false"
+          repeat: "2"
+          artifact-name: markscheme-tag-v2
+      - name: Check the outputs
+        env:
+          REF: ${{ matrix.ref }}
+          PASSED: ${{ steps.v1.outputs.passed || steps.v2.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.v1.outputs.judge-skipped || steps.v2.outputs.judge-skipped }}
+          PASS_HAT_K: ${{ steps.v2.outputs.pass-hat-k }}
+        run: |
+          echo "ref=$REF passed=$PASSED judge-skipped=$JUDGE_SKIPPED pass-hat-k=$PASS_HAT_K"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" != "0"
+          if [ "$REF" = "v2" ]; then test -n "$PASS_HAT_K"; fi
