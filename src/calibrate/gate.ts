@@ -1,0 +1,132 @@
+// The CI calibration gate: decides whether a judged llm-rubric check may run, from calibration.json files.
+// Re-exported by src/assertions/rubric.ts, where the runner and the llm-rubric assertion pick it up.
+
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { CalibrationGate } from "../assertions/rubric.ts";
+import type { CalibrationReport, CalibrationRequirement } from "../types.ts";
+import { parseCalibrationReport } from "./schema.ts";
+
+/** Largest calibration file the gate reads. Real reports are a few kilobytes. */
+const MAX_CALIBRATION_BYTES = 5 * 1024 * 1024;
+
+type GateAnswer = ReturnType<CalibrationGate["check"]>;
+type Loaded = { ok: true; reports: CalibrationReport[] } | { ok: false; reason: string };
+
+/** Rubric text as it is hashed and sent to the judge: surrounding whitespace removed. */
+export function normaliseRubric(text: string): string {
+  return text.trim();
+}
+
+/** SHA-256 (hex) of the trimmed rubric text. calibrate records it and the gate matches on it. */
+export function rubricSha256(text: string): string {
+  return createHash("sha256").update(normaliseRubric(text), "utf8").digest("hex");
+}
+
+function errorText(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code ?? (err as Error).message;
+}
+
+function readReport(file: string, shown: string): { ok: true; report: CalibrationReport } | { ok: false; reason: string } {
+  let text: string;
+  try {
+    if (statSync(file).size > MAX_CALIBRATION_BYTES) return { ok: false, reason: `calibration file ${shown} is larger than 5 MB` };
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    return { ok: false, reason: `cannot read calibration file ${shown} (${errorText(err)})` };
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: `calibration file ${shown} is not valid JSON` };
+  }
+  const parsed = parseCalibrationReport(value);
+  return parsed.ok ? parsed : { ok: false, reason: `calibration file ${shown} is ${parsed.reason}` };
+}
+
+/** The .json files to read: the path itself, or every .json file in it (name order) when it is a directory. */
+function calibrationFiles(path: string, shown: string): { ok: true; files: Array<{ file: string; shown: string }> } | { ok: false; reason: string } {
+  let isDirectory: boolean;
+  try {
+    isDirectory = statSync(path).isDirectory();
+  } catch (err) {
+    return { ok: false, reason: `cannot read calibration ${shown} (${errorText(err)})` };
+  }
+  if (!isDirectory) return { ok: true, files: [{ file: path, shown }] };
+  const names = readdirSync(path).filter((name) => name.endsWith(".json")).sort();
+  if (names.length === 0) return { ok: false, reason: `no .json calibration files in ${shown}` };
+  return { ok: true, files: names.map((name) => ({ file: join(path, name), shown: join(shown, name) })) };
+}
+
+function loadReports(req: CalibrationRequirement, baseDir: string): Loaded {
+  const listed = calibrationFiles(resolve(baseDir, req.path), req.path);
+  if (!listed.ok) return listed;
+  const reports: CalibrationReport[] = [];
+  for (const { file, shown } of listed.files) {
+    const read = readReport(file, shown);
+    if (!read.ok) return read;
+    reports.push(read.report);
+  }
+  return { ok: true, reports };
+}
+
+function format(rate: number): string {
+  return rate.toFixed(2);
+}
+
+/** Null when the report meets the minimum for one rate, else the reason it does not. */
+function belowMinimum(name: "TPR" | "TNR", rate: number | null, minimum: number | undefined): string | null {
+  if (minimum === undefined) return null;
+  if (rate === null) {
+    const missing = name === "TPR" ? "passes" : "fails";
+    return `calibration below threshold: test ${name} is undefined (no human ${missing} in the test split), minimum ${format(minimum)}`;
+  }
+  return rate < minimum ? `calibration below threshold: test ${name} ${format(rate)} is under ${format(minimum)}` : null;
+}
+
+/** The newest report, so a re-run calibration written beside an old one wins. File order breaks ties. */
+function newest(reports: readonly CalibrationReport[]): CalibrationReport {
+  return reports.reduce((best, r) => (r.createdAt > best.createdAt ? r : best));
+}
+
+/**
+ * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
+ * text), a report for this judge id (exact match), then the test-split TPR and TNR minimums.
+ */
+export function checkCalibration(
+  reports: readonly CalibrationReport[],
+  req: CalibrationRequirement,
+  rubric: { text: string; name?: string },
+  judgeId: string,
+): GateAnswer {
+  const hash = rubricSha256(rubric.text);
+  const sameText = reports.filter((r) => r.rubric.sha256 === hash);
+  if (sameText.length === 0) {
+    const sameName = rubric.name !== undefined && reports.some((r) => r.rubric.id === rubric.name);
+    return { ok: false, reason: sameName ? "stale: the rubric text changed since calibration (re-run markscheme calibrate)" : "no calibration for this rubric" };
+  }
+  const sameJudge = sameText.filter((r) => r.judge.id === judgeId);
+  if (sameJudge.length === 0) {
+    return { ok: false, reason: `stale: calibrated with judge ${newest(sameText).judge.id}, running ${judgeId}` };
+  }
+  const report = newest(sameJudge);
+  const reason =
+    belowMinimum("TPR", report.metrics.test.tpr, req.minTpr) ?? belowMinimum("TNR", report.metrics.test.tnr, req.minTnr);
+  return reason === null ? { ok: true, report } : { ok: false, reason };
+}
+
+/**
+ * Reads a calibration.json file, or every .json file in a directory, resolved against baseDir. Never throws:
+ * when a file is missing or invalid, every gated check reports that problem as an error, naming the file.
+ */
+export function loadCalibrationGate(req: CalibrationRequirement, baseDir: string): CalibrationGate {
+  const loaded = loadReports(req, baseDir);
+  if (!loaded.ok) {
+    const failure: GateAnswer = { ok: false, reason: loaded.reason };
+    return { check: () => failure };
+  }
+  return { check: (rubric, judgeId) => checkCalibration(loaded.reports, req, rubric, judgeId) };
+}
