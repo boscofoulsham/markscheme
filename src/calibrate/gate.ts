@@ -89,14 +89,19 @@ function testCounts(report: CalibrationReport): TestCounts {
   return { passes: t.tp + t.fn, fails: t.tn + t.fp };
 }
 
+/** The test TPR and TNR that the confusion counts give, null for a class with no items. */
+function countedRates(report: CalibrationReport): { TPR: number | null; TNR: number | null } {
+  const t = report.metrics.test;
+  return { TPR: t.tp + t.fn > 0 ? t.tp / (t.tp + t.fn) : null, TNR: t.tn + t.fp > 0 ? t.tn / (t.tn + t.fp) : null };
+}
+
 /**
  * Null when the test TPR and TNR agree with the confusion counts in the same file, else the reason. A missing rate is
- * left to the minimum checks, which refuse it whenever a minimum is set.
+ * left to the class checks and the minimum checks.
  */
 function inconsistentRates(report: CalibrationReport): string | null {
-  const t = report.metrics.test;
-  const expected = { TPR: t.tp + t.fn > 0 ? t.tp / (t.tp + t.fn) : null, TNR: t.tn + t.fp > 0 ? t.tn / (t.tn + t.fp) : null };
-  const stored = { TPR: t.tpr, TNR: t.tnr };
+  const expected = countedRates(report);
+  const stored = { TPR: report.metrics.test.tpr, TNR: report.metrics.test.tnr };
   for (const name of ["TPR", "TNR"] as const) {
     const a = expected[name];
     const b = stored[name];
@@ -107,31 +112,47 @@ function inconsistentRates(report: CalibrationReport): string | null {
   return null;
 }
 
+const RELABEL = `Label at least ${MIN_PER_CLASS} items of each class for the test split and re-run markscheme calibrate`;
+
+/**
+ * Null when the test split holds both classes, else the reason. With one class only one rate can be measured, so a
+ * judge that always gives that class's answer looks perfect. Applies whether or not the suite sets minimums.
+ */
+function missingClass(counts: TestCounts): string | null {
+  const shown = `${counts.passes} passes, ${counts.fails} fails`;
+  if (counts.passes === 0 && counts.fails === 0) return `the test split has no labelled items (${shown}). ${RELABEL}`;
+  if (counts.fails === 0) return `the test split has no human fails (${shown}), so TNR cannot be measured and a judge that passes everything looks perfect. ${RELABEL}`;
+  if (counts.passes === 0) return `the test split has no human passes (${shown}), so TPR cannot be measured and a judge that fails everything looks perfect. ${RELABEL}`;
+  return null;
+}
+
+/**
+ * Null when each class has at least MIN_PER_CLASS test items, else the reason. A rate measured on a handful of items
+ * says little (TPR 1.00 on 3 items is consistent with a true TPR well under 0.8), so the gate refuses it whether or not
+ * the suite sets a minimum for it: the chance check needs both rates too.
+ */
+function tooFewItems(counts: TestCounts, req: CalibrationRequirement): string | null {
+  const needs: string[] = [];
+  const purpose = (name: "TPR" | "TNR", minimum: number | undefined) => (minimum === undefined ? `to measure ${name}` : `to check the ${name} minimum`);
+  if (counts.passes < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human passes ${purpose("TPR", req.minTpr)}`);
+  if (counts.fails < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human fails ${purpose("TNR", req.minTnr)}`);
+  if (needs.length === 0) return null;
+  return `too few test items to trust: ${counts.passes} passes, ${counts.fails} fails in the test split (needs at least ${needs.join(" and ")})`;
+}
+
 /**
  * Null unless the judge did no better than chance on the test split (TPR + TNR at most 1, so kappa at most 0). Such
- * a judge is refused even when the suite sets no minimums: its verdicts carry no information.
+ * a judge is refused even when the suite sets no minimums: its verdicts carry no information. The rates come from
+ * the confusion counts, which the class checks have already found to hold both classes.
  */
 function noBetterThanChance(report: CalibrationReport): string | null {
-  const { tpr, tnr } = report.metrics.test;
+  const { TPR: tpr, TNR: tnr } = countedRates(report);
   if (tpr === null || tnr === null || tpr + tnr > 1) return null;
   return `the judge does no better than chance on the test split (TPR ${tpr.toFixed(2)} + TNR ${tnr.toFixed(2)} is not above 1)`;
 }
 
 function countsText(counts: TestCounts): string {
   return `test split: ${counts.passes} passes, ${counts.fails} fails`;
-}
-
-/**
- * Null when each class that has a minimum has at least MIN_PER_CLASS test items, else the reason. A rate measured on a
- * handful of items says little (TPR 1.00 on 3 items is consistent with a true TPR well under 0.8), so the gate refuses
- * to compare it with a minimum.
- */
-function tooFewItems(counts: TestCounts, req: CalibrationRequirement): string | null {
-  const needs: string[] = [];
-  if (req.minTpr !== undefined && counts.passes < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human passes to check the TPR minimum`);
-  if (req.minTnr !== undefined && counts.fails < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human fails to check the TNR minimum`);
-  if (needs.length === 0) return null;
-  return `too few test items to trust: ${counts.passes} passes, ${counts.fails} fails in the test split (needs at least ${needs.join(" and ")})`;
 }
 
 /** Null when the report meets the minimum for one rate, else the reason it does not. */
@@ -168,9 +189,10 @@ function newest(reports: readonly CalibrationReport[]): CalibrationReport {
 /**
  * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
  * text), a report for this judge id (exact match), a live report unless allow_recorded is set (the newest report
- * for the judge decides), enough test items for each minimum that is set (at least MIN_PER_CLASS human passes for
- * min_tpr and human fails for min_tnr), then the test-split TPR and TNR minimums. The minimums are compared with the
- * point estimates; messages about them give the test-split counts. A recorded report that passes carries RECORDED_NOTE.
+ * for the judge decides), rates that agree with the report's own counts, both classes in the test split with at
+ * least MIN_PER_CLASS items each (whether or not minimums are set), a judge better than chance, then the test-split
+ * TPR and TNR minimums. The minimums are compared with the point estimates; messages about them give the test-split
+ * counts. A recorded report that passes carries RECORDED_NOTE.
  */
 export function checkCalibration(
   reports: readonly CalibrationReport[],
@@ -193,8 +215,9 @@ export function checkCalibration(
   const reason =
     untrustedSource(report, req) ??
     inconsistentRates(report) ??
-    noBetterThanChance(report) ??
+    missingClass(counts) ??
     tooFewItems(counts, req) ??
+    noBetterThanChance(report) ??
     belowMinimum("TPR", report.metrics.test.tpr, req.minTpr, counts) ??
     belowMinimum("TNR", report.metrics.test.tnr, req.minTnr, counts);
   if (reason !== null) return { ok: false, reason };
