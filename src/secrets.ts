@@ -11,7 +11,13 @@ export type AgentEnvMode = "inherit" | "minimal";
 export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
 
 /** Always removed from the agent's environment, unless the suite lists them in run.env_passthrough. */
-const HIDDEN_NAMES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"]);
+const HIDDEN_NAMES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN"]);
+/**
+ * Sockets of a running ssh or gpg agent. They hold no secret themselves (the value is a socket path, so it is not
+ * redacted), but they let a process sign or log in with the user's keys. Removed from the agent's environment, unless
+ * the suite lists them in run.env_passthrough.
+ */
+const KEY_AGENT_NAMES: ReadonlySet<string> = new Set(["SSH_AUTH_SOCK", "GPG_AGENT_INFO"]);
 /**
  * Judge settings (MARKSCHEME_JUDGE*), the GitHub Actions runtime (ACTIONS_*, which holds runtime tokens),
  * cloud provider settings (AWS_*, AZURE_*), which hold keys or say where to find them, and git config set through
@@ -20,15 +26,21 @@ const HIDDEN_NAMES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "OPENAI_
 const HIDDEN_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS_", "AWS_", "AZURE_", "GIT_CONFIG_"];
 /**
  * Names that end in one of these words, alone or after an underscore: API_KEY, KEY, TOKEN (so AUTH_TOKEN too),
- * SECRET(S), PASSWORD, PASSWD, CREDENTIALS, AUTH, PAT (personal access token) or DSN. KEYBOARD and PATH do not
- * match, because the word must end the name.
+ * PASSWORD, PASSWD, AUTH, PAT (personal access token) or DSN. KEYBOARD and PATH do not match, because the word must
+ * end the name.
  */
-const SECRET_SUFFIX = /(^|_)(API_KEY|KEY|TOKEN|SECRETS?|PASSWORD|PASSWD|CREDENTIALS|AUTH|PAT|DSN)$/i;
+const SECRET_SUFFIX = /(^|_)(API_KEY|KEY|TOKEN|PASSWORD|PASSWD|AUTH|PAT|DSN)$/i;
+/**
+ * Names that contain one of these anywhere: SECRET (MY_SECRET_VALUE), PASSPHRASE, PRIVATE_KEY (PRIVATE_KEY_PEM),
+ * COOKIE (SESSION_COOKIE) or CREDENTIAL (GOOGLE_APPLICATION_CREDENTIALS). Unlike the suffixes these are not ordinary
+ * parts of other names, so they can match anywhere.
+ */
+const SECRET_ANYWHERE = /SECRET|PASSPHRASE|PRIVATE_KEY|COOKIE|CREDENTIAL/i;
 /** npm settings that hold a registry token, such as NPM_TOKEN and NPM_CONFIG__AUTHTOKEN. */
 const NPM_TOKEN = /^NPM_.*TOKEN$/i;
 
 /** Names containing one of these words have their values redacted from results, summaries and reports. */
-const SECRET_NAME_PART = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL/i;
+const SECRET_NAME_PART = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|COOKIE|CREDENTIAL/i;
 
 /**
  * A URL with a password in it: scheme://user:password@host. Group 1 is everything before the password and group
@@ -91,7 +103,14 @@ function urlPasswords(text: string): string[] {
 /** True when a variable's name looks like a secret, whatever its value. */
 function hasSecretName(name: string): boolean {
   const upper = name.toUpperCase();
-  return HIDDEN_NAMES.has(upper) || HIDDEN_PREFIXES.some((p) => upper.startsWith(p)) || SECRET_SUFFIX.test(name) || NPM_TOKEN.test(name);
+  return (
+    HIDDEN_NAMES.has(upper) ||
+    KEY_AGENT_NAMES.has(upper) ||
+    HIDDEN_PREFIXES.some((p) => upper.startsWith(p)) ||
+    SECRET_SUFFIX.test(name) ||
+    SECRET_ANYWHERE.test(name) ||
+    NPM_TOKEN.test(name)
+  );
 }
 
 /** True for the GitHub Actions file commands (GITHUB_ENV, GITHUB_PATH, ...), which the agent never gets. */
@@ -132,8 +151,9 @@ export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly 
 
 /**
  * True when a variable's value is redacted: a hidden name or suffix (not the prefixes, so AWS_REGION or a judge
- * setting such as MARKSCHEME_JUDGE stays readable), or a name containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or
- * CREDENTIAL (so AWS_SECRET_ACCESS_KEY and AWS_ACCESS_KEY_ID are redacted).
+ * setting such as MARKSCHEME_JUDGE stays readable, nor the key agent sockets, whose values are paths), or a name
+ * containing KEY, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE, COOKIE or CREDENTIAL (so AWS_SECRET_ACCESS_KEY and
+ * AWS_ACCESS_KEY_ID are redacted).
  */
 function isRedactedName(name: string): boolean {
   return HIDDEN_NAMES.has(name.toUpperCase()) || SECRET_NAME_PART.test(name) || SECRET_SUFFIX.test(name) || NPM_TOKEN.test(name);

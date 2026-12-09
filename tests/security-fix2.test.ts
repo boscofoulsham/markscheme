@@ -212,10 +212,10 @@ describe("item 6: compare explains the attempt rule and shows pass^k", () => {
       schema: "markscheme.run/v1",
       suite: "s",
       judge: { id: null },
-      summary: { overall: 0.8, judgeSkipped: 0 },
+      summary: { overall: passes.reduce((sum, p) => sum + p, 0) / (3 * passes.length), judgeSkipped: 0 },
       cases: passes.map((p, i) => ({
         caseId: `c${i}`,
-        checks: [{ status: "pass", score: 1, weight: 1 }],
+        checks: [1, 2, 3].map((n) => ({ status: n <= p ? "pass" : "fail", score: n <= p ? 1 : 0, weight: 1, details: { attempt: n } })),
         attempts: [1, 2, 3].map((n) => ({ passed: n <= p })),
       })),
       ...(reliability === undefined ? {} : { reliability }),
