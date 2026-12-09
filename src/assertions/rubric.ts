@@ -15,9 +15,10 @@ export interface CalibrationGate {
   /**
    * ok: the rubric (identified by its text and optional assertion name) has a fresh calibration for this
    * judge that meets the minimums; fewShot holds its train-split examples for the prompt.
-   * Not ok: the reason, reported as status "error" (missing, stale or below threshold).
+   * note: a caveat added to the check's message, for example that the calibration came from recorded verdicts.
+   * Not ok: the reason, reported as status "error" (missing, stale, untrusted or below threshold).
    */
-  check(rubric: { text: string; name?: string }, judgeId: string): { ok: true; report: CalibrationReport } | { ok: false; reason: string };
+  check(rubric: { text: string; name?: string }, judgeId: string): { ok: true; report: CalibrationReport; note?: string } | { ok: false; reason: string };
 }
 
 /** The system rubric for llm-rubric checks. The output is framed as untrusted data. */
@@ -194,7 +195,8 @@ function toVerdict(answer: RubricAnswer, details: Record<string, unknown>): Verd
 /**
  * llm-rubric. With no calibration gate this is the v1 check. With a gate, the rubric must have a fresh
  * calibration for this judge that meets the minimums, or the check is an error and the judge is not called;
- * when it does, the judge gets the calibrated prompt (with the report's few-shot examples) that was measured.
+ * when it does, the judge gets the calibrated prompt (with the report's few-shot examples) that was measured, and a
+ * note from the gate (for a calibration from recorded verdicts) is added to the check's message in brackets.
  */
 export async function judgeRubric(a: Assertion, ctx: AssertionContext): Promise<Verdict> {
   const judge = ctx.judge;
@@ -206,16 +208,23 @@ export async function judgeRubric(a: Assertion, ctx: AssertionContext): Promise<
 
   let request: JudgeRequest;
   let calibration: Record<string, unknown> | undefined;
+  let note: string | undefined;
   if (ctx.calibration) {
     const gate = ctx.calibration.check(a.name === undefined ? { text: criteria } : { text: criteria, name: a.name }, judge.id);
     if (!gate.ok) return error(gate.reason, { judge: judge.id });
     const { report } = gate;
+    note = gate.note;
     request = calibratedRubricRequest({ id: report.rubric.id, text: criteria, fewShot: report.fewShot }, { input: ctx.input, output: ctx.output });
     calibration = { rubricId: report.rubric.id, rubricSha256: report.rubric.sha256, judge: report.judge.id, createdAt: report.createdAt };
   } else {
     request = { rubricId: "llm-rubric", rubric: buildRubricPrompt(criteria), input: frameMaterial(ctx.input, ctx.output), schema: RUBRIC_RESPONSE_SCHEMA, inputEscaped: true };
   }
+  const verdict = await judgeWith(judge, request, criteria, calibration);
+  return note === undefined ? verdict : { ...verdict, message: `${verdict.message} (${note})` };
+}
 
+/** Asks the judge and turns its answer into the check's verdict, with the calibration used (if any) in the details. */
+async function judgeWith(judge: Judge, request: JudgeRequest, criteria: string, calibration: Record<string, unknown> | undefined): Promise<Verdict> {
   const asked = await ask(judge, request);
   if (!asked.ok) return asked.verdict;
   const { answer } = asked;

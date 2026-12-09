@@ -116,6 +116,22 @@ function belowMinimum(name: "TPR" | "TNR", rate: number | null, minimum: number 
   return rate < minimum ? `calibration below threshold: test ${name} ${format(rate)} is under ${format(minimum)} (${countsText(counts)})` : null;
 }
 
+/** Added to the message of every check the gate lets through on a recorded calibration. */
+export const RECORDED_NOTE = "calibration from recorded verdicts, trusted as given";
+
+/**
+ * Null when the gate may trust where the report's verdicts came from, else the reason. A report made from a verdicts
+ * file (calibrate --verdicts) only claims its judge id: anyone can write such a file with the labels copied into it.
+ * So it counts only when the suite sets require_calibration.allow_recorded.
+ */
+function untrustedSource(report: CalibrationReport, req: CalibrationRequirement): string | null {
+  if (report.judge.source !== "verdicts-file" || req.allowRecorded === true) return null;
+  return (
+    `untrusted calibration: it was made from recorded verdicts, not by running judge ${report.judge.id}, so the gate does not trust it. ` +
+    "Re-run markscheme calibrate with --judge, or set judge.require_calibration.allow_recorded: true to trust recorded verdicts"
+  );
+}
+
 /** The newest report, so a re-run calibration written beside an old one wins. File order breaks ties. */
 function newest(reports: readonly CalibrationReport[]): CalibrationReport {
   return reports.reduce((best, r) => (r.createdAt > best.createdAt ? r : best));
@@ -123,9 +139,10 @@ function newest(reports: readonly CalibrationReport[]): CalibrationReport {
 
 /**
  * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
- * text), a report for this judge id (exact match), enough test items for each minimum that is set (at least
- * MIN_PER_CLASS human passes for min_tpr and human fails for min_tnr), then the test-split TPR and TNR minimums.
- * The minimums are compared with the point estimates; messages about them give the test-split counts.
+ * text), a report for this judge id (exact match), a live report unless allow_recorded is set (the newest report
+ * for the judge decides), enough test items for each minimum that is set (at least MIN_PER_CLASS human passes for
+ * min_tpr and human fails for min_tnr), then the test-split TPR and TNR minimums. The minimums are compared with the
+ * point estimates; messages about them give the test-split counts. A recorded report that passes carries RECORDED_NOTE.
  */
 export function checkCalibration(
   reports: readonly CalibrationReport[],
@@ -146,10 +163,12 @@ export function checkCalibration(
   const report = newest(sameJudge);
   const counts = testCounts(report);
   const reason =
+    untrustedSource(report, req) ??
     tooFewItems(counts, req) ??
     belowMinimum("TPR", report.metrics.test.tpr, req.minTpr, counts) ??
     belowMinimum("TNR", report.metrics.test.tnr, req.minTnr, counts);
-  return reason === null ? { ok: true, report } : { ok: false, reason };
+  if (reason !== null) return { ok: false, reason };
+  return report.judge.source === "verdicts-file" ? { ok: true, report, note: RECORDED_NOTE } : { ok: true, report };
 }
 
 /**

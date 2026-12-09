@@ -194,13 +194,18 @@ export interface SuiteConfig {
   judgeEscalateTo?: string;
 }
 
-/** Suite YAML: judge: { spec, calibration: <file or dir>, require_calibration: { min_tpr, min_tnr } }. */
+/** Suite YAML: judge: { spec, calibration: <file or dir>, require_calibration: { min_tpr, min_tnr, allow_recorded } }. */
 export interface CalibrationRequirement {
   /** calibration.json file, or a directory of them, resolved against the run's cwd (the suite file's directory). */
   path: string;
   /** Minimum test-split TPR and TNR. When both are absent the calibration must exist and be fresh, with no minimum. */
   minTpr?: number;
   minTnr?: number;
+  /**
+   * v2 (require_calibration.allow_recorded): accept a calibration made from recorded verdicts (judge.source
+   * "verdicts-file"). Anyone can write such a file, so by default the gate accepts only live calibrations.
+   */
+  allowRecorded?: boolean;
 }
 
 export interface CaseResult {

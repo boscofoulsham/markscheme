@@ -87,13 +87,16 @@ describe("judge.escalate_to in the suite file", () => {
   });
 });
 
-/** A calibrated suite whose base judge cannot decide. The calibration report is rewritten to name that judge. */
+/**
+ * A calibrated suite whose base judge cannot decide. The calibration report is rewritten as a live calibration of that
+ * judge, so the gate accepts it without allow_recorded and the messages carry no recorded-verdicts note.
+ */
 function calibratedProject(escalate: string | undefined): string {
   const dir = mkdtempSync(join(tmpdir(), "ms-escalate-"));
   copyFileSync(new URL("../examples/calibration/rubric.md", import.meta.url), join(dir, "rubric.md"));
   const base = `mock:${join(dir, "base.json")}`;
-  const report = JSON.parse(readFileSync(new URL("../examples/calibration/calibration.json", import.meta.url), "utf8")) as { judge: { id: string } };
-  report.judge.id = base;
+  const report = JSON.parse(readFileSync(new URL("../examples/calibration/calibration.json", import.meta.url), "utf8")) as { judge: { id: string; source: string; verdictsFile?: string } };
+  report.judge = { id: base, source: "live" };
   writeFileSync(join(dir, "calibration.json"), JSON.stringify(report));
   writeFileSync(join(dir, "base.json"), JSON.stringify({ default: { verdict: "unknown", reason: "cannot tell" } }));
   writeFileSync(join(dir, "strong.json"), JSON.stringify({ default: { verdict: "pass", reason: "clearly meets it" } }));
