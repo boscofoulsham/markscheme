@@ -149,7 +149,7 @@ cd markscheme
 npm ci
 ```
 
-`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step.
+`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step. Run every command below from this folder.
 
 ### 3. Score an example agent
 
@@ -190,7 +190,7 @@ That is the point: a check that did not run is never a pass.
 node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 ```
 
-You should see the output shown in [What it looks like](#what-it-looks-like): 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
+You should see the output shown in [What it looks like](#what-it-looks-like), followed by a "results written to" line: 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
 
 ### 6. Calibrate a judge on the bundled data
 
@@ -198,7 +198,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like): 81
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above, plus a few more lines: which items became few-shot examples, and all the warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above, plus a few more lines: a note on the verdicts it ignored first, which items became few-shot examples, and all four warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -258,7 +258,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 |---|---|---|
 | `node: command not found` | Node is not installed | Install Node 22.18 or newer from [nodejs.org](https://nodejs.org/en/download), then open a new terminal |
 | An error about `.ts` files or unexpected syntax | Node is older than 22.18 | Run `node -v`, then upgrade Node |
-| `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
+| `npm error code EUSAGE`, or `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
 | `Cannot find package 'yaml'` | `npm ci` has not run | Run `npm ci` inside the clone |
 | `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
 | `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 9 to switch the judge on |
@@ -545,9 +545,9 @@ markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-r
                    [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1]
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
-markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
-markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
-markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
+markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
+markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write]
+markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--mode <failure mode>] [--force]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
 markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
                 [--escalate-to <spec>]
