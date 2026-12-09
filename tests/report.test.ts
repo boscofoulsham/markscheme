@@ -146,7 +146,7 @@ describe("renderHtmlReport", () => {
     expect(html).not.toMatch(/url\(/i);
     expect(html).not.toMatch(/<link\b/i);
     expect(html).not.toMatch(/<script/i);
-    expect(html).not.toContain("—");
+    expect(html).not.toContain("\u2014");
   });
 
   it("meets the accessibility basics", () => {

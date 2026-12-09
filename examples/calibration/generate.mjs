@@ -388,7 +388,7 @@ function selfCheck(items, labelRecords) {
   assert.equal(new Set(items.map((x) => x.id)).size, N_TOTAL, "ids must be unique");
   for (const x of items) {
     for (const f of [x.id, x.input, x.output]) assert.ok(typeof f === "string" && f.trim().length > 0, `empty field in ${x.id}`);
-    assert.ok(!/—/.test(x.input + x.output), `em dash in ${x.id}`);
+    assert.ok(!/\u2014/.test(x.input + x.output), `em dash in ${x.id}`);
   }
   const labelled = labelRecords.slice(0, N_LABELLED);
   const pool = labelRecords.slice(N_LABELLED);

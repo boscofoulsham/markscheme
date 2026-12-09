@@ -211,7 +211,7 @@ describe("markdown", () => {
     expect(md).toContain("method exact binomial");
     expect(md).toContain("mean difference");
     expect(md).toContain("95% interval");
-    expect(md).not.toContain("—");
+    expect(md).not.toContain("\u2014");
   });
   it("escapes pipes in case ids and says when nothing changed", () => {
     const base = runOf({ "a|b": true });
