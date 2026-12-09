@@ -4,7 +4,7 @@
 import { clusteredPassRate, mean, passAtK, passHatK, seededRng, variance, wilson } from "../stats/index.ts";
 import type { ClusterCount } from "../stats/index.ts";
 import type { AttemptResult, CaseReliability, CaseResult, SuiteReliability, Trace, TraceSpan, Usage } from "../types.ts";
-import { estimateCostUsd } from "./prices.ts";
+import { estimateCostUsd, type CacheTokens } from "./prices.ts";
 
 /** The suite pass-rate interval that accounts for attempts of one case being alike. */
 export type PassRateInterval = NonNullable<SuiteReliability["passRateInterval"]>;
@@ -33,8 +33,11 @@ function timedExtentMs(spans: readonly TraceSpan[]): number | null {
 /**
  * Usage for one attempt.
  * - llmCalls and toolCalls count spans of kind "llm" and "tool". Input and output tokens are summed over llm spans.
- * - costUsd is the sum of estimateCostUsd over llm spans (an llm span with no tokens costs nothing). It is null when any
- *   llm span has tokens but an unknown or absent model; those models are listed in unpricedModels.
+ *   inputTokens includes cached tokens; cacheReadTokens and cacheWriteTokens (the cached parts) are summed too and set
+ *   only when an llm span reported them.
+ * - costUsd is the sum of estimateCostUsd over llm spans, with cache reads and writes priced at the cache rates (an llm
+ *   span with no tokens costs nothing). It is null when any llm span has tokens but an unknown or absent model; those
+ *   models are listed in unpricedModels.
  * - latencyMs is the wall-clock extent of spans that have start and end times, otherwise durationMs.
  * - With no traces at all, calls and tokens are zero, costUsd is null (we do not know what the agent spent) and latencyMs
  *   is durationMs.
@@ -52,7 +55,7 @@ export function usageFromTraces(traces: readonly Trace[], durationMs: number): U
     const input = s.inputTokens ?? 0;
     const output = s.outputTokens ?? 0;
     if (input === 0 && output === 0) continue;
-    const spanCost = s.model === undefined ? null : estimateCostUsd(s.model, input, output);
+    const spanCost = s.model === undefined ? null : estimateCostUsd(s.model, input, output, cacheOf(s));
     if (spanCost === null) unpriced.add(s.model ?? NO_MODEL);
     else cost += spanCost;
   }
@@ -66,11 +69,30 @@ export function usageFromTraces(traces: readonly Trace[], durationMs: number): U
     costIsEstimate: true,
     latencyMs: timedExtentMs(spans) ?? durationMs,
   };
+  setCacheTokens(usage, llm);
   if (unpriced.size > 0) usage.unpricedModels = sortedUnique(unpriced);
   return usage;
 }
 
-/** Sums usages. costUsd stays null if any part is null (an empty list sums to 0); latency adds up; unpricedModels are merged. */
+/** The cache parts of a span's input, as estimateCostUsd takes them. */
+export function cacheOf(s: { cacheReadTokens?: number; cacheWriteTokens?: number }): CacheTokens {
+  return { readTokens: s.cacheReadTokens ?? 0, writeTokens: s.cacheWriteTokens ?? 0 };
+}
+
+type CacheCounts = Pick<Usage, "cacheReadTokens" | "cacheWriteTokens">;
+
+/** Sets usage.cacheReadTokens and cacheWriteTokens to sums over the parts, each only when some part has it. */
+function setCacheTokens(usage: Usage, parts: readonly CacheCounts[]): void {
+  for (const key of ["cacheReadTokens", "cacheWriteTokens"] as const) {
+    const known = parts.flatMap((p) => (p[key] === undefined ? [] : [p[key]]));
+    if (known.length > 0) usage[key] = known.reduce((sum, n) => sum + n, 0);
+  }
+}
+
+/**
+ * Sums usages. costUsd stays null if any part is null (an empty list sums to 0); latency adds up; unpricedModels are
+ * merged; cache token counts are summed over the parts that have them.
+ */
 export function addUsage(parts: readonly Usage[]): Usage {
   const unpriced = sortedUnique(parts.flatMap((p) => p.unpricedModels ?? []));
   const usage: Usage = {
@@ -82,6 +104,7 @@ export function addUsage(parts: readonly Usage[]): Usage {
     costIsEstimate: true,
     latencyMs: parts.reduce((sum, p) => sum + p.latencyMs, 0),
   };
+  setCacheTokens(usage, parts);
   if (unpriced.length > 0) usage.unpricedModels = unpriced;
   return usage;
 }

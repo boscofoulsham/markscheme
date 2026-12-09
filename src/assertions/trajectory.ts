@@ -7,6 +7,7 @@
 // usage that an agent span repeats from its children is not counted twice.
 
 import type { AssertionContext } from "../assertions.ts";
+import { cacheOf } from "../reliability/index.ts";
 import { estimateCostUsd } from "../reliability/prices.ts";
 import { validateJsonSchema } from "./json-schema.ts";
 import { canonicalJson, isRecord, truncateText, type JsonRecord } from "../traces/json.ts";
@@ -45,13 +46,19 @@ const MAX_DETAIL_CALLS = 50;
 /** A tool name, or a prefix ending in "*" (for example "delete_*"). */
 type NamePattern = string;
 
+/**
+ * How token-budget treats input tokens read from a prompt cache. "count" (the default) counts them like any input;
+ * "exclude" leaves them out of input and total. Tokens written to a cache are always counted.
+ */
+type CachedTokens = "count" | "exclude";
+
 type Spec =
   | { type: "tool-called"; name: NamePattern; args?: JsonRecord; min: number; max?: number }
   | { type: "tool-not-called"; name: NamePattern; args?: JsonRecord }
   | { type: "tool-order"; names: NamePattern[] }
   | { type: "tool-args"; name: NamePattern; schema: JsonSchema }
   | { type: "step-budget"; llmCalls?: number; toolCalls?: number }
-  | { type: "token-budget"; input?: number; output?: number; total?: number }
+  | { type: "token-budget"; input?: number; output?: number; total?: number; cached: CachedTokens }
   | { type: "cost-budget"; usd: number }
   | { type: "latency-budget"; ms: number }
   | { type: "no-loop"; limit: number }
@@ -108,6 +115,28 @@ function parseLimits<K extends string>(type: TrajectoryType, v: unknown, keys: r
   return Object.keys(limits).length > 0 ? { ok: true, limits } : { ok: false, problem: usage };
 }
 
+/**
+ * token-budget value forms: a whole number (the total, input plus output), or { input?, output?, total?, cached? }
+ * with at least one limit. cached is "count" (default) or "exclude" (see CachedTokens).
+ */
+function parseTokenBudget(v: unknown): Parsed {
+  const type = "token-budget";
+  if (isWhole(v, 0)) return ok({ type, total: v, cached: "count" });
+  let cached: CachedTokens = "count";
+  let limits = v;
+  if (isRecord(v)) {
+    const extra = unknownKey(type, v, ["input", "output", "total", "cached"]);
+    if (extra) return bad(extra);
+    if (v.cached !== undefined) {
+      if (v.cached !== "count" && v.cached !== "exclude") return bad(`"token-budget" cached must be "count" or "exclude"`);
+      cached = v.cached;
+    }
+    limits = Object.fromEntries(Object.entries(v).filter(([k]) => k !== "cached"));
+  }
+  const r = parseLimits(type, limits, ["input", "output", "total"], "a whole number of tokens (input plus output)");
+  return r.ok ? ok({ type, ...r.limits, cached }) : bad(r.problem);
+}
+
 function parseSpec(type: TrajectoryType, v: unknown): Parsed {
   switch (type) {
     case "tool-called":
@@ -129,11 +158,8 @@ function parseSpec(type: TrajectoryType, v: unknown): Parsed {
       const r = parseLimits(type, v, ["llm_calls", "tool_calls"], "a whole number of LLM calls");
       return r.ok ? ok({ type, llmCalls: r.limits.llm_calls, toolCalls: r.limits.tool_calls }) : bad(r.problem);
     }
-    case "token-budget": {
-      if (isWhole(v, 0)) return ok({ type, total: v });
-      const r = parseLimits(type, v, ["input", "output", "total"], "a whole number of tokens (input plus output)");
-      return r.ok ? ok({ type, ...r.limits }) : bad(r.problem);
-    }
+    case "token-budget":
+      return parseTokenBudget(v);
     case "cost-budget":
       return typeof v === "number" && Number.isFinite(v) && v >= 0 ? ok({ type, usd: v }) : bad(`"cost-budget" needs a maximum estimated cost in US dollars (a number of 0 or more)`);
     case "latency-budget":
@@ -316,42 +342,58 @@ function stepBudget(spec: Extract<Spec, { type: "step-budget" }>, t: Trajectory)
 }
 
 interface TokenTotals {
+  /** Input tokens counted against the budget: all input, less cache reads when they are excluded. */
   input: number;
   output: number;
   total: number;
+  /** Input tokens read from a prompt cache, or undefined when no span reported them. */
+  cacheRead: number | undefined;
   /** LLM spans that report token counts. */
   counted: number;
 }
 
-function tokenTotals(llm: readonly TraceSpan[]): TokenTotals {
+function tokenTotals(llm: readonly TraceSpan[], cached: CachedTokens): TokenTotals {
   let input = 0;
   let output = 0;
+  let cacheRead: number | undefined;
   let counted = 0;
   for (const s of llm) {
     if (s.inputTokens === undefined && s.outputTokens === undefined) continue;
     counted += 1;
-    input += s.inputTokens ?? 0;
+    const spanInput = s.inputTokens ?? 0;
+    const spanCacheRead = Math.min(s.cacheReadTokens ?? 0, spanInput);
+    if (s.cacheReadTokens !== undefined) cacheRead = (cacheRead ?? 0) + spanCacheRead;
+    input += cached === "exclude" ? spanInput - spanCacheRead : spanInput;
     output += s.outputTokens ?? 0;
   }
-  return { input, output, total: input + output, counted };
+  return { input, output, total: input + output, cacheRead, counted };
 }
 
 const NO_TOKENS = "the traces have no LLM spans with token counts";
 
 function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajectory): Verdict {
-  const totals = tokenTotals(t.llm);
+  const totals = tokenTotals(t.llm, spec.cached);
   if (totals.counted === 0) return error(NO_TOKENS);
   const limits = (["input", "output", "total"] as const).filter((k) => spec[k] !== undefined);
   const over = limits.filter((k) => totals[k] > (spec[k] as number));
   const budget = Object.fromEntries(limits.map((k) => [k, spec[k]]));
-  const details = { inputTokens: totals.input, outputTokens: totals.output, totalTokens: totals.total, budget };
-  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; "), details);
-  const used = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)})`;
+  const leftOut = spec.cached === "exclude" ? `${num(totals.cacheRead ?? 0)} cache-read tokens left out` : "";
+  const details = {
+    inputTokens: totals.input,
+    outputTokens: totals.output,
+    totalTokens: totals.total,
+    budget,
+    ...(totals.cacheRead !== undefined ? { cacheReadTokens: totals.cacheRead } : {}),
+    ...(spec.cached === "exclude" ? { cached: spec.cached } : {}),
+  };
+  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : ""), details);
+  const used = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)}${leftOut ? `; ${leftOut}` : ""})`;
   return pass(`${used}, within budget (${limits.map((k) => `${k} at most ${num(spec[k] as number)}`).join(", ")})`, details);
 }
 
+/** Estimated cost of the LLM spans, with cache reads and writes priced at the cache rates (see estimateCostUsd). */
 function costBudget(usd: number, t: Trajectory): Verdict {
-  if (tokenTotals(t.llm).counted === 0) return error(NO_TOKENS);
+  if (tokenTotals(t.llm, "count").counted === 0) return error(NO_TOKENS);
   let cost = 0;
   const unpriced = new Set<string>();
   for (const s of t.llm) {
@@ -359,7 +401,7 @@ function costBudget(usd: number, t: Trajectory): Verdict {
     const output = s.outputTokens ?? 0;
     if (input === 0 && output === 0) continue;
     const model = s.model ?? "(no model)";
-    const c = estimateCostUsd(model, input, output);
+    const c = estimateCostUsd(model, input, output, cacheOf(s));
     if (c === null) unpriced.add(model);
     else cost += c;
   }

@@ -1,5 +1,7 @@
 // OTel GenAI spans, from flat JSONL lines or OTLP/JSON resourceSpans envelopes, normalised to TraceSpan.
 // Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0).
+// Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
+// gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
 import type { SpanKind, TraceSpan } from "../types.ts";
 import { count, isRecord, nanosToMs, nonEmptyString, parseToolArgs, resultText, type JsonRecord } from "./json.ts";
@@ -83,13 +85,25 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   const provider = nonEmptyString(attrs["gen_ai.provider.name"]) ?? nonEmptyString(attrs["gen_ai.system"]);
   if (provider !== undefined) span.provider = provider;
   const inputTokens = count(attrs["gen_ai.usage.input_tokens"]);
-  if (inputTokens !== undefined) span.inputTokens = inputTokens;
+  if (inputTokens !== undefined) setInputTokens(span, inputTokens, attrs);
   const outputTokens = count(attrs["gen_ai.usage.output_tokens"]);
   if (outputTokens !== undefined) span.outputTokens = outputTokens;
   if (kind === "tool") span.tool = toolFromAttributes(attrs, name);
   const error = errorFrom(attrs["error.type"], raw.status);
   if (error !== null) span.error = error;
   return { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span };
+}
+
+/**
+ * Sets inputTokens and the cache parts of it. The parts are clamped so they never add up to more than the input
+ * (reads first, then writes), since a span that says otherwise breaks the semconv rule that they are subsets.
+ */
+function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord): void {
+  span.inputTokens = inputTokens;
+  const read = count(attrs["gen_ai.usage.cache_read.input_tokens"]);
+  const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"]);
+  if (read !== undefined) span.cacheReadTokens = Math.min(read, inputTokens);
+  if (write !== undefined) span.cacheWriteTokens = Math.min(write, inputTokens - (span.cacheReadTokens ?? 0));
 }
 
 function toolFromAttributes(attrs: JsonRecord, spanName: string): NonNullable<TraceSpan["tool"]> {
