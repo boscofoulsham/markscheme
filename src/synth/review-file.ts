@@ -3,9 +3,9 @@
 // comments; every comment is fixed text from this module.
 
 import { randomBytes } from "node:crypto";
-import { lstat, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Document, isMap, isSeq } from "yaml";
+import { Document, isMap, isSeq, parse } from "yaml";
 import { MAX_INPUT_CHARS } from "./generate.ts";
 
 export const DEFAULT_REVIEW_FILE = "synth-review.yml";
@@ -109,7 +109,37 @@ export async function reviewTargetProblem(path: string, force: boolean, protecte
   if (!force) return alreadyExists(path);
   if (info.isSymbolicLink()) return `${path} is a symbolic link. synth will not overwrite a link, even with --force.`;
   if (!info.isFile()) return `${path} is not a regular file.`;
-  return SUITE_FILE.test(basename(real)) ? SUITE_REFUSAL : undefined;
+  if (SUITE_FILE.test(basename(real))) return SUITE_REFUSAL;
+  return looksLikeSuite(path, info.size);
+}
+
+/** The largest existing file that --force will read to check what it is about to replace. */
+const MAX_CHECKED_BYTES = 8 * 1024 * 1024;
+
+/** A refusal when `path` holds a markscheme suite (a top-level `cases:` key) that is not a synth review file. */
+async function looksLikeSuite(path: string, size: number): Promise<string | undefined> {
+  if (size > MAX_CHECKED_BYTES) return `${path} is too large to check before replacing it. Choose another --out.`;
+  let data: unknown;
+  try {
+    data = parse(await readFile(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data) || !("cases" in data)) return undefined;
+  return (data as { schema?: unknown }).schema === REVIEW_SCHEMA
+    ? undefined
+    : `${path} looks like a markscheme suite (it has a top-level cases: key). synth will not replace it, even with --force. Choose another --out.`;
+}
+
+/** Creates the folder that will hold `path`, so a missing folder is found before any generation call is spent. */
+export async function ensureReviewFolder(path: string): Promise<string | undefined> {
+  const folder = dirname(path);
+  try {
+    await mkdir(folder, { recursive: true });
+    return undefined;
+  } catch (err) {
+    return `cannot create the folder ${folder} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`;
+  }
 }
 
 /** Writes a new file beside `path`, then renames it over `path`, so an existing file is replaced, never followed. */

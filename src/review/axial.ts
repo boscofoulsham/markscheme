@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { escapeMaterial } from "../judge/prompt.ts";
+import { cleanOneLine } from "../util/text.ts";
 import type { Judge, JsonSchema, LabelRecord } from "../types.ts";
 import { excerpt, noteText, type TaxonomyExample } from "./taxonomy.ts";
 
@@ -104,13 +105,15 @@ export function renderNotes(notes: readonly { handle: string; text: string }[]):
   return notes.map((n) => `[${n.handle}] ${escapeMaterial(n.text.length > MAX_NOTE_CHARS ? `${n.text.slice(0, MAX_NOTE_CHARS)}...` : n.text)}`).join("\n");
 }
 
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
-
-/** Model text goes to a terminal: drop control characters, collapse spaces, cap the length. */
+/** Model text goes to a terminal: drop control and invisible characters, collapse spaces, cap the length. */
 function cleanLine(text: string, max: number): string {
-  const flat = text.replace(CONTROL_CHARS, " ").replace(/\s+/g, " ").trim();
+  const flat = cleanOneLine(text);
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+}
+
+/** Handles are shown as `[n3]`, so a model may answer with or without the brackets. */
+function bareHandle(id: string): string {
+  return id.replace(/^\s*\[?\s*|\s*\]?\s*$/g, "");
 }
 
 function round(value: number): number {
@@ -143,7 +146,7 @@ function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly No
     }
     const draft = drafts.get(key) ?? { name, definition: cleanLine(mode.definition, MAX_DEFINITION_CHARS), notes: [] };
     for (const handle of mode.ids) {
-      const note = byHandle.get(handle.trim());
+      const note = byHandle.get(bareHandle(handle));
       if (note === undefined) dropped.unknownIds += 1;
       else if (used.has(note.handle)) dropped.repeatIds += 1;
       else {

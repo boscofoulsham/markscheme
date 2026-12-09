@@ -222,3 +222,40 @@ cases:
         value: "judging deferred"
       - type: regex
         value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"
+
+  # v2.1 synth and axial coding, with mock judges (no key needed)
+  - id: synth-mock-fixture
+    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out ../../.markscheme/self/synth/review.yml --force" }
+    assert:
+      - type: contains
+        value: "24 of 24"
+      - type: contains
+        value: "2 removed"
+      - type: contains
+        value: "26 of 26"
+      - type: exit-code
+
+  - id: synth-refuses-a-suite-file
+    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out markscheme.yml 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "synth never writes into a markscheme.yml"
+      - type: contains
+        value: "exit=2"
+
+  - id: taxonomy-judge-mock-suggests-modes
+    vars: { cmd: "node ../../src/cli.ts taxonomy --labels ../../examples/review/labels.jsonl --judge mock:../../examples/review/axial-mock.json" }
+    assert:
+      - type: contains
+        value: "Suggested failure modes from mock:"
+      - type: contains
+        value: "Wrong menu path"
+      - type: exit-code
+
+  - id: taxonomy-judge-without-a-key-skips
+    vars: { cmd: "env -u ANTHROPIC_API_KEY -u MARKSCHEME_JUDGE node ../../src/cli.ts taxonomy --labels ../../examples/review/labels.jsonl --judge anthropic:claude-haiku-5-5 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "skipped the LLM grouping"
+      - type: contains
+        value: "exit=0"
