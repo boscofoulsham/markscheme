@@ -3,3 +3,6 @@ coverage/
 .markscheme/
 .env
 *.log
+
+# Review files that markscheme synth writes in the docs examples
+synth-review*.yml

@@ -6,6 +6,7 @@
 
 import { compileRegex } from "./config.ts";
 import { findAmericanSpellings, findEmDashes } from "./copy/checks.ts";
+import { evaluatePrivacyLeak, evaluateStaleFact } from "./assertions/memory.ts";
 import { evaluateRetrieval } from "./assertions/retrieval.ts";
 import { judgeRubric, type CalibrationGate } from "./assertions/rubric.ts";
 import { evaluateTrajectory, isTrajectoryType } from "./assertions/trajectory.ts";
@@ -72,6 +73,8 @@ const CUT_OUTPUT_RULES: Partial<Record<AssertionType, CutOutputRule>> = {
   "json-schema": { keeps: null, needs: () => "the JSON schema" },
   retrieval: { keeps: null, needs: () => "the retrieved results" },
   "llm-rubric": { keeps: null, needs: () => "the rubric" },
+  "stale-fact": { keeps: "fail", needs: () => "the absence of stale values" },
+  "privacy-leak": { keeps: "fail", needs: () => "the absence of personal data" },
 };
 
 /**
@@ -206,6 +209,10 @@ async function checkWholeOutput(a: Assertion, ctx: AssertionContext): Promise<Ve
       if (typeof v !== "object" || v === null || !Array.isArray((v as RetrievalSpec).expected)) return error("retrieval needs expected ids");
       return evaluateRetrieval(v as RetrievalSpec, output);
     }
+    case "stale-fact":
+      return evaluateStaleFact(v, output);
+    case "privacy-leak":
+      return evaluatePrivacyLeak(v, output);
     default:
       if (isTrajectoryType(a.type)) return evaluateTrajectory(a, ctx);
       return error(`unknown assertion type "${String((a as { type: unknown }).type)}"`);

@@ -293,6 +293,18 @@ The lead wrote the contracts first: `src/types.ts`, `src/config.ts`, `src/cli.ts
 
 After integration, fresh reviewers run in this order: rubric review (Opus), a statistics correctness review (Opus) and a quick-start dry run (Sonnet).
 
+v2.1 was built the same way, on its own branch, after v2 passed its review:
+
+| Builder | Owns | Model |
+|---|---|---|
+| synth | `src/synth/*`, `examples/synth/` | Opus |
+| memory pack | `src/assertions/memory.ts`, the masking step in `src/runner.ts`, `examples/memory-pack/` | Sonnet, then Opus for the hardening rounds |
+| Pages report | `scripts/publish-badge.sh`, the publish step in `action.yml`, `src/report/` header | Sonnet, then Opus |
+| axial coding | `src/review/axial.ts`, `src/review/taxonomy.ts`, `src/stats/partition.ts` | Sonnet, then Opus for the agreement measure |
+| recorded runs | `scripts/dump-prompts.ts`, `scripts/build-recorded-fixtures.ts`, `examples/*/recorded*/` | Opus; answers from Claude Haiku 5.5 agent sessions |
+
+v2.1 went through four fresh rubric reviews and four quick-start dry runs before it passed.
+
 ### 7.11 Security model
 
 The agent under test is untrusted. So is everything it produces: stdout, trace files, files it writes, and anything it can change in its working tree. Labels, results files and calibration files read back from disk are untrusted input too. The person running markscheme, the suite file and markscheme itself are trusted.
@@ -306,4 +318,4 @@ The agent under test is untrusted. So is everything it produces: stdout, trace f
 - claude-cli judge. The system prompt goes in a 0600 file in a fresh 0700 temporary folder, never on argv. The CLI runs in that folder with no tools, MCP servers, settings files or `CLAUDE.md`, in its own process group, which a timeout kills whole. See [judges.md](judges.md) for what is not isolated.
 - Files. Trace directories are named from a slug and a hash of the case id, checked to lie inside the traces folder, and never cleaned through a symbolic link. Trace files over 50 MB, lines over 5 MB, spans past 100,000 per file or trace, and problems past 20 per file are dropped with a message, and loading traces never throws. `labels.jsonl` rewrites keep the file's mode (0600 for a new file). `export-cases` refuses any `markscheme.yml` or `.yaml` name in any case, and with `--force` refuses a symbolic link and replaces the file by rename. `results.json` stores trace paths relative to the suite folder where it can.
 - Review server. It binds to 127.0.0.1. A non-loopback `--host` needs `--allow-remote`. Every API call, reading items included, needs the per-session token, and the Host header is checked against DNS rebinding.
-- Report. `report.html` has no scripts and a Content-Security-Policy of `default-src 'none'; style-src 'unsafe-inline'`. `markscheme report` validates every field the renderer reads, numbers as numbers, so a crafted results file fails with a clear message.
+- Report. `report.html` has no scripts and two Content-Security-Policy metas, `default-src 'none'; style-src 'unsafe-inline'` and `form-action 'none'; base-uri 'none'; frame-src 'none'` (browsers enforce both). For GitHub Pages the action renders it again from `results.json`, and `scripts/publish-badge.sh` checks the exact header and the tags before pushing. `markscheme report` validates every field the renderer reads, numbers as numbers, so a crafted results file fails with a clear message.

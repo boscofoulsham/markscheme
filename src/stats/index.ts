@@ -14,3 +14,5 @@ export { stratifiedSplit } from "./split.ts";
 export type { SignFlipResult } from "./significance.ts";
 export { mcnemar, pairedBootstrap, signFlipTest } from "./significance.ts";
 export { erfc } from "./special.ts";
+export type { Partition, PairCounts } from "./partition.ts";
+export { pairCounts, adjustedRandIndex } from "./partition.ts";

@@ -41,8 +41,10 @@ Usage:
                        [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
   markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
                    [--host <address> --allow-remote]
-  markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write]
+  markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write] [--judge <spec>] [--max-modes 8]
   markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--mode <failure mode>] [--force]
+  markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
+                   [--out synth-review.yml] [--force] [--json]
   markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
   markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
                   [--escalate-to <spec>]
@@ -456,6 +458,7 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   review: async () => (await import("./review/index.ts")).cmdReview,
   taxonomy: async () => (await import("./review/index.ts")).cmdTaxonomy,
   "export-cases": async () => (await import("./review/index.ts")).cmdExportCases,
+  synth: async () => (await import("./synth/index.ts")).cmdSynth,
 };
 
 const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo"]);
@@ -489,6 +492,7 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
       case "review":
       case "taxonomy":
       case "export-cases":
+      case "synth":
         return await (await (V2_COMMANDS[command] as () => Promise<CommandHandler>)())(rest, io);
       case "--version":
       case "-v":

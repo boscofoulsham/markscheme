@@ -7,10 +7,10 @@
 Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories on real traces. And it runs an error-analysis loop that turns failures into tests.
 
 - **Who it is for:** founders, operators and engineers at AI-first startups who ship an agent and need to know if it still works, and whether the number saying so is any good.
-- **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report.
+- **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report. Version 2.1 adds synthetic test inputs, memory checks for stale facts and leaked personal data, model-assisted grouping of failures, and an optional GitHub Pages report.
 - **What it costs to try:** nothing. The quick start runs on your machine with no account and no API key.
 
-**Status:** v2.0, December 2026. **Built by Bosco Foulsham.**
+**Status:** v2.1, December 2026. **Built by Bosco Foulsham.**
 
 The score badge above comes from this repository grading itself: [`evals/self`](evals/self/markscheme.yml) runs the real CLI on the bundled examples and checks the output, on every push to the default branch.
 
@@ -90,7 +90,7 @@ The exit code is 1, so a pull request fails. A candidate with small, noisy chang
 
 ## Can I trust this score?
 
-Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. Nothing here is copied from those sources. I built markscheme with Claude Code agents working to a written design and reviewed by separate agents; [docs/DESIGN.md](docs/DESIGN.md) section 7.10 lists who built what.
+Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. Nothing here is copied from those sources. I built markscheme with Claude Code agents working to a written design and reviewed by separate agents; [docs/DESIGN.md](docs/DESIGN.md) section 7.10 lists who built what, for v2 and v2.1.
 
 **1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error if the rubric has no calibration, or a stale one (the rubric text or the judge changed). It is also an error if the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. A judge no better than chance (TPR plus TNR not above 1) is refused even with no minimums set. A calibration made from recorded verdicts is refused unless the suite sets `allow_recorded: true`, because anyone can write a verdicts file. The gate checks that a file's rates agree with its own counts, but otherwise reads calibration files as given, so review them like the suite file. Details are in [docs/judges.md](docs/judges.md).
 
@@ -249,6 +249,8 @@ The key is read from the environment only. It is never written to results.
 - Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`. It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml`, which switches claims off, as this repository's own CI does.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
+- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).
+- Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
 
 In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
 
@@ -289,6 +291,7 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `judge` | none | Judge spec, e.g. `anthropic:claude-haiku-5-5`. Key comes from `ANTHROPIC_API_KEY` |
 | `require-judge` | `false` | Fail if any judged check was skipped (use on the default branch) |
 | `publish-badge` | `false` | Force-push `score.json` to the badge branch (push to default branch only) |
+| `publish-report` | `false` | Wherever the badge is published (mode `publish`, or `publish-badge: "true"` in mode `run` or `rejudge`), and only on a push to the default branch, also publish the HTML report to the badge branch as `index.html` for GitHub Pages (see [docs/pages.md](docs/pages.md)). The report is rendered again from `.markscheme/results.json`. It holds every case input and output, and on a public repository it is public |
 | `publish-results` | `false` | Also push `results.json` (every case input and output) to the badge branch. `compare-to: badge-branch` needs it. Anyone who can read the repository can read it |
 | `badge-branch` | `badges` | Orphan branch for the badge |
 | `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
@@ -380,6 +383,8 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
 | `llm-rubric` | rubric text in `value`, or a path in `rubric_file` | The judge says the output meets the rubric (judged, skipped without a judge). One criterion per rubric |
 | `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
+| `stale-fact` | `{ current, stale, case_sensitive?, whole_word? }` | Output mentions a current value and no stale value. Whole-word by default, so "£40" does not match "£400". Scans the first 100000 characters. See [docs/memory-pack.md](docs/memory-pack.md) |
+| `privacy-leak` | `{ categories?, patterns?, allow? }` | Output holds no email, phone number, UK postcode, card number (Luhn checked), IBAN (mod-97 checked), API key or National Insurance number. Messages show a masked form, never the match, and a failed check masks the stored output. Scans the first 100000 characters |
 | trajectory types | see below | The case's traces satisfy the check |
 
 ### Trajectory assertions
@@ -546,8 +551,10 @@ markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-r
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
 markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
-markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write]
+markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write] [--judge <spec>] [--max-modes 8]
 markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--mode <failure mode>] [--force]
+markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
+                 [--out synth-review.yml] [--force] [--json]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
 markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
                 [--escalate-to <spec>]
@@ -564,8 +571,9 @@ markscheme --version | --help
 | `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
 | `calibrate` | Measures a judge against human labels and writes `calibration.json`. `--judge` calls a judge live, `--verdicts` reads answers recorded elsewhere |
 | `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
-| `taxonomy` | Groups failure notes into failure modes by keyword |
+| `taxonomy` | Groups failure notes into failure modes by keyword. With `--judge <spec>`, also asks a model for suggested failure modes, which you check against the traces. Without a key that step is skipped with a note. When at least 4 failed items have `failureModes` set by hand, it measures both groupings against your coding: adjusted Rand index, pair precision and pair recall. See [docs/axial-coding.md](docs/axial-coding.md) |
 | `export-cases` | Writes regression cases from labelled failures to a file for you to review |
+| `synth` | Writes candidate inputs for combinations of dimensions (persona x scenario x difficulty, say) to a review file, with coverage, near-duplicate removal and diversity reports. See [docs/synth.md](docs/synth.md) |
 | `weekly` | Scores agent handbacks against outcomes and writes the weekly report and lessons |
 | `copy` | Checks text files for style problems and unsupported claims |
 | `export-promptfoo` | One-way, best-effort conversion of a suite to a promptfoo config |
@@ -611,7 +619,9 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **No live API judge numbers in this repository yet.** The calibration example uses verdicts recorded in agent sessions, on synthetic data. See [About the example calibration numbers](#about-the-example-calibration-numbers).
 - **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own. Input tokens read from or written to a prompt cache are priced at their own rates, by default 10% and 125% of the input price. Those are example ratios too: set `cacheReadPerMTok` and `cacheWritePerMTok` in your price file to override them. Token counts follow OTel, so input tokens include cached tokens.
 - **OTel GenAI conventions are still in Development status.** The trace reader is pinned to v0.1.0 of the GenAI conventions (core v1.45.0). Field names may change upstream.
-- **The taxonomy is keyword grouping, not LLM axial coding.** Read the groups before you trust their names. LLM-assisted coding is planned for v2.1.
+- **The taxonomy is keyword grouping.** Read the groups before you trust their names. The optional LLM grouping (`taxonomy --judge`, see [docs/axial-coding.md](docs/axial-coding.md)) is a suggestion, not a result: check it against the traces.
+- **`synth` and the LLM grouping have not been run against a live API.** Their exact prompts were answered once by Claude Haiku 5.5 in isolated agent sessions, and those answers are replayed with the mock judge: see [examples/synth/recorded](examples/synth/recorded/README.md) and [examples/review/recorded](examples/review/recorded/README.md). Twelve inputs are an example, not a measurement. The grouping is measured against your own coding when you have one. On a bundled example, coded by the author and written to defeat keyword matching, keyword groups score ARI 0.06 and the recorded model answer 1.00 (one answer on 20 notes; see [examples/review/recorded-coded](examples/review/recorded-coded/README.md)).
+- **The memory checks match the words you list.** `stale-fact` misses a paraphrased stale fact, and `privacy-leak` uses simple patterns that can miss or over-match. See [docs/memory-pack.md](docs/memory-pack.md).
 - **The review page was tested through its API, not driven in a browser.** The page itself has had less testing than the code behind it.
 - **Synthetic data is easier than real data.** A judge that does well on the bundled example may do worse on yours. Calibrate on your own labels.
 - **pass^k uses k equal to the number of attempts run.** It is not an estimate of pass^k for a larger k.
@@ -624,7 +634,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 
 ## Security notes
 
-- **Secrets and untrusted agents.** markscheme hides secrets from the agent's environment (below), but hiding is not isolation. The agent runs as the same user as markscheme, so it can read any secret in its job, for example from `/proc`. For an agent you do not trust, keep secrets out of the job that runs it. The template [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) uses three jobs. The `eval` job runs the agent with a read-only token and no judge key (`defer-judge`). The `judge` job holds the key and runs no agent code (mode `rejudge`). The `publish` job is the only one that can write, and it runs no agent code either. Locally, run the agent as a separate user with no access to your keys. What the split does not do: `results.json` comes from the job that ran the agent, so a hostile agent can still change its own outputs. The split keeps your secrets and the badge branch out of its reach. It does not make the score of an untrusted agent trustworthy.
+- **Secrets and untrusted agents.** markscheme hides secrets from the agent's environment (below), but hiding is not isolation. The agent runs as the same user as markscheme, so it can read any secret in its job, for example from `/proc`. For an agent you do not trust, keep secrets out of the job that runs it. The template [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) uses three jobs. The `eval` job runs the agent with a read-only token and no judge key (`defer-judge`). The `judge` job holds the key and runs no agent code (mode `rejudge`). The `publish` job is the only one that can write, and it runs no agent code either. Locally, run the agent as a separate user with no access to your keys. What the split does not do: `results.json` comes from the job that ran the agent, so a hostile agent can still change its own outputs. Through them it can change what the `publish` job pushes: the score, `results.json` and the report text. The split keeps your secrets and the token that can push out of its reach. The report is rendered again from `results.json` before it is published, so a `report.html` the agent wrote never reaches Pages. The split does not make the score of an untrusted agent trustworthy.
 - Only the publish step gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. Git gets the token through environment variables, never on a command line, and ignores global and system git config. Use `persist-credentials: false` on checkouts in jobs that run agents.
 - The action does not use `pull_request_target`. `markscheme.yml` runs a shell command, so review changes to it as you would any CI script.
 - **Secrets are kept from the agent.** The command does not see `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, `MARKSCHEME_JUDGE*`, `ACTIONS_*`, `AWS_*`, `AZURE_*`, `GIT_CONFIG_*` or `NPM_*TOKEN`. Nor does it see any variable whose name ends in `API_KEY`, `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIALS`, `AUTH`, `PAT` or `DSN`, or whose value is a URL with a password. To let one through, list it in `run.env_passthrough`.
@@ -638,7 +648,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **The review server** binds to 127.0.0.1 by default, serves its page with a per-session token, which every API request (reading items included) must send back. That stops other websites from driving it. It is not a password: anyone who can open the page on that address gets the token. It also checks the `Host` header, which blocks DNS rebinding. Another address needs `--host <address> --allow-remote`.
 - **`claude-cli`** sends the material on standard input and the system prompt in a private temporary file, never on the command line. It runs in an empty temporary folder with no tools, MCP servers, settings files or CLAUDE.md, and kills the whole process group after 120 seconds. [docs/judges.md](docs/judges.md) says what is not isolated.
 - **Judge input** (agent input and output, few-shot examples, copy, sources) is HTML-escaped, so no tag can end the block it sits in. The prompt treats it as untrusted data and the answer must be structured JSON. This reduces prompt-injection risk; it does not remove it.
-- **`report.html`** has no scripts and a Content-Security-Policy that blocks them and all external loads. `markscheme report` checks every field it renders.
+- **`report.html`** has no scripts. Its Content-Security-Policy blocks scripts, all external loads, frames, form submission and a change of base address. `markscheme report` checks every field it renders. Before publishing to Pages, the action renders the report again from `results.json`. Then `scripts/publish-badge.sh` refuses any file that lacks markscheme's exact header, or holds a tag, attribute or link the renderer never writes (see [docs/pages.md](docs/pages.md)).
 - Judge API keys are read only from environment variables (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), set from a repository secret. They are never put in config.
 - Every judge except `mock` and `none` sends the material being judged to its provider. Do not judge material you are not allowed to share.
 - Third-party actions in this repository's workflows are pinned to major versions. Pinning to commit SHAs is stricter.

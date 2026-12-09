@@ -1,0 +1,74 @@
+name: Live judge
+
+# Calibrates a real judge (Claude Haiku 5.5 through the Anthropic API) on the bundled labelled dataset, so the
+# README's recorded numbers can be checked against a live run. It runs only markscheme's own code, never an agent,
+# so the key never sits in a job that runs untrusted code. It never runs on pull requests, and it is skipped, not
+# failed, when the repository has no ANTHROPIC_API_KEY secret. One run is about 130 judge calls (a few pence).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/judge/**"
+      - "src/calibrate/**"
+      - "examples/calibration/**"
+      - ".github/workflows/live-judge.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-judge
+  cancel-in-progress: false
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - id: key
+        name: Check for a key
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No ANTHROPIC_API_KEY secret, so the live calibration was skipped."
+          fi
+      - if: steps.key.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: steps.key.outputs.present == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - if: steps.key.outputs.present == 'true'
+        run: npm ci
+      - if: steps.key.outputs.present == 'true'
+        name: Calibrate Claude Haiku 5.5 on the bundled labels
+        run: |
+          set -o pipefail
+          mkdir -p .markscheme
+          node src/cli.ts calibrate \
+            --labels examples/calibration/labels.jsonl \
+            --rubric examples/calibration/rubric.md \
+            --judge anthropic:claude-haiku-5-5 \
+            --out .markscheme/calibration-live.json | tee .markscheme/calibration-live.txt
+          {
+            echo '### Live calibration: anthropic:claude-haiku-5-5'
+            echo
+            echo 'Recorded numbers in the README come from agent sessions; these come from the API.'
+            echo
+            echo '```text'
+            cat .markscheme/calibration-live.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.key.outputs.present == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: markscheme-live-calibration
+          path: .markscheme/calibration-live.*

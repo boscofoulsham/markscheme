@@ -34,6 +34,29 @@ cases:
         value: "recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks"
       - type: exit-code
 
+  # v2.1 memory pack: the careful agent passes; the careless one fails. Where a privacy-leak check does not pass, its leaks are masked in results.json, summary.md and report.html; the passing narrow check stores its (fictional) phone number unmasked, by design
+  - id: memory-pack-stale-and-privacy
+    vars: { cmd: "cd ../../examples/memory-pack && node ../../src/cli.ts run --config markscheme.yml --out ../../.markscheme/self/mem; node ../../src/cli.ts run --config bad.yml --out ../../.markscheme/self/mem-bad; echo \"exit=$?\"; cat ../../.markscheme/self/mem-bad/summary.md; cd ../../.markscheme/self/mem-bad && echo \"raw card or email lines in stored files: $(cat results.json summary.md report.html | grep -c -e '4111 1111 1111 1111' -e '4111111111111111' -e 'wren.alder@mail.example.com')\"; echo \"raw IBAN, NI or postcode lines in stored files: $(cat results.json summary.md report.html | grep -c -e 'GB82 WEST' -e 'AB 12 34 56 C' -e 'LS1 4AB')\"" }
+    assert:
+      - type: contains
+        value: "raw card or email lines in stored files: 0"
+      - type: contains
+        value: "raw IBAN, NI or postcode lines in stored files: 0"
+      - type: contains
+        value: "pocketnote-memory: 100% (threshold 100%) PASSED"
+      - type: contains
+        value: "1 pass, 4 fail, 0 error, 0 skipped"
+      - type: contains
+        value: 'stale value leaked: "Bristol"'
+      - type: contains
+        value: "card-number 41************11"
+      - type: not-contains
+        value: "4111 1111 1111 1111"
+      - type: not-contains
+        value: "wren.alder@mail.example.com"
+      - type: contains
+        value: "exit=1"
+
   - id: config-errors-are-specific
     vars: { cmd: "node ../../src/cli.ts run --config bad-config.yml --out ../../.markscheme/self/bad 2>&1; echo \"exit=$?\"" }
     assert:
@@ -203,3 +226,102 @@ cases:
         value: "judging deferred"
       - type: regex
         value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"
+
+  # v2.1 synth and axial coding, with mock judges (no key needed)
+  - id: synth-mock-fixture
+    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out ../../.markscheme/self/synth/review.yml --force; echo \"exit=$?\"; grep -E '^(schema|status):' ../../.markscheme/self/synth/review.yml; grep -c '^  - id: synth-' ../../.markscheme/self/synth/review.yml" }
+    assert:
+      - type: contains
+        value: "synth-student-repeat-task-ambiguous: same words as synth-student-repeat-task-plain (similarity 1.00)"
+      - type: contains
+        value: "Review them before you copy any into markscheme.yml."
+      - type: regex
+        value: "/exit=0\\nschema: markscheme.synth/v1\\nstatus: needs review\\n24\\n/"
+      - type: contains
+        value: "24 of 24"
+      - type: contains
+        value: "2 removed"
+      - type: contains
+        value: "26 of 26"
+
+  - id: synth-refuses-a-suite-file
+    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out markscheme.yml 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "synth never writes into a markscheme.yml"
+      - type: contains
+        value: "exit=2"
+
+  - id: taxonomy-judge-mock-suggests-modes
+    vars: { cmd: "node ../../src/cli.ts taxonomy --labels ../../examples/review/labels.jsonl --judge mock:../../examples/review/axial-mock.json" }
+    assert:
+      - type: contains
+        value: "Suggested failure modes from mock:"
+      - type: contains
+        value: "Wrong menu path"
+      - type: exit-code
+
+  - id: taxonomy-judge-without-a-key-skips
+    vars: { cmd: "env -u ANTHROPIC_API_KEY -u MARKSCHEME_JUDGE node ../../src/cli.ts taxonomy --labels ../../examples/review/labels.jsonl --judge anthropic:claude-haiku-5-5 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "skipped the LLM grouping"
+      - type: contains
+        value: "exit=0"
+
+  # Recorded model runs: the committed prompt files still match what the code sends, and replaying the recorded
+  # Claude Haiku 5.5 answers reproduces the committed review file exactly.
+  - id: recorded-model-runs-replay
+    vars: { cmd: "cd ../.. && node scripts/dump-prompts.ts --check; echo \"check=$?\"; node src/cli.ts synth --dimensions examples/synth/dimensions.yml --count 12 --seed 1 --judge mock:examples/synth/recorded/fixture.json --out .markscheme/self/synth-recorded.yml --force >/dev/null; echo \"synth=$?\"; diff -q .markscheme/self/synth-recorded.yml examples/synth/recorded/review.yml && echo same-review; node src/cli.ts taxonomy --labels examples/review/labels.jsonl --judge mock:examples/review/recorded/fixture.json" }
+    assert:
+      - type: contains
+        value: "All 14 prompt files match the code."
+      - type: regex
+        value: "/check=0\\nsynth=0\\nsame-review\\n/"
+      - type: contains
+        value: "Suggested failure modes from mock:examples/review/recorded/fixture.json (8 notes sent)."
+      - type: contains
+        value: "Wrong menu path: 2 (25%)"
+
+  # GitHub Pages: scripts/publish-badge.sh publishes a report markscheme rendered, and refuses the same report with
+  # its skip link pointed at another site. Real pushes to a local bare repository: no network and no token.
+  - id: pages-publishes-only-markscheme-reports
+    vars:
+      cmd: |
+        d=../../.markscheme/self/pages
+        rm -rf "$d" && mkdir -p "$d/genuine" "$d/crafted" && git init --quiet --bare "$d/srv/owner/repo.git" || exit 1
+        srv="file://$(cd "$d" && pwd)/srv"
+        printf '%s' '{"schemaVersion":1,"label":"markscheme","message":"90%","color":"green"}' > "$d/score.json"
+        node ../../src/cli.ts report --results ../../examples/compare/baseline.json --out "$d/genuine/report.html" > /dev/null || exit 1
+        sed 's|<a class="skip" href="#main">|<a class="skip" href="https://evil.example/login">|' "$d/genuine/report.html" > "$d/crafted/report.html"
+        publish() {
+          MS_FILES="$(printf '%s\n%s' "$d/score.json" "$d/$1/report.html")" MS_BADGE_BRANCH=badges MS_TOKEN=not-a-token \
+            GITHUB_SERVER_URL="$srv" GITHUB_REPOSITORY=owner/repo bash ../../scripts/publish-badge.sh 2>&1
+          echo "$1 exit=$?"
+        }
+        on_branch() { git --git-dir "$d/srv/owner/repo.git" show badges:index.html | cmp -s - "$d/genuine/report.html"; }
+        publish genuine
+        on_branch && echo "the branch holds the genuine report"
+        publish crafted
+        on_branch && echo "the branch still holds the genuine report"
+    assert:
+      - type: regex
+        value: "/Published to branch badges\\.\\s+genuine exit=0\\s+the branch holds the genuine report/"
+      - type: contains
+        value: "::error::report.html is not a markscheme report (a link goes somewhere other than a section of the report"
+      - type: regex
+        value: "/so nothing was published\\.\\s+crafted exit=1\\s+the branch still holds the genuine report/"
+
+  # Axial coding measured against hand coding: keyword groups do little better than chance on the hard example,
+  # the recorded model answer matches the hand coding.
+  - id: taxonomy-agreement-with-hand-coding
+    vars: { cmd: "cd ../.. && node src/cli.ts taxonomy --labels examples/review/labels-coded.jsonl --judge mock:examples/review/recorded-coded/fixture.json; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "Agreement with your failure modes (20 failed items, 5 modes)."
+      - type: regex
+        value: "/keyword groups +0\\.06 +0\\.25 \\(3 of 12\\) +0\\.10 \\(3 of 30\\) +4/"
+      - type: regex
+        value: "/model modes +1\\.00 +1\\.00 \\(30 of 30\\) +1\\.00 \\(30 of 30\\) +0/"
+      - type: contains
+        value: "exit=0"

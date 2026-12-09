@@ -1,6 +1,6 @@
 {
   "name": "markscheme",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Evals for AI agents that also tell you whether to trust the score: calibrated judges, pass^k reliability, trajectory checks on traces, retrieval metrics and an error-analysis loop.",
   "license": "MIT",
   "author": "Bosco Foulsham",

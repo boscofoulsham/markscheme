@@ -1,0 +1,31 @@
+# Dimensions for markscheme synth. Tickly is a fictional to-do app used across the examples.
+# Try it without an API key (fixture.json holds a canned answer for every combination):
+#   node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out synth-review.yml
+context: >
+  Tickly is a to-do app for phones and the web. Users keep tasks in lists, set due dates
+  and reminders, make tasks repeat, and share lists with other people. Deleted lists stay
+  in the bin for 30 days.
+instructions: >
+  Write in British English. Users type casually and sometimes leave out details.
+dimensions:
+  persona:
+    - name: busy-parent
+      description: a parent juggling school runs, clubs and work, often typing on the go
+    - name: student
+      description: a university student planning coursework and deadlines
+    - name: shop-owner
+      description: runs a small shop and shares task lists with two part-time staff
+  scenario:
+    - name: repeat-task
+      description: wants a task to repeat on a schedule
+    - name: share-list
+      description: wants someone else to see or edit a list
+    - name: restore-list
+      description: deleted a list by mistake and wants it back
+    - name: set-reminder
+      description: wants a reminder at a particular time
+  difficulty:
+    - name: plain
+      description: a clear request with every detail needed
+    - name: ambiguous
+      description: leaves out a detail the assistant has to ask about, such as which list or what time

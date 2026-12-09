@@ -1,0 +1,76 @@
+{
+  "bySubstring": {
+    "key: persona=busy-parent; scenario=repeat-task; difficulty=plain;": {
+      "input": "I need the football kit washed every Thursday night. How do I make that task repeat weekly on Thursdays?"
+    },
+    "key: persona=busy-parent; scenario=repeat-task; difficulty=ambiguous;": {
+      "input": "can the swimming thing repeat? it's not every week though"
+    },
+    "key: persona=busy-parent; scenario=share-list; difficulty=plain;": {
+      "input": "How do I share my Family Shopping list with my partner so we can both tick things off?"
+    },
+    "key: persona=busy-parent; scenario=share-list; difficulty=ambiguous;": {
+      "input": "want my other half to see the list, how"
+    },
+    "key: persona=busy-parent; scenario=restore-list; difficulty=plain;": {
+      "input": "I deleted my School Admin list yesterday by accident. Can I get it back?"
+    },
+    "key: persona=busy-parent; scenario=restore-list; difficulty=ambiguous;": {
+      "input": "my list has vanished, the one with all the forms on it. help!!"
+    },
+    "key: persona=busy-parent; scenario=set-reminder; difficulty=plain;": {
+      "input": "Can you remind me at 3pm every weekday to pick the kids up from school?"
+    },
+    "key: persona=busy-parent; scenario=set-reminder; difficulty=ambiguous;": {
+      "input": "Can you remind me at 3pm every weekday to pick the kids up from school please"
+    },
+    "key: persona=student; scenario=repeat-task; difficulty=plain;": {
+      "input": "How do I make my weekly reading task repeat every Monday until the end of term?"
+    },
+    "key: persona=student; scenario=repeat-task; difficulty=ambiguous;": {
+      "input": "how do i make my weekly reading task repeat every monday until the end of term"
+    },
+    "key: persona=student; scenario=share-list; difficulty=plain;": {
+      "input": "I'm doing a group project with three others. How do I share our Dissertation Prep list so they can add tasks?"
+    },
+    "key: persona=student; scenario=share-list; difficulty=ambiguous;": {
+      "input": "can my group see my list"
+    },
+    "key: persona=student; scenario=restore-list; difficulty=plain;": {
+      "input": "I deleted my Revision list two weeks ago. Is it still in the bin, and how do I restore it?"
+    },
+    "key: persona=student; scenario=restore-list; difficulty=ambiguous;": {
+      "input": "lost a list, think I deleted it ages ago?? is it gone for good"
+    },
+    "key: persona=student; scenario=set-reminder; difficulty=plain;": {
+      "input": "Set a reminder for 9am on 14 January to submit my history essay."
+    },
+    "key: persona=student; scenario=set-reminder; difficulty=ambiguous;": {
+      "input": "remind me about the essay before it's due"
+    },
+    "key: persona=shop-owner; scenario=repeat-task; difficulty=plain;": {
+      "input": "I want 'Check the fridge temperatures' to repeat every day at 8am. How do I set that up?"
+    },
+    "key: persona=shop-owner; scenario=repeat-task; difficulty=ambiguous;": {
+      "input": "how do I get the stock check to come round again each month or so"
+    },
+    "key: persona=shop-owner; scenario=share-list; difficulty=plain;": {
+      "input": "How do I share my Opening Jobs list with my two staff so they can tick tasks off but not delete them?"
+    },
+    "key: persona=shop-owner; scenario=share-list; difficulty=ambiguous;": {
+      "input": "the staff need the jobs list. how do they get it"
+    },
+    "key: persona=shop-owner; scenario=restore-list; difficulty=plain;": {
+      "input": "One of my staff deleted the Supplier Orders list this morning. Can I bring it back with all the tasks?"
+    },
+    "key: persona=shop-owner; scenario=restore-list; difficulty=ambiguous;": {
+      "input": "someone's deleted something, the orders are gone"
+    },
+    "key: persona=shop-owner; scenario=set-reminder; difficulty=plain;": {
+      "input": "Remind me every Friday at 4pm to cash up and do the banking."
+    },
+    "key: persona=shop-owner; scenario=set-reminder; difficulty=ambiguous;": {
+      "input": "I keep forgetting to do the banking, can Tickly nudge me"
+    }
+  }
+}

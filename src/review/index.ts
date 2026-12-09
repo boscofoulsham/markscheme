@@ -6,12 +6,14 @@ import { lstat, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError } from "../errors.ts";
-import type { CliIo } from "../types.ts";
+import type { CliIo, Judge, LabelRecord } from "../types.ts";
 import { DEFAULT_EXPORT_FILE, exportableFailures, renderRegressionSuite } from "./export.ts";
 import { loadItems } from "./items.ts";
 import { readLabels, writeLabels } from "./labels.ts";
 import { isLoopbackHost, startReviewServer } from "./server.ts";
-import { buildTaxonomy, DEFAULT_MIN_COUNT, renderTaxonomy } from "./taxonomy.ts";
+import { createJudge } from "../judge/index.ts";
+import { axialCode, type AxialCoding, axialGroups, DEFAULT_MAX_MODES, MAX_MODES_LIMIT, renderAxial } from "./axial.ts";
+import { buildTaxonomy, DEFAULT_MIN_COUNT, measureAgreement, MIN_AGREEMENT_ITEMS, renderAgreement, renderTaxonomy } from "./taxonomy.ts";
 
 const DEFAULT_PORT = 4317;
 
@@ -26,13 +28,21 @@ Starts a local page for labelling items pass or fail and writing notes.
 Press Ctrl+C to stop.
 `;
 
-const TAXONOMY_HELP = `Usage: markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write]
+const TAXONOMY_HELP = `Usage: markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--judge <spec>] [--max-modes ${DEFAULT_MAX_MODES}] [--json] [--write]
 
 Groups the notes of failed items into failure modes by keyword. This is a keyword grouping to speed up
 axial coding. It is not a substitute for reading the traces.
   --min-count <n>   smallest group to form (default ${DEFAULT_MIN_COUNT})
-  --write           save the group names into each label's failureModes (later runs treat them as set by hand)
-  --json            machine-readable output
+  --judge <spec>    also ask a judge for suggested failure modes (axial codes), printed next to the keyword groups.
+                    Specs are the same as for run, e.g. anthropic:claude-haiku-5-5. "none", or a judge with no key, skips this step.
+                    The notes are sent to that judge. The suggestion is for you to check, and --write ignores it.
+  --max-modes <n>   most modes the judge may suggest (default ${DEFAULT_MAX_MODES}, needs --judge)
+  --write           save the keyword group names into each label's failureModes (later runs treat them as set by hand)
+  --json            machine-readable output (when the judge ran: {"keywords": ..., "axial": ...})
+
+When at least ${MIN_AGREEMENT_ITEMS} failed items have failureModes set by hand, taxonomy also reports how well the keyword groups
+(formed with those modes ignored) and the judge's modes agree with yours: adjusted Rand index (ARI), pair
+precision and pair recall. With --json this is the "agreement" object.
 `;
 
 const EXPORT_HELP = `Usage: markscheme export-cases --labels <labels.jsonl> [--out ${DEFAULT_EXPORT_FILE}] [--mode <failure mode>] [--force]
@@ -153,10 +163,33 @@ function parseMinCount(text: string | undefined): number {
   return Number(text);
 }
 
+function parseMaxModes(text: string | undefined, hasJudge: boolean): number {
+  if (text === undefined) return DEFAULT_MAX_MODES;
+  if (!hasJudge) throw new UsageError("--max-modes only applies with --judge <spec>");
+  if (!/^\d+$/.test(text) || Number(text) < 1 || Number(text) > MAX_MODES_LIMIT) {
+    throw new UsageError(`--max-modes must be a whole number from 1 to ${MAX_MODES_LIMIT}, got "${text}"`);
+  }
+  return Number(text);
+}
+
+/** Runs the LLM step. A judge that is off, has no key or fails gives one line on stderr and undefined, never an error exit. */
+async function suggestAxial(records: readonly LabelRecord[], spec: string, maxModes: number, io: CliIo): Promise<AxialCoding | undefined> {
+  let judge: Judge;
+  try {
+    judge = createJudge(spec, io.env);
+  } catch (err) {
+    throw new UsageError((err as Error).message);
+  }
+  const outcome = await axialCode(records, judge, maxModes);
+  if (outcome.status === "ok") return outcome.coding;
+  io.stderr(`markscheme: skipped the LLM grouping: ${outcome.reason}\n`);
+  return undefined;
+}
+
 export async function cmdTaxonomy(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({
     args,
-    options: { labels: { type: "string" }, "min-count": { type: "string" }, json: { type: "boolean" }, write: { type: "boolean" }, help: { type: "boolean", short: "h" } },
+    options: { labels: { type: "string" }, "min-count": { type: "string" }, json: { type: "boolean" }, write: { type: "boolean" }, judge: { type: "string" }, "max-modes": { type: "string" }, help: { type: "boolean", short: "h" } },
   });
   if (values.help) {
     io.stdout(TAXONOMY_HELP);
@@ -164,13 +197,23 @@ export async function cmdTaxonomy(args: string[], io: CliIo): Promise<number> {
   }
   if (values.labels === undefined) throw new UsageError("taxonomy needs --labels <labels.jsonl>");
   const minCount = parseMinCount(values["min-count"]);
+  const maxModes = parseMaxModes(values["max-modes"], values.judge !== undefined);
   const labelsPath = resolve(io.cwd, values.labels);
   const records = await readLabels(labelsPath, true);
   const { taxonomy, autoAssignments } = buildTaxonomy(records, minCount);
 
-  if (values.json) io.stdout(`${JSON.stringify(taxonomy, null, 2)}\n`);
-  else if (taxonomy.failures === 0) io.stdout("No failed items in the labels file, so there is nothing to group.\n");
-  else io.stdout(renderTaxonomy(taxonomy));
+  const axial = values.judge === undefined ? undefined : await suggestAxial(records, values.judge, maxModes, io);
+  const agreement = measureAgreement(records, minCount, axial === undefined ? undefined : axialGroups(axial));
+
+  if (values.json) {
+    const body = axial === undefined ? { ...taxonomy } : { keywords: taxonomy, axial };
+    io.stdout(`${JSON.stringify(agreement === undefined ? body : { ...body, agreement }, null, 2)}\n`);
+  } else {
+    if (taxonomy.failures === 0) io.stdout("No failed items in the labels file, so there is nothing to group.\n");
+    else io.stdout(renderTaxonomy(taxonomy));
+    if (axial) io.stdout(`\n${renderAxial(axial)}`);
+    if (agreement) io.stdout(`\n${renderAgreement(agreement)}`);
+  }
 
   if (values.write) {
     const updated = records.map((r) => {

@@ -3,7 +3,7 @@ name: Self eval
 # Runs markscheme's own eval suite (evals/self: the real CLI on bundled example data) and publishes the
 # badge shown in the README. The suite runs commands, so it runs in a read-only job. A second job, which
 # runs no suite code, downloads the score and is the only one allowed to push the badges branch. It checks
-# out this repository only to use the action in mode publish, which runs scripts/publish-badge.sh and nothing else.
+# out this repository only to use the action in mode publish, which renders the report from results.json and runs scripts/publish-badge.sh.
 on:
   push:
     branches: [main]
@@ -44,3 +44,6 @@ jobs:
         with:
           mode: publish
           badge-branch: badges
+          # markscheme's own report, served by GitHub Pages from the badges branch. Safe: the suite runs only
+          # markscheme's own examples, so the report holds no private data.
+          publish-report: "true"

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { maskLeakedAttempt } from "./assertions/memory.ts";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
@@ -339,12 +340,23 @@ export function attemptScore(checks: readonly CheckResult[]): { score: number | 
   return { score: s.overall, passed: ran.length === 0 ? null : ran.every((k) => k.status === "pass") };
 }
 
+/**
+ * When a privacy-leak check on the attempt did not pass, masks what it would find (with every privacy-leak value
+ * on the case), and any piece of it, in the output and in the message and details of every other check, before
+ * results.json, summary.md and the report store them. See maskLeakedAttempt. This also covers attempts that
+ * stopped early, such as a timeout.
+ */
+function maskLeaks(c: SuiteCase, run: AttemptRun): AttemptRun {
+  const privacyValues = c.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value);
+  return { ...run, ...maskLeakedAttempt(privacyValues, run.output, run.checks) };
+}
+
 async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {
   const repeat = c.repeat ?? config.repeat ?? 1;
   const runs: AttemptRun[] = [];
   // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
   for (let attempt = 1; attempt <= repeat; attempt++) {
-    const run = await runAttempt(c, attempt, repeat, config, opts, gate);
+    const run = maskLeaks(c, await runAttempt(c, attempt, repeat, config, opts, gate));
     // Every check of a repeated case, including those of an attempt that failed before its checks ran, carries
     // its attempt: an "@<attempt>" id suffix and details.attempt, so ids stay unique across attempts.
     if (repeat > 1) for (const check of run.checks) markAttempt(check, attempt);

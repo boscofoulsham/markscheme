@@ -97,6 +97,9 @@ export type AssertionType =
   | "british-english"
   | "llm-rubric"
   | "retrieval"
+  // v2.1 memory pack (src/assertions/memory.ts).
+  | "stale-fact"
+  | "privacy-leak"
   // v2 trajectory assertions on traces (src/assertions/trajectory.ts). Outcome checks stay primary;
   // these check the path the agent took and are secondary.
   | "tool-called"

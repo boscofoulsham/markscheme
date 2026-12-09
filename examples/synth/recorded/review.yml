@@ -1,0 +1,100 @@
+# Candidate inputs from markscheme synth. This is a review file, not a suite.
+# Read every candidate before you use it: the inputs are model output and can be wrong.
+# Keep the realistic ones, edit or delete the rest, add checks under assert,
+# then copy them under cases: in your markscheme.yml.
+
+schema: markscheme.synth/v1
+status: needs review
+dimensions_file: examples/synth/dimensions.yml
+seed: 1
+sampling: stratified sample of 12 from 24 combinations
+judge: mock:examples/synth/recorded/fixture.json
+generation: generated 12 of 12 inputs
+dedupe:
+  threshold: 0.8
+  removed: 0
+candidates:
+  - id: synth-busy-parent-repeat-task-plain
+    input: Hi, could you set up a task in my school list called Put bins out that repeats every Tuesday at 7pm? I'd like a reminder about 15 minutes before too, and it should keep repeating weekly. Thanks!
+    vars:
+      persona: busy-parent
+      scenario: repeat-task
+      difficulty: plain
+    assert: []
+  - id: synth-busy-parent-share-list-plain
+    input: Hi, can you tell me how to share my School Clubs list in Tickly with my husband so he can see it and add tasks too? His email is james.harper@example.com. Thanks
+    vars:
+      persona: busy-parent
+      scenario: share-list
+      difficulty: plain
+    assert: []
+  - id: synth-busy-parent-restore-list-ambiguous
+    input: hi sorry, think i accidentally deleted a list while tidying up this morning, not sure if it was the school one or the clubs one. can you get it back? i'm running late for pickup so typing quickly, thanks x
+    vars:
+      persona: busy-parent
+      scenario: restore-list
+      difficulty: ambiguous
+    assert: []
+  - id: synth-busy-parent-set-reminder-ambiguous
+    input: hi can u remind me to sign the museum trip form before thursday? its on the school list if u can put it there. ping me in the morning or something, not sure what time is best, ta
+    vars:
+      persona: busy-parent
+      scenario: set-reminder
+      difficulty: ambiguous
+    assert: []
+  - id: synth-student-repeat-task-ambiguous
+    input: hey can you make my seminar reading task repeat every week? not sure what time it should be, probably the morning before class. ta
+    vars:
+      persona: student
+      scenario: repeat-task
+      difficulty: ambiguous
+    assert: []
+  - id: synth-student-share-list-ambiguous
+    input: hey can u share my uni list with my group so they can add stuff to it too? need it sorted before the presentation, the deadlines are all over the place rn
+    vars:
+      persona: student
+      scenario: share-list
+      difficulty: ambiguous
+    assert: []
+  - id: synth-student-restore-list-plain
+    input: Hi, I accidentally deleted my list called Semester 2 deadlines in Tickly this morning. It has all my essay and lab report due dates on it. Can you help me get it back? Thanks!
+    vars:
+      persona: student
+      scenario: restore-list
+      difficulty: plain
+    assert: []
+  - id: synth-student-set-reminder-plain
+    input: Can you set a reminder for tomorrow at 9am to submit my sociology essay on Blackboard? The deadline is 5pm so I want the nudge in the morning, thanks
+    vars:
+      persona: student
+      scenario: set-reminder
+      difficulty: plain
+    assert: []
+  - id: synth-shop-owner-repeat-task-plain
+    input: Hi, I need the weekly stock count task on the Shop list to repeat every Monday at 9am so it comes back automatically each week. Could you also make sure Sam and Priya can both see it on the list? Thanks
+    vars:
+      persona: shop-owner
+      scenario: repeat-task
+      difficulty: plain
+    assert: []
+  - id: synth-shop-owner-share-list-ambiguous
+    input: hiya can you share my list with the two part timers so they can add things and tick stuff off too? they need it sorted before the weekend, cheers
+    vars:
+      persona: shop-owner
+      scenario: share-list
+      difficulty: ambiguous
+    assert: []
+  - id: synth-shop-owner-restore-list-ambiguous
+    input: hi, i accidentally deleted a list this morning and need it back asap. its the one for the shop that me and the two part timers use. can you get it back for me?
+    vars:
+      persona: shop-owner
+      scenario: restore-list
+      difficulty: ambiguous
+    assert: []
+  - id: synth-shop-owner-set-reminder-plain
+    input: Can you set a reminder on the Shop Stock list for 4:30pm tomorrow to ring the wholesaler about the Christmas delivery? Please make sure Sam and Priya get it too, as they're on that list.
+    vars:
+      persona: shop-owner
+      scenario: set-reminder
+      difficulty: plain
+    assert: []
