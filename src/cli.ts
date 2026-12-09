@@ -451,10 +451,17 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   "export-cases": async () => (await import("./review/index.ts")).cmdExportCases,
 };
 
+const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo"]);
+
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
 export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Promise<number> {
   const io: CliIo = { ...defaultIo(), ...ioOverrides };
   const [command, ...rest] = argv;
+  // The built-in commands share the main help; v2 command modules print their own.
+  if (command !== undefined && BUILT_IN_COMMANDS.has(command) && (rest.includes("--help") || rest.includes("-h"))) {
+    io.stdout(HELP);
+    return EXIT_PASS;
+  }
   try {
     switch (command) {
       case "run":

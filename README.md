@@ -532,7 +532,7 @@ The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/p
 
 ## CLI reference
 
-These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` also print their own help with `--help`. Paths given to `--config` and `--out` are relative to the folder you run the command from; commands inside a suite run relative to the suite file.
+These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` print their own help with `--help`; the other commands print this help. Paths given to `--config` and `--out` are relative to the folder you run the command from; commands inside a suite run relative to the suite file.
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
