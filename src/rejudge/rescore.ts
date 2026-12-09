@@ -1,0 +1,66 @@
+// Recomputes everything a run derives from its checks: attempt scores, case and suite reliability, the score
+// summary, the retrieval means and the pass or fail verdict. It uses the same public functions as src/runner.ts
+// (attemptScore, summarise, caseReliability, suiteReliability, summariseRetrieval) and the same failure wording,
+// so a rejudged run reads exactly as if it had been judged when it ran.
+
+import { summariseRetrieval } from "../assertions/retrieval.ts";
+import { caseReliability, suiteReliability } from "../reliability/index.ts";
+import { attemptScore } from "../runner.ts";
+import { formatPercent, summarise } from "../score.ts";
+import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, ScoreSummary } from "../types.ts";
+
+/** What decides whether a run passes. */
+export interface Gates {
+  threshold: number;
+  requireJudge: boolean;
+}
+
+/** Why a run fails, worded as runSuite words it. Empty when it passes. */
+export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Judge | undefined): string[] {
+  const reasons: string[] = [];
+  if (summary.overall === null) reasons.push("no checks ran, so there is no score");
+  else if (summary.overall < gates.threshold) {
+    reasons.push(`score ${formatPercent(summary.overall)} is below the threshold of ${formatPercent(gates.threshold)}`);
+  }
+  if (gates.requireJudge && summary.judgeSkipped > 0) {
+    const who = judge ? `judge ${judge.id} unavailable` : "no judge configured";
+    reasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
+  }
+  return reasons;
+}
+
+/**
+ * A case with new checks. `perAttempt` holds the checks of each attempt in attempt order. When the case stored its
+ * attempts (it ran more than once), each attempt's score and passed are recomputed from its own checks, and so is
+ * the case's reliability. Everything else (output, usage, trace files) is kept.
+ */
+export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][]): CaseResult {
+  const result: CaseResult = { ...c, checks: perAttempt.flat() };
+  if (c.attempts === undefined) return result;
+  const attempts: AttemptResult[] = c.attempts.map((a, i) => ({ ...a, ...attemptScore(perAttempt[i] ?? []) }));
+  result.attempts = attempts;
+  result.reliability = caseReliability(attempts);
+  return result;
+}
+
+/** The run with its cases replaced and every derived figure recomputed. `judge` is the judge that judged it. */
+export function rescoreRun(run: RunResult, cases: CaseResult[], gates: Gates, judge: Judge): RunResult {
+  const summary = summarise(cases.flatMap((c) => c.checks));
+  const failureReasons = failureReasonsFor(summary, gates, judge);
+  const result: RunResult = {
+    ...run,
+    judge: { id: judge.id, available: judge.available() },
+    threshold: gates.threshold,
+    passed: failureReasons.length === 0,
+    failureReasons,
+    summary,
+    cases,
+  };
+  delete result.retrieval;
+  delete result.reliability;
+  const retrieval = summariseRetrieval(cases.flatMap((c) => c.checks));
+  if (retrieval) result.retrieval = retrieval;
+  const reliability = suiteReliability(cases);
+  if (reliability) result.reliability = reliability;
+  return result;
+}

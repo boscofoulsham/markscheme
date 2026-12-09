@@ -199,6 +199,8 @@ const judgeObjectSchema = z.strictObject({
       error: "expected true or { min_tpr, min_tnr }",
     })
     .optional(),
+  // A stronger judge asked once when the first judge cannot decide (see withEscalation in src/judge/index.ts).
+  escalate_to: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-sonnet-5-5" }).trim().min(1, { error: "must not be empty" }).optional(),
 });
 
 const suiteSchema = z.strictObject({
@@ -212,7 +214,7 @@ const suiteSchema = z.strictObject({
     .default(DEFAULT_THRESHOLD),
   judge: z
     .union([z.string().min(1, { error: "must not be empty" }), judgeObjectSchema], {
-      error: "expected a judge spec string (e.g. anthropic:claude-haiku-5-5) or { spec, calibration, require_calibration }",
+      error: "expected a judge spec string (e.g. anthropic:claude-haiku-5-5) or { spec, calibration, require_calibration, escalate_to }",
     })
     .optional(),
   repeat: repeatSchema.optional(),
@@ -388,6 +390,7 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
   if (typeof s.judge === "string") config.judge = s.judge;
   else if (s.judge !== undefined) {
     if (s.judge.spec !== undefined) config.judge = s.judge.spec;
+    if (s.judge.escalate_to !== undefined) config.judgeEscalateTo = s.judge.escalate_to;
     const req = s.judge.require_calibration;
     if (req !== undefined && s.judge.calibration === undefined) {
       throw new ConfigError(source, ["judge.require_calibration: needs judge.calibration, the calibration.json file or directory to check against"]);

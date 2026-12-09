@@ -25,7 +25,10 @@ export interface CreateJudgeOptions {
   cacheDir?: string;
   /** Injected fetch (tests). Defaults to the global fetch. */
   fetch?: typeof fetch;
-  /** Spec of a stronger judge asked once when the first answer's verdict is "unclear". */
+  /**
+   * Spec of a stronger judge asked once when the first answer's verdict is "unclear" or "unknown". Set from the
+   * suite's judge.escalate_to or the --escalate-to flag (run, rejudge and copy). Not overridden by MARKSCHEME_JUDGE.
+   */
   escalateTo?: string;
   /** Injected sleep for retry backoff (tests). */
   sleep?: Sleep;
@@ -67,8 +70,16 @@ function verdictOf(output: unknown): unknown {
 }
 
 /**
- * Ask `escalation` once when `base` answers with verdict "unclear". If the escalation judge is
- * unavailable or does not answer ok, the original (unclear) answer is returned.
+ * Verdicts that mean the judge could not decide: "unclear" from the claims check (copy) and "unknown" from a
+ * calibrated llm-rubric. A v1 rubric answer ({pass, score, reason}) has no such verdict, so it is never escalated.
+ */
+const UNDECIDED_VERDICTS: ReadonlySet<unknown> = new Set(["unclear", "unknown"]);
+
+/**
+ * Ask `escalation` once when `base` answers with an undecided verdict ("unclear" or "unknown"). If the escalation
+ * judge is unavailable or does not answer ok, the original (undecided) answer is returned. The answer keeps the
+ * model that gave it, so results show which judge decided. The returned judge keeps the base judge's id, so a
+ * calibration gate checks the base judge: an escalated answer comes from a judge that calibration did not measure.
  */
 export function withEscalation(base: Judge, escalation: Judge): Judge {
   return {
@@ -76,7 +87,7 @@ export function withEscalation(base: Judge, escalation: Judge): Judge {
     available: () => base.available(),
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
       const first = await base.judge<T>(req);
-      if (first.status !== "ok" || verdictOf(first.output) !== "unclear" || !escalation.available()) return first;
+      if (first.status !== "ok" || !UNDECIDED_VERDICTS.has(verdictOf(first.output)) || !escalation.available()) return first;
       const second = await escalation.judge<T>(req);
       return second.status === "ok" ? second : first;
     },

@@ -187,6 +187,11 @@ export interface SuiteConfig {
   badge?: "overall" | "pass_hat_k";
   /** v2: gate judged checks on a calibration report (see markscheme calibrate). */
   calibration?: CalibrationRequirement;
+  /**
+   * v2 (suite key judge.escalate_to): spec of a stronger judge asked once when the first judge cannot decide
+   * (verdict "unknown" for a calibrated rubric, "unclear" for a claim). Its answer replaces the first one.
+   */
+  judgeEscalateTo?: string;
 }
 
 /** Suite YAML: judge: { spec, calibration: <file or dir>, require_calibration: { min_tpr, min_tnr } }. */

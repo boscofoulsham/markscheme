@@ -271,7 +271,8 @@ describe("item 7: the v2 example workflow runs the agent read-only and publishes
     steps: Step[];
   }
   const wf = parse(readFileSync(new URL("../examples/workflows/agent-repo-v2.yml", import.meta.url), "utf8")) as { permissions: Record<string, string>; jobs: Record<string, Job> };
-  const runsAction = (job: Job) => job.steps.some((s) => s.uses?.startsWith("boscofoulsham/markscheme"));
+  // Mode publish only pushes files (scripts/publish-badge.sh); every other mode may run the suite or the judge.
+  const runsAction = (job: Job) => job.steps.some((s) => s.uses?.startsWith("boscofoulsham/markscheme") && s.with?.mode !== "publish");
 
   it("every job that runs the action has contents: read, and only the publish job has contents: write", () => {
     const entries = Object.entries(wf.jobs);
@@ -282,20 +283,16 @@ describe("item 7: the v2 example workflow runs the agent read-only and publishes
     expect(writers).toEqual(["publish"]);
   });
 
-  it("the publish job runs no agent code and pushes with the token in the environment", () => {
+  it("the publish job runs no agent code and pushes through the action's publish mode", () => {
     const publish = wf.jobs.publish as Job;
-    expect(publish.needs).toBe("eval-main");
+    expect(publish.needs).toBe("judge");
     expect(publish.if).toContain("github.event_name == 'push'");
     expect(runsAction(publish)).toBe(false);
-    expect(publish.steps.some((s) => s.uses?.startsWith("actions/checkout") || s.uses === "./")).toBe(false);
+    expect(publish.steps.some((s) => s.uses?.startsWith("actions/checkout") || s.uses === "./" || s.run !== undefined)).toBe(false);
     const download = publish.steps.find((s) => s.uses?.startsWith("actions/download-artifact"));
-    const main = wf.jobs["eval-main"]?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme"));
-    expect(download?.with?.name).toBe(main?.with?.["artifact-name"]);
-    const push = publish.steps.find((s) => s.run?.includes("git push"));
-    expect(push?.env?.MS_TOKEN).toBe("${{ github.token }}");
-    expect(push?.run).toContain("GIT_CONFIG_VALUE_0=");
-    expect(push?.run).not.toContain("${{");
-    expect(push?.run).not.toMatch(/git -c "?http|MS_TOKEN@/);
+    const judge = wf.jobs.judge?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme"));
+    expect(download?.with?.name).toBe(judge?.with?.["artifact-name"]);
+    expect(publish.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme"))?.with?.mode).toBe("publish");
   });
 
   it("describes the sign-flip test as the verdict, not McNemar or the bootstrap", () => {

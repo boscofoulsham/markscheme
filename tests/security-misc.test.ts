@@ -195,10 +195,13 @@ describe("findings 2c, 3 and 12: action and workflows", () => {
     const publish = wf.jobs.publish;
     expect(publish?.needs).toBe("eval");
     expect(publish?.permissions).toEqual({ contents: "write" });
-    expect(publish?.steps.some((s) => s.uses === "./" || s.uses?.startsWith("actions/checkout"))).toBe(false);
-    const push = publish?.steps.find((s) => s.run?.includes("git push"));
-    expect(push?.run).toContain("GIT_CONFIG_VALUE_0=");
-    expect(push?.run).not.toMatch(/git -c "?http/);
+    // The checkout is only there to use the action (./) in mode publish, which runs scripts/publish-badge.sh.
+    expect(publish?.steps.some((s) => s.run !== undefined)).toBe(false);
+    expect(publish?.steps.find((s) => s.uses === "./")?.with?.mode).toBe("publish");
+    const script = read("scripts/publish-badge.sh");
+    expect(script).toContain('GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"');
+    expect(script).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+    expect(script).not.toMatch(/git -c "?http/);
   });
 
   it("CI jobs that run example agents do not keep the token in the checkout", () => {
@@ -211,7 +214,8 @@ describe("findings 2c, 3 and 12: action and workflows", () => {
 
   it("the v2 example workflow publishes results for the comparison it makes", () => {
     const wf = parse(read("examples/workflows/agent-repo-v2.yml")) as { jobs: Record<string, { steps: Step[] }> };
-    const push = wf.jobs.publish?.steps.find((s) => s.run?.includes("git push"));
-    expect(push?.run).toContain("git add results.json");
+    const publish = wf.jobs.publish?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme"));
+    expect(publish?.with).toMatchObject({ mode: "publish", "publish-results": "true" });
+    expect(read("scripts/publish-badge.sh")).toContain("git add -- results.json");
   });
 });
