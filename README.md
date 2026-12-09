@@ -10,7 +10,7 @@ Most eval tools score outputs. markscheme v2 also tells you whether to trust the
 - **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report.
 - **What it costs to try:** nothing. The quick start runs on your machine with no account and no API key.
 
-**Status:** v2.0, December 2026. **Built by Bosco Foulsham.**
+**Status:** v2.1, December 2026. **Built by Bosco Foulsham.**
 
 The score badge above comes from this repository grading itself: [`evals/self`](evals/self/markscheme.yml) runs the real CLI on the bundled examples and checks the output, on every push to the default branch.
 

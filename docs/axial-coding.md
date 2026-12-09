@@ -1,6 +1,6 @@
 # Axial coding with a judge
 
-`markscheme taxonomy` groups the notes you wrote on failed items into failure modes. By default it does this by keyword. With `--judge` it can also ask a model to suggest the groups.
+`markscheme taxonomy` groups the notes you wrote on failed items into failure modes. By default it does this by keyword. With `--judge` it can also ask a model to suggest the groups. In these docs `markscheme` means `node src/cli.ts`, run from the root of your clone.
 
 ```
 markscheme taxonomy --labels labels.jsonl --judge anthropic:claude-haiku-5-5 [--max-modes 8] [--json]
@@ -43,7 +43,7 @@ These steps reduce the risk from a hostile note. They do not remove it, and your
 ## Try it without a key
 
 ```
-markscheme taxonomy --labels examples/review/labels.jsonl --judge mock:examples/review/axial-mock.json
+node src/cli.ts taxonomy --labels examples/review/labels.jsonl --judge mock:examples/review/axial-mock.json
 ```
 
 The mock fixture returns a fixed answer for the fictional notes in that folder. The handles in the fixture follow the order of the failed items in the file.

@@ -11,7 +11,10 @@ The example in `examples/memory-pack/` shows both. `agent.mjs` is a small fictio
 cd examples/memory-pack
 node ../../src/cli.ts run --config markscheme.yml
 node ../../src/cli.ts run --config bad.yml
+cd ../..
 ```
+
+The first run passes (`pocketnote-memory: 100% ... PASSED`, 7 pass). The second fails on purpose (`pocketnote-memory-careless: 20% ... FAILED`, 1 pass and 4 fail, exit code 1).
 
 ## stale-fact
 
