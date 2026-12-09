@@ -23,7 +23,7 @@ export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Ju
     reasons.push(`score ${formatPercent(summary.overall)} is below the threshold of ${formatPercent(gates.threshold)}`);
   }
   if (gates.requireJudge && summary.judgeSkipped > 0) {
-    const who = judge ? `judge ${judge.id} unavailable` : "no judge configured";
+    const who = !judge || judge.id === "none" ? "no judge configured" : `judge ${judge.id} unavailable`;
     reasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
   }
   return reasons;

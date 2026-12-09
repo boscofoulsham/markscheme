@@ -196,7 +196,7 @@ describe("markscheme rejudge", () => {
     expect(below.out).toContain("score 75% is below the threshold of 80%");
     const noJudge = await rejudge(dir, ["--judge", "none", "--require-judge"]);
     expect(noJudge.code).toBe(1);
-    expect(noJudge.out).toContain("judge required but 6 judged checks were skipped (judge none unavailable)");
+    expect(noJudge.out).toContain("judge required but 6 judged checks were skipped (no judge configured)");
     const badge = readJson<ShieldsBadge>(join(dir, "judged/score.json"));
     expect(badge.color).toBe("red");
   });

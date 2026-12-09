@@ -77,8 +77,15 @@ node src/cli.ts run --config examples/calibration/gated.yml
 
 Exit code 1 is expected. The suite has two cases with a judged check each, and `judge.require_calibration` asks for a TPR and TNR of at least 0.8:
 
-- `bin-retention` uses `rubric.md`. Its report is stale for this run, because it was made with a different judge than the `mock` judge in the suite. The check is an error that says so. Run the suite with the judge whose id `calibration.json` records and the check runs, with the calibrated prompt.
-- `export-format` uses `rubric-ungrounded.md`, which has no report in the `calibration.json` the suite points at, so the check is an error that says "no calibration for this rubric". Its own report is `calibration-ungrounded.json`. Point `judge.calibration` at a directory that holds both reports, and run the suite with the judge whose id that report records, and the check is refused with "calibration below threshold: test TPR 0.00 is under 0.80".
+- `bin-retention` uses `rubric.md`. Its report is stale for this run, because it was made with a different judge than the `mock` judge in the suite. The check is an error that says so. With the judge whose id `calibration.json` records, the check would run with the calibrated prompt. That judge was an agent session, so you cannot re-run it here.
+- `export-format` uses `rubric-ungrounded.md`, which has no report in the `calibration.json` the suite points at, so the check is an error that says "no calibration for this rubric". Its own report is `calibration-ungrounded.json`. With a directory that holds both reports and the judge that report records, the gate would refuse it as no better than chance. You can see both refusals on the numbers without that judge:
+
+```sh
+node scripts/gate-check.ts examples/calibration/calibration-ungrounded.json examples/calibration/rubric-ungrounded.md
+node scripts/gate-check.ts examples/calibration/calibration-partial.json examples/calibration/rubric-partial.md --min-tpr 0.8
+```
+
+Each prints `refused:` and the reason, and exits with code 1.
 
 The deterministic checks pass, which shows that the judged errors are what fail the run.
 

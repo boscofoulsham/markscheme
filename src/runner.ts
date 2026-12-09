@@ -419,7 +419,7 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
     failureReasons.push(`score ${formatPercent(summary.overall)} is below the threshold of ${formatPercent(config.threshold)}`);
   }
   if (config.requireJudge && summary.judgeSkipped > 0) {
-    const who = opts.judge ? `judge ${opts.judge.id} unavailable` : "no judge configured";
+    const who = !opts.judge || opts.judge.id === "none" ? "no judge configured" : `judge ${opts.judge.id} unavailable`;
     failureReasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
   }
 

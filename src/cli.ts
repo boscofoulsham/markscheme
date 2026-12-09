@@ -2,7 +2,7 @@
 // markscheme command line. Runs under Node >= 22.18 with native type stripping, so only erasable
 // TypeScript syntax is used here. Other loops (judge, handbacks, copy) are imported lazily.
 
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -182,12 +182,24 @@ function markDeferred(run: RunResult): void {
 const DEFERRED_NOTE =
   "  judging deferred: exit code 0 means the run finished. Run markscheme rejudge on these results, in a job that runs no agent code, to judge them and apply the threshold.\n";
 
-function shortSummary(run: RunResult, outDir: string): string {
+/** The first check that ended in error, for the console summary: a key or setup problem shows here, not only in summary.md. */
+function firstError(run: RunResult): string | null {
+  for (const c of run.cases) {
+    for (const ch of c.checks) if (ch.status === "error") return `${c.caseId}: ${ch.message ?? "error"}`;
+  }
+  return null;
+}
+
+function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean } = {}): string {
   const s = run.summary;
+  // A deferred run is not over until rejudge decides it, so its headline says so rather than FAILED.
+  const verdict = opts.deferred && s.judgeSkipped > 0 ? "DEFERRED (not judged yet)" : run.passed ? "PASSED" : "FAILED";
   const parts = [
-    `markscheme: ${run.suite}: ${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${formatPercent(run.threshold)}) ${run.passed ? "PASSED" : "FAILED"}`,
+    `markscheme: ${run.suite}: ${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${formatPercent(run.threshold)}) ${verdict}`,
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
+  const err = firstError(run);
+  if (err !== null) parts.push(`  first error: ${err.length > 300 ? `${err.slice(0, 297)}...` : err}`);
   const fromCache = cachedLine(run);
   if (fromCache) parts.push(`  ${fromCache}`);
   if (run.retrieval) parts.push(`  retrieval: ${retrievalLine(run)}`);
@@ -296,7 +308,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   if (values.repeat !== undefined) raw.repeatOverride = config.repeat as number;
   if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
-  io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
+  io.stdout(shortSummary(run, displayPath(outDir, io.cwd), { deferred: deferJudge }));
   if (deferJudge) {
     io.stdout(DEFERRED_NOTE);
     return EXIT_PASS;
@@ -331,6 +343,9 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const { loadCalibrationGate } = await import("./assertions/rubric.ts");
   const run = loadResults(resolve(io.cwd, values.results), values.results);
   const configPath = resolve(io.cwd, values.config);
+  if (!existsSync(configPath)) {
+    throw new UsageError(`rejudge needs the suite file the results came from, and ${displayPath(configPath, io.cwd)} does not exist: pass --config <suite file>`);
+  }
   const config = await loadSuite(configPath);
   const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
@@ -342,7 +357,8 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const outcome = await rejudgeRun(run, config, { judge, requireJudge, traceDirs, ...(gate === undefined ? {} : { gate }) });
   const written = await writeResults(outcome.run, outDir, io);
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
-  io.stdout(`markscheme: judged ${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"} again with ${judge.id}${kept}\n`);
+  const rubricChecks = `${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"}`;
+  io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${kept}\n`);
   const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
   const notAgain = outcome.notCheckedAgain === 0 ? "" : `; ${outcome.notCheckedAgain} could not be checked again`;
   io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}${notAgain}\n`);
@@ -542,6 +558,11 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
+  // Output piped into a reader that stops early (such as head) is not an error of the command.
+  process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EPIPE") process.exit(process.exitCode ?? 0);
+    throw err;
+  });
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

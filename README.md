@@ -202,6 +202,15 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
 
 That is the point: a check that did not run is never a pass.
 
+To judge later instead, in a separate step that holds the key and runs no agent code, defer the judge and then rejudge the stored outputs:
+
+```sh
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --defer-judge --out .markscheme/deferred
+node src/cli.ts rejudge --results .markscheme/deferred/results.json --config examples/agent-suite/markscheme.yml --out .markscheme/rejudged
+```
+
+The first prints `DEFERRED (not judged yet)` and exits 0. The second needs the suite file the results came from, so pass `--config`. With no key it skips the judged check, as in step 3. This is how the CI template keeps the key out of the job that runs the agent.
+
 ### 5. Run a flaky agent ten times
 
 ```sh
@@ -231,6 +240,12 @@ The first prints the regression report and exits with code 1. On your own small 
 markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
   deterministic 100%, judged n/a; 25 pass, 0 fail, 0 error, 0 skipped
   results written to .markscheme/traces-demo
+```
+
+To see trajectory checks fail, run the same agent's looping traces. This scores 8% and exits with code 1, as intended:
+
+```sh
+node src/cli.ts run --config examples/traces/bad.yml --out .markscheme/traces-bad
 ```
 
 ### 8. Score agent hand-offs (the weekly report)
@@ -264,8 +279,8 @@ The key is read from the environment only. It is never written to results.
 ### Next steps
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
-- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`. It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Your labels are saved to `labels.jsonl` in the current folder. Then see the [CLI reference](#cli-reference).
-- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does.
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Your labels are saved to `labels.jsonl` in the current folder. Then see the [CLI reference](#cli-reference).
+- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does. For a worked example with a sources file, run `node src/cli.ts copy examples/copy/copy.md --sources examples/copy/sources.yml --config examples/copy/copy.yml --out .markscheme/copy-example`. With no key its 3 judged checks are skipped.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).
 - Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
@@ -283,6 +298,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 | `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
 | `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 9 to switch the judge on |
 | `FAILED` with `judge required but 1 judged check was skipped` | You used `--require-judge` without a working key | Set `ANTHROPIC_API_KEY` (step 9), or drop `--require-judge` |
+| `first error: ... HTTP 401` or `invalid x-api-key` | The API key is wrong or a placeholder. The judged check is an error, and the run can still pass on the other checks | Set a real key, and add `--require-judge` so a judge that does not answer fails the run |
 | `markscheme: command not found` | There is no global command | Use `node src/cli.ts ...`, or run `npm link` in the clone |
 
 ## Use it in your own repo
