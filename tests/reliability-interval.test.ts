@@ -90,7 +90,7 @@ describe("attempts where no check ran", () => {
     expect(s?.usage.latencyMs).toBe(60);
     const lines = reliabilityLines(baseRun({ cases, reliability: s }));
     expect(lines[0]).toBe(
-      "reliability: 3 attempts per case over 1 case; pass@3 100%, pass^3 100%; pass rate 100% (95% interval 44% to 100%, resampling cases); 3 attempts not scored (no check ran) and left out, so 1 case has no scored attempt",
+      "reliability: 3 attempts per case over 1 case; pass@3 100%, pass^3 100%; pass rate 100% (95% interval 44% to 100%, resampling cases; rough: fewer than 10 cases); 3 attempts not scored (no check ran) and left out, so 1 case has no scored attempt",
     );
   });
   it("use the smallest scored count as k", () => {
@@ -109,7 +109,7 @@ describe("reliabilityLines with real cases", () => {
     const s = suiteReliability(cases);
     const line = reliabilityLines(baseRun({ cases, reliability: s }))[0];
     expect(line).toContain("reliability: k = 5 (smallest attempt count over 2 cases, which ran 5 to 10 times); pass@5");
-    expect(line).toContain("resampling cases)");
+    expect(line).toContain("resampling cases; rough: fewer than 10 cases)");
   });
   it("computes the interval from the cases when an older results file does not store it", () => {
     const cases = [caseWith("a", times(5, true)), caseWith("b", [true, false, true, true, false])];

@@ -2,7 +2,7 @@
 // (which prints "n/a" for anything that is not a finite number), and statuses only from a fixed list.
 
 import type { AttemptResult, CalibrationReport, CaseReliability, CaseResult, CheckResult, ClassifierMetrics, RunResult, Status, SuiteReliability, Usage } from "../types.ts";
-import { passRateInterval, scoredSuite } from "../reliability/index.ts";
+import { FEW_CASES, passRateInterval, scoredSuite } from "../reliability/index.ts";
 import { costEstimate, duration, fixed, integer, interval, num, percent } from "./format.ts";
 import { definitionList, escapeHtml, preBlock, slug, table } from "./html.ts";
 
@@ -135,6 +135,12 @@ function attemptsIntro(run: RunResult, r: SuiteReliability): string {
   return `<p>${text}</p>`;
 }
 
+/** A caveat under the pass-rate interval when it rests on fewer than FEW_CASES cases; empty otherwise. */
+function roughIntervalNote(r: SuiteReliability): string {
+  if (!(r.cases < FEW_CASES)) return "";
+  return `<p>Rough: fewer than ${FEW_CASES} cases. With few cases a 95% interval covers the true pass rate less often than it says. In a seeded simulation with 4 cases (scripts/interval-coverage.ts), it did so only 77% to 94% of the time.</p>`;
+}
+
 export function renderReliability(run: RunResult): string {
   const r = run.reliability as SuiteReliability | undefined;
   if (!r) return "";
@@ -159,7 +165,7 @@ ${definitionList([
   ...rateItems,
   ["Mean attempt score", escapeHtml(fixed(r.meanScore))],
   ["Variance of attempt scores", escapeHtml(fixed(r.scoreVariance))],
-])}
+])}${roughIntervalNote(r)}
 <h3>Usage, all attempts</h3>${definitionList(usageItems(r.usage))}
 <h3>Usage, mean per attempt</h3>${definitionList([
       ["Input tokens", integer(per.inputTokens)],

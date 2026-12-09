@@ -3,11 +3,19 @@
 
 import { clusteredPassRate, mean, passAtK, passHatK, seededRng, variance, wilson } from "../stats/index.ts";
 import type { ClusterCount } from "../stats/index.ts";
+import { addTokens } from "../traces/json.ts";
 import type { AttemptResult, CaseReliability, CaseResult, SuiteReliability, Trace, TraceSpan, Usage } from "../types.ts";
 import { estimateCostUsd, type CacheTokens } from "./prices.ts";
 
 /** The suite pass-rate interval that accounts for attempts of one case being alike. */
 export type PassRateInterval = NonNullable<SuiteReliability["passRateInterval"]>;
+
+/**
+ * With fewer cases than this (cases with a scored attempt), the suite pass-rate interval is shown as rough. In the
+ * committed simulation (scripts/interval-coverage.txt) the nominal 95% interval covered the true rate only 77% to 94%
+ * of the time with 4 cases, and 89% to 95% with 10 or more.
+ */
+export const FEW_CASES = 10;
 
 /** Bootstrap resamples and seed for the suite pass-rate interval. Fixed, so a run's report is reproducible. */
 export const PASS_RATE_BOOTSTRAP = { iterations: 2000, seed: 1 } as const;
@@ -18,16 +26,39 @@ function sortedUnique(names: Iterable<string>): string[] {
   return [...new Set(names)].sort();
 }
 
-/** Wall-clock extent (earliest start to latest end) of spans that have both timestamps, or null if none do. */
-function timedExtentMs(spans: readonly TraceSpan[]): number | null {
+/** How the spans of an attempt are timed. */
+export interface SpanTiming {
+  /** Earliest start to latest end over the complete spans, or null when no span is complete. */
+  extentMs: number | null;
+  /** Spans with a start, and an end no earlier than it. */
+  complete: number;
+  /** Spans with some timing that are not complete: a start with no end, an end with no start, or an end before the start. */
+  incomplete: number;
+}
+
+/** Wall-clock extent of the complete spans, and how many spans are complete or incomplete (see SpanTiming). */
+export function spanTiming(spans: readonly TraceSpan[]): SpanTiming {
   let first = Infinity;
   let last = -Infinity;
+  let complete = 0;
+  let incomplete = 0;
   for (const s of spans) {
-    if (s.startMs === null || s.endMs === null) continue;
-    first = Math.min(first, s.startMs);
-    last = Math.max(last, s.endMs);
+    if (s.startMs !== null && s.endMs !== null && s.endMs >= s.startMs) {
+      complete++;
+      first = Math.min(first, s.startMs);
+      last = Math.max(last, s.endMs);
+    } else if (s.startMs !== null || s.endMs !== null) {
+      incomplete++;
+    }
   }
-  return last >= first ? last - first : null;
+  return { extentMs: complete > 0 ? last - first : null, complete, incomplete };
+}
+
+/** Sum of token counts, capped at MAX_TOKEN_COUNT so it stays a finite, exact whole number. */
+function sumTokens(counts: Iterable<number>): number {
+  let sum = 0;
+  for (const n of counts) sum = addTokens(sum, n);
+  return sum;
 }
 
 /**
@@ -38,7 +69,8 @@ function timedExtentMs(spans: readonly TraceSpan[]): number | null {
  * - costUsd is the sum of estimateCostUsd over llm spans, with cache reads and writes priced at the cache rates (an llm
  *   span with no tokens costs nothing). It is null when any llm span has tokens but an unknown or absent model; those
  *   models are listed in unpricedModels.
- * - latencyMs is the wall-clock extent of spans that have start and end times, otherwise durationMs.
+ * - latencyMs is the wall-clock extent of the complete spans (see spanTiming), otherwise durationMs.
+ * - Token sums are capped at MAX_TOKEN_COUNT (src/traces/json.ts), so they stay finite whatever the traces say.
  * - With no traces at all, calls and tokens are zero, costUsd is null (we do not know what the agent spent) and latencyMs
  *   is durationMs.
  * costIsEstimate is always true.
@@ -46,8 +78,8 @@ function timedExtentMs(spans: readonly TraceSpan[]): number | null {
 export function usageFromTraces(traces: readonly Trace[], durationMs: number): Usage {
   const spans = traces.flatMap((t) => t.spans);
   const llm = spans.filter((s) => s.kind === "llm");
-  const inputTokens = llm.reduce((sum, s) => sum + (s.inputTokens ?? 0), 0);
-  const outputTokens = llm.reduce((sum, s) => sum + (s.outputTokens ?? 0), 0);
+  const inputTokens = sumTokens(llm.map((s) => s.inputTokens ?? 0));
+  const outputTokens = sumTokens(llm.map((s) => s.outputTokens ?? 0));
 
   const unpriced = new Set<string>();
   let cost = 0;
@@ -67,7 +99,7 @@ export function usageFromTraces(traces: readonly Trace[], durationMs: number): U
     outputTokens,
     costUsd: traces.length === 0 || unpriced.size > 0 ? null : cost,
     costIsEstimate: true,
-    latencyMs: timedExtentMs(spans) ?? durationMs,
+    latencyMs: spanTiming(spans).extentMs ?? durationMs,
   };
   setCacheTokens(usage, llm);
   if (unpriced.size > 0) usage.unpricedModels = sortedUnique(unpriced);
@@ -85,21 +117,21 @@ type CacheCounts = Pick<Usage, "cacheReadTokens" | "cacheWriteTokens">;
 function setCacheTokens(usage: Usage, parts: readonly CacheCounts[]): void {
   for (const key of ["cacheReadTokens", "cacheWriteTokens"] as const) {
     const known = parts.flatMap((p) => (p[key] === undefined ? [] : [p[key]]));
-    if (known.length > 0) usage[key] = known.reduce((sum, n) => sum + n, 0);
+    if (known.length > 0) usage[key] = sumTokens(known);
   }
 }
 
 /**
  * Sums usages. costUsd stays null if any part is null (an empty list sums to 0); latency adds up; unpricedModels are
- * merged; cache token counts are summed over the parts that have them.
+ * merged; cache token counts are summed over the parts that have them. Token sums are capped at MAX_TOKEN_COUNT.
  */
 export function addUsage(parts: readonly Usage[]): Usage {
   const unpriced = sortedUnique(parts.flatMap((p) => p.unpricedModels ?? []));
   const usage: Usage = {
     llmCalls: parts.reduce((sum, p) => sum + p.llmCalls, 0),
     toolCalls: parts.reduce((sum, p) => sum + p.toolCalls, 0),
-    inputTokens: parts.reduce((sum, p) => sum + p.inputTokens, 0),
-    outputTokens: parts.reduce((sum, p) => sum + p.outputTokens, 0),
+    inputTokens: sumTokens(parts.map((p) => p.inputTokens)),
+    outputTokens: sumTokens(parts.map((p) => p.outputTokens)),
     costUsd: parts.some((p) => p.costUsd === null) ? null : parts.reduce((sum, p) => sum + (p.costUsd ?? 0), 0),
     costIsEstimate: true,
     latencyMs: parts.reduce((sum, p) => sum + p.latencyMs, 0),

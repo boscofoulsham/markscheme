@@ -10,7 +10,7 @@
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are not model calls and are skipped.
 
 import type { TraceSpan } from "../types.ts";
-import { count, isoToMs, isRecord, nonEmptyString, resultText, truncateText, type JsonRecord } from "./json.ts";
+import { addTokens, isoToMs, isRecord, MAX_TOKEN_COUNT, nonEmptyString, resultText, tokenCount, truncateText, type JsonRecord } from "./json.ts";
 import type { ParsedSpan } from "./otel.ts";
 
 /** True when a parsed JSON line looks like a transcript or stream-json line. */
@@ -49,13 +49,14 @@ export class TranscriptCollector {
     const ts = isoToMs(line.timestamp);
     const messageId = nonEmptyString(message.id) ?? nonEmptyString(line.uuid) ?? `message-${++this.#unnamed}`;
     const llm = this.#llmSpan(messageId, message, line, ts);
-    if (isRecord(message.usage)) setUsage(llm, message.usage);
+    const problems: string[] = [];
+    if (isRecord(message.usage)) setUsage(llm, message.usage, problems);
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (isRecord(block) && block.type === "tool_use") this.#addToolUse(block, messageId, line, ts);
       }
     }
-    return [];
+    return problems;
   }
 
   #llmSpan(messageId: string, message: JsonRecord, line: JsonRecord, ts: number | null): TraceSpan {
@@ -109,17 +110,22 @@ export class TranscriptCollector {
   }
 }
 
-/** Messages API usage: input_tokens is uncached input only, so the cache counts are added to make the OTel total. */
-function setUsage(span: TraceSpan, usage: JsonRecord): void {
-  const input = count(usage.input_tokens);
-  const cacheWrite = count(usage.cache_creation_input_tokens);
-  const cacheRead = count(usage.cache_read_input_tokens);
+/**
+ * Messages API usage: input_tokens is uncached input only, so the cache counts are added to make the OTel total.
+ * Counts that are not whole numbers from 0 to MAX_TOKEN_COUNT are left out, and a total over it is capped, each with a
+ * message in `problems`.
+ */
+function setUsage(span: TraceSpan, usage: JsonRecord, problems: string[]): void {
+  const input = tokenCount(usage.input_tokens, "usage.input_tokens", problems);
+  const cacheWrite = tokenCount(usage.cache_creation_input_tokens, "usage.cache_creation_input_tokens", problems);
+  const cacheRead = tokenCount(usage.cache_read_input_tokens, "usage.cache_read_input_tokens", problems);
   if (input !== undefined) {
-    span.inputTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0);
+    span.inputTokens = addTokens(addTokens(input, cacheWrite ?? 0), cacheRead ?? 0);
+    if (span.inputTokens === MAX_TOKEN_COUNT) problems.push(`usage input tokens add up to ${MAX_TOKEN_COUNT} or more, so the count was capped there`);
     if (cacheRead !== undefined) span.cacheReadTokens = cacheRead;
-    if (cacheWrite !== undefined) span.cacheWriteTokens = cacheWrite;
+    if (cacheWrite !== undefined) span.cacheWriteTokens = Math.min(cacheWrite, span.inputTokens - (span.cacheReadTokens ?? 0));
   }
-  const output = count(usage.output_tokens);
+  const output = tokenCount(usage.output_tokens, "usage.output_tokens", problems);
   if (output !== undefined) span.outputTokens = output;
 }
 

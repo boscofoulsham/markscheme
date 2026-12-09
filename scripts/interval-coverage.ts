@@ -6,13 +6,14 @@
 // interval contains it: the Wilson interval on all attempts (attempts treated as independent), and
 // passRateInterval (a bootstrap over whole cases, widened to cover the Wilson interval).
 //
-// Run: node scripts/interval-coverage.ts [runs]   (default 400 runs per setting; seeded, so reproducible)
+// Run: node scripts/interval-coverage.ts [runs]   (default 2000 runs per setting; seeded, so reproducible).
+// With the default, `node scripts/interval-coverage.ts > scripts/interval-coverage.txt` rebuilds the committed file.
 
 import { passRateInterval } from "../src/reliability/index.ts";
 import { seededRng, wilson } from "../src/stats/index.ts";
 import type { AttemptResult, CaseResult } from "../src/types.ts";
 
-const runs = Number(process.argv[2] ?? 400);
+const runs = Number(process.argv[2] ?? 2000);
 const rng = seededRng(20261209);
 const MEAN = 0.75;
 
