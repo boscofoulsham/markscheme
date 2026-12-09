@@ -22,7 +22,7 @@ One rule applies everywhere: **a check that did not run is reported as skipped a
 
 All output below is real, copied from runs on the bundled example data (the last "results written to" line is left out to save space).
 
-**A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times.
+**A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times. It also writes a made-up trace per attempt, so the token and cost line shows how usage is reported, not what a real model spent.
 
 ```text
 $ node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
@@ -522,7 +522,7 @@ The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/p
 
 ## CLI reference
 
-This is the output of `node src/cli.ts --help`.
+These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). Each command also takes `--help`.
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
@@ -609,7 +609,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - The action does not use `pull_request_target`. Note that `markscheme.yml` runs a shell command, so treat changes to it as code review, the same as any CI script. The command inherits the step's environment, including `ANTHROPIC_API_KEY` when you set it.
 - Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax.
 - All action inputs reach shell scripts through environment variables, never interpolated into the script.
-- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. The judge never sees raw traces unless a rubric asks for them.
+- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. Traces never reach a judge: trajectory checks are deterministic.
 - **The review server** binds to 127.0.0.1 by default, requires a per-session token on every request, and checks the `Host` header, which blocks DNS rebinding. Binding to another address needs an explicit `--host` and prints a warning.
 - **`claude-cli`** sends the material to judge on standard input, never on the command line, starts with no tools and no saved session, and kills a call after 120 seconds.
 - Judge input (agent output, copy, sources) is framed as untrusted data, the answer must be structured JSON, and quotes are checked deterministically. This reduces prompt-injection risk; it does not remove it. The judge has no tools.

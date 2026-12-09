@@ -1,6 +1,6 @@
 # Personal AI infrastructure: design
 
-Status: v1, 5 Dec 2026. Owner: Bosco Foulsham.
+Status: v1 sections 1 to 6 written 5 Dec 2026; section 7 (markscheme v2) 9 Dec 2026. Owner: Bosco Foulsham.
 Two public repos (method) and one private repo (data):
 
 | Repo | Visibility | What |
@@ -244,7 +244,7 @@ These are standard IR metrics with binary relevance, against the `{"results":[{"
 - Where traces come from: a case's `traces:` paths, or the agent writing JSONL into `$MARKSCHEME_TRACES_DIR`. The runner creates a fresh directory per attempt under `.markscheme/traces/`.
 - Assertions: `tool-called`, `tool-not-called`, `tool-order` (subsequence), `tool-args` (JSON schema), `step-budget`, `token-budget`, `cost-budget`, `latency-budget`, `no-loop` (the same tool with the same arguments n times) and `no-error-unhandled`.
 - Outcome checks stay primary. Path checks are secondary, because a valid but unexpected path should not fail a good outcome. Use them for hard rules (never call `delete_*`) and budgets.
-- Trace content is untrusted data. It is parsed and never executed. Tool results are truncated, and the judge never sees raw traces unless a rubric asks for them.
+- Trace content is untrusted data. It is parsed and never executed. Tool results are truncated, and traces never reach a judge: trajectory checks are deterministic.
 
 ### 7.7 Error analysis loop
 
