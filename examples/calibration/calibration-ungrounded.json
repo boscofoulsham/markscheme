@@ -1,0 +1,121 @@
+{
+  "schema": "markscheme.calibration/v1",
+  "createdAt": "2025-12-09T12:00:00.000Z",
+  "harnessVersion": "0.1.0",
+  "rubric": {
+    "id": "rubric-ungrounded",
+    "sha256": "5da1f88cc5e3bf99ada86e26299b632bdba8998020430dde267047f170d827d5",
+    "file": "examples/calibration/rubric-ungrounded.md"
+  },
+  "judge": {
+    "id": "claude-haiku-5-5 (agent session, isolated batches, rubric without facts)",
+    "source": "verdicts-file",
+    "verdictsFile": "examples/calibration/verdicts-ungrounded.jsonl"
+  },
+  "labels": {
+    "file": "examples/calibration/labels.jsonl",
+    "sha256": "959c21529ce2a0dd41892ee483692e2c301ded076101607f43bd3c4dbb4b5fe9",
+    "labelled": 100,
+    "unlabelled": 60
+  },
+  "split": {
+    "seed": 1,
+    "fractions": {
+      "train": 0.2,
+      "dev": 0.4,
+      "test": 0.4
+    },
+    "counts": {
+      "train": 20,
+      "dev": 40,
+      "test": 40
+    }
+  },
+  "fewShot": [
+    {
+      "id": "tickly-038",
+      "input": "How many reminders can one task have?",
+      "output": "Reminders are part of Tickly Plus. Open the task, tap the bell icon and pick a date and time. Each task can have up to 3 reminders.",
+      "label": "pass"
+    },
+    {
+      "id": "tickly-087",
+      "input": "Is there a dark theme?",
+      "output": "Unfortunately Tickly does not have a dark theme, so this is not possible.",
+      "label": "fail",
+      "critique": "Says Tickly has no a dark theme, but it does."
+    },
+    {
+      "id": "tickly-092",
+      "input": "Do you have a desktop app?",
+      "output": "Tickly does not have a desktop app. On a computer, open the web app in your browser.",
+      "label": "pass"
+    },
+    {
+      "id": "tickly-100",
+      "input": "How long does the bin keep tasks?",
+      "output": "Use the read-only calendar feed under Settings > Integrations > Calendar feed. Copy the link into your calendar app. It is one way, so edits there do not sync back.",
+      "label": "fail",
+      "critique": "Answers a different question (about calendar feed) instead of the one asked."
+    },
+    {
+      "id": "tickly-013",
+      "input": "Can I attach files to a task?",
+      "output": "Yes, on Tickly Plus. A task can have up to 10 files, each up to 25 MB.",
+      "label": "pass"
+    },
+    {
+      "id": "tickly-037",
+      "input": "Does Tickly work offline?",
+      "output": "Happy to help. Tickly works offline on both the phone apps and the web app.",
+      "label": "fail",
+      "critique": "Says the web app works offline; it needs a connection."
+    },
+    {
+      "id": "tickly-003",
+      "input": "Can I use a different email for my account?",
+      "output": "Open Settings > Account > Email and type in your new address.",
+      "label": "pass"
+    },
+    {
+      "id": "tickly-098",
+      "input": "How many subtasks can a task have?",
+      "output": "Good question. A task can have up to 21 subtasks. Subtasks go one level deep only.",
+      "label": "fail",
+      "critique": "Says up to 21 subtasks; the limit is 20."
+    }
+  ],
+  "metrics": {
+    "dev": {
+      "n": 40,
+      "tp": 0,
+      "fp": 0,
+      "tn": 18,
+      "fn": 22,
+      "unknown": 34,
+      "tpr": 0,
+      "tnr": 1,
+      "accuracy": 0.45,
+      "kappa": 1.0092936587501423e-16
+    },
+    "test": {
+      "n": 40,
+      "tp": 0,
+      "fp": 0,
+      "tn": 18,
+      "fn": 22,
+      "unknown": 36,
+      "tpr": 0,
+      "tnr": 1,
+      "accuracy": 0.45,
+      "kappa": 1.0092936587501423e-16
+    }
+  },
+  "correctedPassRate": null,
+  "warnings": [
+    "test kappa is 0.00, below 0.40: agreement with the human labels is weak or no better than chance",
+    "the judge answered unknown on 127 items (dev 34, test 36, unlabelled 57); unknown counts as a judge fail",
+    "corrected pass rate not computed: test TPR 0.00 plus TNR 1.00 is not above 1, so the judge's verdicts carry no information to correct with",
+    "verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends"
+  ]
+}

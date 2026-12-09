@@ -1,0 +1,47 @@
+# The calibration gate, shown without an API key.
+#
+#   node src/cli.ts run --config examples/calibration/gated.yml
+#
+# With judge.require_calibration, an llm-rubric check only calls the judge when calibration.json holds a
+# report for the same rubric text (matched by SHA-256 of the trimmed text) and the same judge id, and that
+# report's test TPR and TNR meet the minimums below. Otherwise the check is an error, the judge is never
+# called, and the error scores 0, so this run fails its threshold on purpose. Exit code 1 is expected.
+#
+# What you will see:
+# - bin-retention: "stale: calibrated with judge <the judge that made verdicts.jsonl>, running mock".
+#   calibration.json was made from recorded verdicts, and the mock judge used here is a different judge.
+#   Run the suite with the judge whose id calibration.json records, and the check runs with the calibrated
+#   prompt (the rubric plus the report's few-shot examples) and the pass, fail or unknown answer.
+# - export-format: "no calibration for this rubric". rubric-ungrounded.md has no report in calibration.json.
+#   Its own report, calibration-ungrounded.json, is a separate file; point judge.calibration at a directory
+#   to check several rubrics at once. A report whose test TPR or TNR is under a minimum is refused with
+#   "calibration below threshold: test TPR ... is under 0.80".
+# The deterministic checks pass, which shows the judged errors are what fails the run.
+version: 2
+name: tickly-calibration-gate
+threshold: 0.8
+judge:
+  spec: mock
+  calibration: calibration.json
+  require_calibration:
+    min_tpr: 0.8
+    min_tnr: 0.8
+
+cases:
+  - id: bin-retention
+    input: How long does the bin keep tasks?
+    output: Deleted tasks go to Sidebar > Bin and are kept for 30 days. You can restore them from there.
+    assert:
+      - type: contains
+        value: 30 days
+      - type: llm-rubric
+        rubric_file: rubric.md
+
+  - id: export-format
+    input: Can I export my tasks?
+    output: Yes. Go to Settings > Data > Export to download your tasks as a CSV file.
+    assert:
+      - type: contains
+        value: CSV
+      - type: llm-rubric
+        rubric_file: rubric-ungrounded.md
