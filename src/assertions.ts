@@ -32,6 +32,8 @@ export interface AssertionContext {
   traces?: Trace[];
   /** v2: problems reading this attempt's traces (trajectory checks report them as errors). */
   traceErrors?: string[];
+  /** v2.1.1: notes from reading traces that do not change a verdict (repeated identical spans dropped). */
+  traceNotes?: string[];
   /** v2: command duration, used by latency-budget when there are no trace timings. */
   durationMs?: number;
   /** v2: calibration gate for llm-rubric (present when the suite sets judge.require_calibration). */

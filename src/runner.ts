@@ -299,6 +299,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
 
   let traces: Trace[] | undefined;
   let traceErrors: string[] | undefined;
+  let traceNotes: string[] | undefined;
   let traceFiles: string[] = [];
   if (tracePaths.length > 0) {
     try {
@@ -306,6 +307,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
       traces = loaded.traces;
       traceFiles = loaded.files;
       if (loaded.errors.length > 0) traceErrors = loaded.errors;
+      if (loaded.notes.length > 0) traceNotes = loaded.notes;
     } catch (err) {
       // A trace problem must never sink the run: trajectory checks report it as an error instead.
       traces = [];
@@ -318,6 +320,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     const ctx: AssertionContext = { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input };
     if (traces !== undefined) ctx.traces = traces;
     if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
+    if (traceNotes !== undefined) ctx.traceNotes = traceNotes;
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
     if (gate !== undefined) ctx.calibration = gate;
     if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;

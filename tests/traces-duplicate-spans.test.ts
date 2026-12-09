@@ -252,3 +252,16 @@ describe("SpanDeduper", () => {
     expect(d.fileReport("f3").note).toMatch(/^f3: /);
   });
 });
+
+describe("repeated-span notes reach the check details", () => {
+  it("adds traceNotes to details without changing the verdict", async () => {
+    const { evaluateAssertion } = await import("../src/assertions.ts");
+    const trace: Trace = { id: "t", format: "otel-genai", spans: [{ id: "a", kind: "llm", name: "chat", startMs: null, endMs: null }] } as Trace;
+    const result = await evaluateAssertion(
+      { type: "step-budget", value: 5 },
+      { caseId: "c", index: 0, output: "", exitCode: 0, judge: undefined, input: "", traces: [trace], traceNotes: ["a.jsonl: 1 repeated span dropped"] },
+    );
+    expect(result.status).toBe("pass");
+    expect(result.details?.traceNotes).toEqual(["a.jsonl: 1 repeated span dropped"]);
+  });
+});
