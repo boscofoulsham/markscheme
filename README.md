@@ -246,8 +246,8 @@ The key is read from the environment only. It is never written to results.
 ### Next steps
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
-- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`, then see the [CLI reference](#cli-reference).
-- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c).
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`. It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Then see the [CLI reference](#cli-reference).
+- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml`, which switches claims off, as this repository's own CI does.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite, and `--force` never replaces a suite file. See [docs/synth.md](docs/synth.md).
 - Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
