@@ -146,7 +146,7 @@ export function addTokens(a: number, b: number): number {
 }
 
 /** A short, safe description of an untrusted value for a problem message. */
-function describeValue(v: unknown): string {
+export function describeValue(v: unknown): string {
   if (typeof v === "string") return JSON.stringify(truncateText(v, 40));
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v;
@@ -154,4 +154,12 @@ function describeValue(v: unknown): string {
 
 export function nonEmptyString(v: unknown): string | undefined {
   return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+/** Stands in for the name of a tool call whose name cannot be read. The brackets and space keep it apart from real tool names. */
+export const UNNAMED_TOOL = "(unnamed tool)";
+
+/** A tool name with surrounding white space removed, or undefined when `v` is not a string or is blank. */
+export function readToolName(v: unknown): string | undefined {
+  return typeof v === "string" ? nonEmptyString(v.trim()) : undefined;
 }

@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateTrajectory } from "../src/assertions/trajectory.ts";
 import { runSuite } from "../src/runner.ts";
 import { parseTraceText } from "../src/traces/index.ts";
+import { UNNAMED_TOOL } from "../src/traces/json.ts";
 import { kindForOperation, spanFromRecord } from "../src/traces/otel.ts";
 import type { AssertionType, SuiteConfig } from "../src/types.ts";
 
@@ -33,13 +34,23 @@ describe("spanFromRecord: unknown operation name with a tool name", () => {
     });
   }
 
-  it("leaves an unknown operation with no tool name (or an empty one) as 'other', with no problem", () => {
-    const problems: string[] = [];
+  it("leaves an unknown operation with no tool name out of the calls, with a problem naming the operation", () => {
     for (const operation of UNKNOWN) {
+      const problems: string[] = [];
       expect(spanFromRecord({ attributes: attrs(operation, undefined) }, "t", "f", problems).span.kind).toBe("other");
-      expect(spanFromRecord({ attributes: attrs(operation, "") }, "t", "f", problems).span.kind).toBe("other");
+      expect(problems).toEqual([`span has gen_ai.operation.name "${operation}", which is not a known operation, so it was not counted as an LLM or tool call`]);
     }
-    expect(problems).toEqual([]);
+  });
+
+  it("counts an unknown operation with an empty tool name as a call to an unnamed tool, with problems", () => {
+    for (const operation of UNKNOWN) {
+      const problems: string[] = [];
+      const { span } = spanFromRecord({ attributes: attrs(operation, "") }, "t", "f", problems);
+      expect(span).toMatchObject({ kind: "tool", tool: { name: UNNAMED_TOOL } });
+      expect(problems).toHaveLength(2);
+      expect(problems[0]).toContain(`gen_ai.operation.name "${operation}", which is not a known operation`);
+      expect(problems[1]).toContain('tool call "f" has no readable tool name');
+    }
   });
 
   it("keeps the kind of a known operation that is not a tool call, even with a tool name", () => {

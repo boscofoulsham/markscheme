@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateTrajectory } from "../src/assertions/trajectory.ts";
 import { runSuite } from "../src/runner.ts";
 import { parseTraceText } from "../src/traces/index.ts";
+import { UNNAMED_TOOL } from "../src/traces/json.ts";
 import { spanFromRecord } from "../src/traces/otel.ts";
 import type { AssertionType, SuiteConfig, Trace } from "../src/types.ts";
 
@@ -28,8 +29,17 @@ describe("spanFromRecord: gen_ai.tool.name without gen_ai.operation.name", () =>
     expect(spanFromRecord({ attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "x" } }, "t", "f", problems).span.kind).toBe("tool");
     expect(spanFromRecord({ attributes: { "gen_ai.operation.name": "embeddings", "gen_ai.tool.name": "x" } }, "t", "f", problems).span.kind).toBe("other");
     expect(spanFromRecord({ attributes: {} }, "t", "f", problems).span.kind).toBe("other");
-    expect(spanFromRecord({ attributes: { "gen_ai.tool.name": "" } }, "t", "f", problems).span.kind).toBe("other");
     expect(problems).toEqual([]);
+  });
+
+  it("counts an empty gen_ai.tool.name as a call to an unnamed tool, with problems", () => {
+    const problems: string[] = [];
+    const { span } = spanFromRecord({ span_id: "s9", attributes: { "gen_ai.tool.name": "" } }, "t", "f", problems);
+    expect(span).toMatchObject({ kind: "tool", tool: { name: UNNAMED_TOOL } });
+    expect(problems).toEqual([
+      "span has a gen_ai.tool.name that cannot be read but no gen_ai.operation.name, so it was counted as a tool call",
+      'tool call "s9" has no readable tool name (gen_ai.tool.name is "", and the span name is not "execute_tool <name>"), so it was counted as a call to an unnamed tool',
+    ]);
   });
 
   it("shortens a long tool name in the problem", () => {
