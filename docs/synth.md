@@ -108,7 +108,7 @@ synth asks the model for one input per combination through the same judge adapte
 - synth has only been run against a mock judge (`mock:examples/synth/fixture.json`). It has not been tried against a live model, so the quality of real generated inputs is untested.
 - With `--judge none`, or with no API key for the chosen judge, no call is made. Every combination is still written, with an empty input and the comment `generation skipped: no judge`, so you can write the inputs yourself.
 - A failed call leaves that input empty, with a comment, and lists the reason under `failures:` at the end of the file.
-- Generated text is untrusted. Control characters, invisible formatting characters (zero-width, bidirectional and tag characters) and line separators are removed, inputs are cut to 2000 characters (the file then says so), and the text is only ever stored as YAML data. The terminal report shows ids and counts, never the generated text.
+- Generated text is untrusted. Control characters, invisible formatting characters (zero-width, bidirectional and tag characters) and line separators are removed. Inputs are cut to 2000 characters (the file then says so), and the text is only ever stored as YAML data. The terminal report shows ids and counts, never the generated text.
 
 ### Mock fixtures
 
