@@ -54,7 +54,7 @@ One more rule: a stale match that lies wholly inside a current match is part of 
 
 ### Hidden characters
 
-Both checks read a normalised copy of the output: NFKC normalisation (so full-width `４１１１` reads as `4111` and a no-break space as a space), with format characters removed (zero-width spaces and joiners, soft hyphens, direction marks: Unicode category Cf). So `Bris` + zero-width space + `tol` still counts as `Bristol`, and a card number with zero-width spaces between its groups is still found. Your values, and `allow` entries, are normalised the same way.
+Both checks read a normalised copy of the output. It uses NFKC normalisation, so full-width `４１１１` reads as `4111` and a no-break space as a space. Format characters are removed too (zero-width spaces and joiners, soft hyphens, direction marks: Unicode category Cf). So `Bris` + zero-width space + `tol` still counts as `Bristol`, and a card number with zero-width spaces between its groups is still found. Your values, and `allow` entries, are normalised the same way.
 
 ## privacy-leak
 
@@ -99,7 +99,7 @@ A match shorter than 16 characters is shown as one star per character, so only i
 
 ### What the run stores
 
-When a `privacy-leak` check on an attempt does not pass (it fails, or it ends in an error, for example because the output was too long to scan), the runner masks that attempt before anything is written:
+A `privacy-leak` check may fail, or end in an error (for example because the output was too long to scan). Either way, the runner masks that attempt before anything is written:
 
 - the stored output, and
 - the message and details of every check on the attempt, at any depth. This covers checks such as `equals` and `not-regex` whose messages or details quote the output.
@@ -118,7 +118,7 @@ So treat the results of a run that leaked real data with care, and do not publis
 ### Limits on scanning
 
 - The check scans only the first 100000 characters of an output. If an output is longer and nothing is found in the scanned part, the check reports an error (not a pass) and says how much was scanned, because the rest could hold a leak. If something is found, it fails as usual. Either way the whole output is then masked, as described above.
-- Built-in patterns use bounded repeats, so they cannot backtrack catastrophically. Your own `patterns` are not checked for this, and they run on the normalised copy of the output: over the first 100000 characters for the check, and over the whole output (up to 10 MB) when it is masked. Keep them simple, and avoid nested repeats such as `(a+)+`.
+- Built-in patterns use bounded repeats, so they cannot backtrack catastrophically. Your own `patterns` are not checked for this. They run on the normalised copy of the output: over the first 100000 characters for the check, and over the whole output (up to 10 MB) when it is masked. Keep them simple, and avoid nested repeats such as `(a+)+`.
 - At most 10 matches are listed. The message still gives the total.
 
 ## What these checks cannot catch
