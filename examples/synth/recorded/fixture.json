@@ -1,0 +1,43 @@
+{
+  "byHash": {
+    "0178b468650cc86dcb5de96ca02e0873c24ae8ee38253bfb4615cda7a94e477f": {
+      "input": "Hi, could you set up a task in my school list called Put bins out that repeats every Tuesday at 7pm? I'd like a reminder about 15 minutes before too, and it should keep repeating weekly. Thanks!"
+    },
+    "456c9b1f679e95a85d77b5761c69a54d368f7a90ddd0369bba7d1a2ac0c10d97": {
+      "input": "Hi, can you tell me how to share my School Clubs list in Tickly with my husband so he can see it and add tasks too? His email is james.harper@example.com. Thanks"
+    },
+    "9d92ae24f9794717dacd73f95e969b4e52e8598c2d1e5564a6a10dc338c93b61": {
+      "input": "hi sorry, think i accidentally deleted a list while tidying up this morning, not sure if it was the school one or the clubs one. can you get it back? i'm running late for pickup so typing quickly, thanks x"
+    },
+    "b74dee52a39af6ea95b10427574c4a6565059c695c50cafbe427ab4711f43668": {
+      "input": "hi can u remind me to sign the museum trip form before thursday? its on the school list if u can put it there. ping me in the morning or something, not sure what time is best, ta"
+    },
+    "f979388dbed8638b87cabe6275a79e1e42f5fade6f3eff35a1b0a86503c7b125": {
+      "input": "hey can you make my seminar reading task repeat every week? not sure what time it should be, probably the morning before class. ta"
+    },
+    "85f473f9149f2eb90a717a464b20c7b41d3d48fb1279de327c19901c6829c6e1": {
+      "input": "hey can u share my uni list with my group so they can add stuff to it too? need it sorted before the presentation, the deadlines are all over the place rn"
+    },
+    "efe8dd3cbe0fd20d313517f71fe4b69c826cb76e1b6907938e263b4bf21b2339": {
+      "input": "Hi, I accidentally deleted my list called Semester 2 deadlines in Tickly this morning. It has all my essay and lab report due dates on it. Can you help me get it back? Thanks!"
+    },
+    "cd7edc711b69cec080ff1693c370772fff4b7eedb6ccd45f6bc3e465be1dbdd8": {
+      "input": "Can you set a reminder for tomorrow at 9am to submit my sociology essay on Blackboard? The deadline is 5pm so I want the nudge in the morning, thanks"
+    },
+    "14459c829d2a5c4914ba5e1ed94f1c5844cd292c322bd7dbefacd4e4f8f5a138": {
+      "input": "Hi, I need the weekly stock count task on the Shop list to repeat every Monday at 9am so it comes back automatically each week. Could you also make sure Sam and Priya can both see it on the list? Thanks"
+    },
+    "8ab59d8929940deaeb1a2bcd1f2259e3f68e87131ee7b58ee11091acf4af31da": {
+      "input": "hiya can you share my list with the two part timers so they can add things and tick stuff off too? they need it sorted before the weekend, cheers"
+    },
+    "5772549e786bc455cfcb25c5985a1d64c5a8e6dfb6fe53009566ac826f9b9c27": {
+      "input": "hi, i accidentally deleted a list this morning and need it back asap. its the one for the shop that me and the two part timers use. can you get it back for me?"
+    },
+    "c3dca6d86854af6809efc752c087d8b220e7a00c9c6c23b1dc0c15081e564c8d": {
+      "input": "Can you set a reminder on the Shop Stock list for 4:30pm tomorrow to ring the wholesaler about the Christmas delivery? Please make sure Sam and Priya get it too, as they're on that list."
+    }
+  },
+  "default": {
+    "$error": "no recorded answer for this request (the prompt differs from the one that was recorded)"
+  }
+}
