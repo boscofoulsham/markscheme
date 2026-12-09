@@ -4,7 +4,8 @@
 
 import { compileRegex } from "./config.ts";
 import { findAmericanSpellings, findEmDashes } from "./copy/checks.ts";
-import type { Assertion, CheckResult, Judge, JsonSchema } from "./types.ts";
+import { evaluateRetrieval } from "./assertions/retrieval.ts";
+import type { Assertion, CheckResult, Judge, JsonSchema, RetrievalSpec } from "./types.ts";
 
 export interface AssertionContext {
   caseId: string;
@@ -282,6 +283,10 @@ async function check(a: Assertion, ctx: AssertionContext): Promise<Verdict> {
     }
     case "llm-rubric":
       return judgeRubric(a, ctx);
+    case "retrieval": {
+      if (typeof v !== "object" || v === null || !Array.isArray((v as RetrievalSpec).expected)) return error("retrieval needs expected ids");
+      return evaluateRetrieval(v as RetrievalSpec, output);
+    }
     default:
       return error(`unknown assertion type "${String((a as { type: unknown }).type)}"`);
   }

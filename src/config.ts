@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import type { Assertion, AssertionType, SuiteCase, SuiteConfig } from "./types.ts";
+import type { Assertion, AssertionType, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
 
 export const ASSERTION_TYPES = [
   "contains",
@@ -23,7 +23,14 @@ export const ASSERTION_TYPES = [
   "no-em-dash",
   "british-english",
   "llm-rubric",
+  "retrieval",
 ] as const satisfies readonly AssertionType[];
+
+export const RETRIEVAL_METRICS = ["recall_at_k", "mrr", "ndcg_at_k"] as const satisfies readonly RetrievalMetric[];
+/** Default cut-off when a retrieval assertion gives no k. */
+export const DEFAULT_RETRIEVAL_K = 10;
+/** Default minimum per metric when a retrieval assertion gives none. */
+export const DEFAULT_RETRIEVAL_MIN = 0.5;
 
 export const DEFAULT_THRESHOLD = 0.8;
 
@@ -51,9 +58,24 @@ const assertionSchema = z
     value: z.unknown().optional(),
     weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).optional(),
     name: z.string({ error: "expected a string" }).optional(),
+    // retrieval only (contract with mcp-commonplace): expected ids, cut-off, metrics and minimums.
+    expected: z.array(z.union([z.string(), z.number()]).transform(String), { error: "expected a list of ids" }).optional(),
+    k: z.number({ error: "expected a whole number" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
+    metrics: z
+      .union([
+        z.array(z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` })).min(1, { error: "must list at least one metric" }),
+        z.partialRecord(z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` }), z.number().min(0).max(1)),
+      ], { error: `expected a list of metrics or a map of metric to minimum (${RETRIEVAL_METRICS.join(", ")})` })
+      .optional(),
+    min: z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }).optional(),
   })
   .superRefine((a, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: "custom", message, path: ["value"] });
+    if (a.type !== "retrieval") {
+      for (const key of ["expected", "k", "metrics", "min"] as const) {
+        if (a[key] !== undefined) ctx.addIssue({ code: "custom", message: `"${key}" is only used by "retrieval" assertions`, path: [key] });
+      }
+    }
     if (STRING_VALUE_TYPES.has(a.type)) {
       if (typeof a.value !== "string" || a.value === "") {
         bad(`"${a.type}" needs a non-empty string value`);
@@ -89,6 +111,16 @@ const assertionSchema = z
       if (!ok) bad(`"british-english" value, if given, must be { allow_ize: true|false }`);
     } else if (a.type === "is-json" || a.type === "no-em-dash") {
       if (a.value !== undefined) bad(`"${a.type}" takes no value`);
+    } else if (a.type === "retrieval") {
+      if (a.value !== undefined) bad(`"retrieval" takes expected, k and metrics instead of a value`);
+      if (a.expected === undefined || a.expected.length === 0) {
+        ctx.addIssue({ code: "custom", message: `"retrieval" needs "expected": a non-empty list of relevant ids`, path: ["expected"] });
+      } else if (a.expected.some((id) => id === "")) {
+        ctx.addIssue({ code: "custom", message: "ids must not be empty", path: ["expected"] });
+      }
+      if (a.min !== undefined && a.metrics !== undefined && !Array.isArray(a.metrics)) {
+        ctx.addIssue({ code: "custom", message: `give minimums either in the "metrics" map or as "min", not both`, path: ["min"] });
+      }
     }
   });
 
@@ -138,9 +170,22 @@ function issuesOf(error: z.ZodError, prefix: string): string[] {
   return error.issues.map((i) => `${formatPath(i.path, prefix)}: ${i.message}`);
 }
 
+function toRetrievalSpec(a: RawCase["assert"][number]): RetrievalSpec {
+  const metrics: RetrievalMetric[] =
+    a.metrics === undefined ? [...RETRIEVAL_METRICS] : Array.isArray(a.metrics) ? [...new Set(a.metrics)] : (Object.keys(a.metrics) as RetrievalMetric[]);
+  const base = a.min ?? DEFAULT_RETRIEVAL_MIN;
+  const min = { recall_at_k: base, mrr: base, ndcg_at_k: base };
+  if (a.metrics !== undefined && !Array.isArray(a.metrics)) {
+    for (const [m, v] of Object.entries(a.metrics) as Array<[RetrievalMetric, number | undefined]>) if (v !== undefined) min[m] = v;
+  }
+  return { expected: [...new Set(a.expected ?? [])], k: a.k ?? DEFAULT_RETRIEVAL_K, metrics, min };
+}
+
 function toAssertion(a: RawCase["assert"][number]): Assertion {
   const out: Assertion = { type: a.type };
-  if (a.value !== undefined) {
+  if (a.type === "retrieval") {
+    out.value = toRetrievalSpec(a);
+  } else if (a.value !== undefined) {
     if (a.type === "british-english" && typeof a.value === "object" && a.value !== null) {
       const v = a.value as Record<string, boolean>;
       out.value = { allowIze: v.allow_ize ?? v.allowIze ?? false };

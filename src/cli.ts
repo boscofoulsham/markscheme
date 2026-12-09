@@ -79,6 +79,7 @@ export function renderSummary(run: RunResult): string {
   );
   const judge = run.judge.id ? `${run.judge.id} (${run.judge.available ? "available" : "not available"})` : "none";
   lines.push(`Judge: ${cell(judge)}. Harness ${run.harnessVersion}.`, "");
+  if (run.retrieval) lines.push(`Retrieval: ${retrievalLine(run)}.`, "");
   if (run.failureReasons.length > 0) {
     lines.push("Why it failed:", "");
     for (const r of run.failureReasons) lines.push(`- ${cell(r)}`);
@@ -96,12 +97,22 @@ export function renderSummary(run: RunResult): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** "recall@5 0.833, MRR 0.750, nDCG@5 0.792 over 4 checks" (three decimals; n/a when absent). */
+export function retrievalLine(run: RunResult): string {
+  const r = run.retrieval;
+  if (!r) return "none";
+  const k = r.k === null ? "k" : String(r.k);
+  const f = (x: number | null) => (x === null ? "n/a" : x.toFixed(3));
+  return `recall@${k} ${f(r.recall_at_k)}, MRR ${f(r.mrr)}, nDCG@${k} ${f(r.ndcg_at_k)} over ${r.checks} check${r.checks === 1 ? "" : "s"}`;
+}
+
 function shortSummary(run: RunResult, outDir: string): string {
   const s = run.summary;
   const parts = [
     `markscheme: ${run.suite}: ${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${formatPercent(run.threshold)}) ${run.passed ? "PASSED" : "FAILED"}`,
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
+  if (run.retrieval) parts.push(`  retrieval: ${retrievalLine(run)}`);
   for (const r of run.failureReasons) parts.push(`  - ${r}`);
   parts.push(`  results written to ${outDir}`);
   return `${parts.join("\n")}\n`;

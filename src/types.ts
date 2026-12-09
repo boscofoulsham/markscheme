@@ -89,7 +89,8 @@ export type AssertionType =
   | "exit-code"
   | "no-em-dash"
   | "british-english"
-  | "llm-rubric";
+  | "llm-rubric"
+  | "retrieval";
 
 export interface Assertion {
   type: AssertionType;
@@ -98,6 +99,34 @@ export interface Assertion {
   weight?: number;
   /** Optional label for reports. */
   name?: string;
+}
+
+/** Retrieval metrics (standard IR definitions, binary relevance). See src/assertions/retrieval.ts. */
+export type RetrievalMetric = "recall_at_k" | "mrr" | "ndcg_at_k";
+
+/**
+ * Normalised value of a `type: retrieval` assertion. The agent prints {"results":[{"id":"..."},...]}
+ * on stdout, best first. Ids are opaque strings compared exactly.
+ */
+export interface RetrievalSpec {
+  /** Relevant ids. At least one; duplicates removed. */
+  expected: string[];
+  /** Cut-off for recall_at_k and ndcg_at_k. MRR uses the full ranked list. */
+  k: number;
+  /** Metrics to compute and score, in order. */
+  metrics: RetrievalMetric[];
+  /** Minimum value per metric for the check to pass. */
+  min: Record<RetrievalMetric, number>;
+}
+
+/** Mean retrieval metrics over every retrieval check that ran (status pass or fail). */
+export interface RetrievalSummary {
+  checks: number;
+  /** The k used, or null when cases used different values. */
+  k: number | null;
+  recall_at_k: number | null;
+  mrr: number | null;
+  ndcg_at_k: number | null;
 }
 
 export interface SuiteCase {
@@ -144,6 +173,8 @@ export interface RunResult {
   failureReasons: string[];
   summary: ScoreSummary;
   cases: CaseResult[];
+  /** Present when the suite has retrieval checks (v2, additive). */
+  retrieval?: RetrievalSummary;
 }
 
 /** shields.io endpoint badge JSON. */

@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { evaluateAssertion } from "./assertions.ts";
+import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { formatPercent, summarise } from "./score.ts";
 import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
@@ -192,7 +193,7 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
     failureReasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
   }
 
-  return {
+  const result: RunResult = {
     schema: "markscheme.run/v1",
     suite: config.name,
     startedAt,
@@ -205,4 +206,7 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
     summary,
     cases,
   };
+  const retrieval = summariseRetrieval(cases.flatMap((c) => c.checks));
+  if (retrieval) result.retrieval = retrieval;
+  return result;
 }
