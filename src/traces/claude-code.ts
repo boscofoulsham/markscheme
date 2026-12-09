@@ -6,13 +6,14 @@
 //   several lines that repeat the same usage, so the last line's usage for an id is used, never a sum.
 // - Token counts follow OTel: input tokens include cache creation and cache read tokens. Those two are also kept
 //   as cacheWriteTokens and cacheReadTokens, so cost estimates can price them at the cache rates.
-// - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id.
+// - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id. A block whose
+//   name is missing, blank or not text counts as a call to UNNAMED_TOOL, with a problem, so tool-not-called cannot pass.
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are not model calls and are skipped.
 // - Within a file, a line that repeats a message id or tool_use id is merged into the span with that id, so a re-sent
 //   line is never counted twice. The same span in two files (a copied transcript, say) is caught when the files are loaded (dedupe.ts).
 
 import type { TraceSpan } from "../types.ts";
-import { addTokens, isoToMs, isRecord, MAX_TOKEN_COUNT, nonEmptyString, resultText, tokenCount, truncateText, type JsonRecord } from "./json.ts";
+import { addTokens, describeValue, isoToMs, isRecord, MAX_TOKEN_COUNT, nonEmptyString, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import type { ParsedSpan } from "./otel.ts";
 
 /** True when a parsed JSON line looks like a transcript or stream-json line. */
@@ -56,7 +57,7 @@ export class TranscriptCollector {
     if (isRecord(message.usage)) setUsage(llm, message.usage, problems);
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
-        if (isRecord(block) && block.type === "tool_use") this.#addToolUse(block, messageId, line, ts);
+        if (isRecord(block) && block.type === "tool_use") this.#addToolUse(block, messageId, line, ts, problems);
       }
     }
     return problems;
@@ -76,11 +77,17 @@ export class TranscriptCollector {
     return span;
   }
 
-  #addToolUse(block: JsonRecord, messageId: string, line: JsonRecord, ts: number | null): void {
+  /** A tool_use block whose name cannot be read counts as a call to UNNAMED_TOOL, with a problem naming its id. */
+  #addToolUse(block: JsonRecord, messageId: string, line: JsonRecord, ts: number | null, problems: string[]): void {
     const sourceId = nonEmptyString(block.id);
     const id = sourceId ?? `tool-${++this.#unnamed}`;
     if (this.#toolById.has(id)) return;
-    const name = nonEmptyString(block.name) ?? "unknown";
+    const readable = readToolName(block.name);
+    if (readable === undefined) {
+      const got = block.name === undefined ? "none" : describeValue(block.name);
+      problems.push(`tool_use ${JSON.stringify(truncateText(id, 100))} has no readable name (got ${got}), so it was counted as a call to an unnamed tool`);
+    }
+    const name = readable ?? UNNAMED_TOOL;
     const tool: NonNullable<TraceSpan["tool"]> = { name, callId: id };
     if (block.input !== undefined) tool.args = block.input;
     const span: TraceSpan = { id, parentId: messageId, kind: "tool", name: `execute_tool ${name}`, startMs: ts, endMs: null, tool };
