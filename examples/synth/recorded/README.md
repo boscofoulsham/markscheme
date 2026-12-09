@@ -71,7 +71,7 @@ Diversity of the 12 kept inputs
   value pairs after near-duplicate removal: 26 of 26 (100%)
   every value still appears after near-duplicate removal
 
-Wrote 12 candidates to examples/synth/recorded/review.yml. Review them before you copy any into markscheme.yml.
+Wrote 12 candidates to .markscheme/synth-recorded.yml. Review them before you copy any into markscheme.yml.
 ```
 
 | | Recorded answers (this folder) | Hand-written fixture, same 12 combinations |

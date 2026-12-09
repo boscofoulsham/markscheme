@@ -7,7 +7,7 @@
 Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories on real traces. And it runs an error-analysis loop that turns failures into tests.
 
 - **Who it is for:** founders, operators and engineers at AI-first startups who ship an agent and need to know if it still works, and whether the number saying so is any good.
-- **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report.
+- **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report. Version 2.1 adds synthetic test inputs, memory checks for stale facts and leaked personal data, model-assisted grouping of failures, and an optional GitHub Pages report.
 - **What it costs to try:** nothing. The quick start runs on your machine with no account and no API key.
 
 **Status:** v2.1, December 2026. **Built by Bosco Foulsham.**

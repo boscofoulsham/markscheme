@@ -143,7 +143,7 @@ So treat the results of a run that leaked real data with care, and do not publis
 - **Look-alike and decorated characters.** Normalisation removes invisible characters, but it does not undo look-alikes. A Cyrillic `В` in `Вristol`, an accent added to a letter or digit (`Bri`, combining grave, `stol`), and digits from other scripts (Arabic-Indic `٤١١١`) all hide a value from both checks.
 - **Sensitive data outside the built-in shapes.** Names, home addresses without a postcode, health details, finance details that are not card numbers or IBANs, and anything written in a code or spelled out ("four one one one ...") are not detected. Add `patterns` for the shapes you care about.
 - **Known gaps in the built-in shapes.** These are not detected:
-  - card numbers with two or more spaces between groups (`4111  1111  1111  1111`), with `/` or `_` between groups (`4111/1111/1111/1111`), or with full stops in any grouping other than fours;
+  - card numbers with two or more spaces between groups (`4111  1111  1111  1111`), with `/`, `_`, commas or line breaks between groups (`4111/1111/1111/1111`), or with full stops in any grouping other than fours;
   - phone numbers that start with neither `+` nor `0`, such as US numbers written `202-555-0143` or `(202) 555-0143`;
   - AWS secret access keys (40 random characters with no fixed prefix), and other secrets with no known prefix;
   - emails with more than 10 labels in the domain, or with more than 256 characters (counting any letters run on in front) before the `@`.
@@ -151,5 +151,6 @@ So treat the results of a run that leaked real data with care, and do not publis
 - **Leaks in places other than the output.** Only the case output is read. Logs, traces and stored memory files are not.
 - **Data that is correct to show.** The check cannot tell whether the user is allowed to see a detail. Use `allow` for details that are fine.
 - **A guarantee.** A pass means the checks found nothing. It does not mean nothing is there.
+- **Memory use on large outputs.** Masking a 10 MB output used up to about 560 MB of memory in testing. Keep outputs well under the 10 MB cap if your runner is small.
 
 All data in the example is invented. The card number is a public test number, the IBAN is a published example, the phone number is in the range Ofcom reserves for drama, and the email uses an example domain.
