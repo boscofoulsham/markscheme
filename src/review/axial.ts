@@ -9,7 +9,7 @@ import { z } from "zod";
 import { escapeMaterial } from "../judge/prompt.ts";
 import { cleanOneLine } from "../util/text.ts";
 import type { Judge, JsonSchema, LabelRecord } from "../types.ts";
-import { excerpt, noteText, type TaxonomyExample } from "./taxonomy.ts";
+import { excerpt, noteText, shorten, type TaxonomyExample } from "./taxonomy.ts";
 
 export const AXIAL_SCHEMA = "markscheme.axial/v1";
 export const DEFAULT_MAX_MODES = 8;
@@ -48,6 +48,8 @@ export interface AxialCoding {
   dropped: { unknownIds: number; repeatIds: number; extraModes: number };
   /** Modes in the answer with no usable note id (all invented or repeated). They take no `--max-modes` slot. */
   emptyModes: number;
+  /** Modes in the answer whose name is empty once cleaned. They take no slot, and their notes stay unassigned. */
+  namelessModes: number;
 }
 
 export type AxialOutcome = { status: "ok"; coding: AxialCoding } | { status: "skipped"; reason: string };
@@ -102,15 +104,20 @@ function selectNotes(records: readonly LabelRecord[]): { notes: Note[]; failures
   return { notes, failures: failed.length, noText: failed.length - withText.length, overCap: withText.length - kept.length };
 }
 
-/** The request body: one escaped, single-line, length-capped note per line. */
-export function renderNotes(notes: readonly { handle: string; text: string }[]): string {
-  return notes.map((n) => `[${n.handle}] ${escapeMaterial(n.text.length > MAX_NOTE_CHARS ? `${n.text.slice(0, MAX_NOTE_CHARS)}...` : n.text)}`).join("\n");
+/** A note cut to MAX_NOTE_CHARS code points (never half a surrogate pair), with "..." added when it was cut. */
+function capNote(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > MAX_NOTE_CHARS ? `${chars.slice(0, MAX_NOTE_CHARS).join("")}...` : text;
 }
 
-/** Model text goes to a terminal: drop control and invisible characters, collapse spaces, cap the length. */
+/** The request body: one escaped, single-line, length-capped note per line. */
+export function renderNotes(notes: readonly { handle: string; text: string }[]): string {
+  return notes.map((n) => `[${n.handle}] ${escapeMaterial(capNote(n.text))}`).join("\n");
+}
+
+/** Model text goes to a terminal: drop control and invisible characters, collapse spaces, cap the length in code points. */
 function cleanLine(text: string, max: number): string {
-  const flat = cleanOneLine(text);
-  return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+  return shorten(cleanOneLine(text), max);
 }
 
 /** Handles are shown as `[n3]`, so a model may answer with or without the brackets. */
@@ -138,12 +145,16 @@ interface Assignment {
   dropped: AxialCoding["dropped"];
   /** Modes in the answer that had no note id that could be used. They take no slot. */
   emptyModes: number;
+  /** Modes in the answer whose name cleaned to nothing. They take no slot and claim no notes. */
+  namelessModes: number;
 }
 
 /**
  * Maps handles back to notes. Unknown handles and handles already used by an earlier mode are dropped and counted.
  * Only a mode with at least one usable note takes one of the `maxModes` slots, so a mode made of invented or
- * repeated ids cannot push out a real one. A mode over the limit leaves its notes unassigned.
+ * repeated ids cannot push out a real one. A mode over the limit leaves its notes unassigned. A mode whose name is
+ * empty once cleaned (only spaces or invisible characters) is counted and skipped before its ids are looked at, so
+ * its notes stay free for a later mode.
  */
 function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly Note[], maxModes: number): Assignment {
   const byHandle = new Map(notes.map((n) => [n.handle, n]));
@@ -151,9 +162,13 @@ function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly No
   const drafts = new Map<string, Draft>();
   const dropped = { unknownIds: 0, repeatIds: 0, extraModes: 0 };
   let emptyModes = 0;
+  let namelessModes = 0;
   for (const mode of modes) {
     const name = cleanLine(mode.name, MAX_NAME_CHARS);
-    if (name === "") continue;
+    if (name === "") {
+      namelessModes += 1;
+      continue;
+    }
     const key = name.toLowerCase();
     const accepted: Note[] = [];
     let unknown = 0;
@@ -183,7 +198,7 @@ function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly No
     }
     drafts.set(key, draft);
   }
-  return { drafts: [...drafts.values()], used, dropped, emptyModes };
+  return { drafts: [...drafts.values()], used, dropped, emptyModes, namelessModes };
 }
 
 /**
@@ -207,7 +222,7 @@ export async function axialCode(records: readonly LabelRecord[], judge: Judge, m
   const parsed = answerSchema.safeParse(response.output);
   if (!parsed.success) return { status: "skipped", reason: `judge ${judge.id} gave an answer that does not match the axial coding schema` };
 
-  const { drafts, used, dropped, emptyModes } = assign(parsed.data.modes, notes, maxModes);
+  const { drafts, used, dropped, emptyModes, namelessModes } = assign(parsed.data.modes, notes, maxModes);
   const modes: AxialMode[] = drafts
     .map((d) => ({
       name: d.name,
@@ -231,6 +246,7 @@ export async function axialCode(records: readonly LabelRecord[], judge: Judge, m
       unassigned: { count: left.length, ids: left.map((n) => n.id), examples: left.slice(0, EXAMPLES_PER_MODE).map(exampleOf) },
       dropped,
       emptyModes,
+      namelessModes,
     },
   };
 }
@@ -255,5 +271,11 @@ export function renderAxial(c: AxialCoding): string {
   const bad = c.dropped.unknownIds + c.dropped.repeatIds + c.dropped.extraModes;
   if (bad > 0) lines.push(`Ignored from the answer: ${c.dropped.unknownIds} unknown id${c.dropped.unknownIds === 1 ? "" : "s"}, ${c.dropped.repeatIds} repeat, ${c.dropped.extraModes} mode${c.dropped.extraModes === 1 ? "" : "s"} over --max-modes.`);
   if (c.emptyModes > 0) lines.push(`${c.emptyModes} mode${c.emptyModes === 1 ? "" : "s"} with no valid note ids dropped.`);
+  if (c.namelessModes > 0) lines.push(`${c.namelessModes} mode${c.namelessModes === 1 ? "" : "s"} with an empty name dropped.`);
   return `${lines.join("\n")}\n`;
+}
+
+/** The model's grouping as label id to mode name. Notes the model left out are not listed. */
+export function axialGroups(c: AxialCoding): Map<string, string> {
+  return new Map(c.modes.flatMap((m) => m.ids.map((id): [string, string] => [id, m.name])));
 }

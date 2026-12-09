@@ -5,6 +5,8 @@
 //     -> examples/synth/recorded/prompts/<case id>.txt (one file per sampled combination)
 //   taxonomy --labels examples/review/labels.jsonl --judge <spec>   (default --max-modes)
 //     -> examples/review/recorded/prompt.txt
+//   taxonomy --labels examples/review/labels-coded.jsonl --judge <spec>   (default --max-modes)
+//     -> examples/review/recorded-coded/prompt.txt
 //
 // The requests are not rebuilt here. The real pipelines (synthesise and axialCode) run against a judge that only
 // records what it is asked and answers "skipped", so the files hold what a live judge would be sent.
@@ -39,6 +41,12 @@ export const AXIAL_RUN = { labels: "examples/review/labels.jsonl", maxModes: DEF
 export const AXIAL_PROMPT = "examples/review/recorded/prompt.txt";
 export const AXIAL_ANSWER = "examples/review/recorded/answer.json";
 export const AXIAL_FIXTURE = "examples/review/recorded/fixture.json";
+
+/** The taxonomy run on the hand-coded labels, recorded so the model's agreement with the hand coding can be replayed. */
+export const AXIAL_CODED_RUN = { labels: "examples/review/labels-coded.jsonl", maxModes: DEFAULT_MAX_MODES } as const;
+export const AXIAL_CODED_PROMPT = "examples/review/recorded-coded/prompt.txt";
+export const AXIAL_CODED_ANSWER = "examples/review/recorded-coded/answer.json";
+export const AXIAL_CODED_FIXTURE = "examples/review/recorded-coded/fixture.json";
 
 export const ANSWER_LINE = "Answer with only the JSON object.";
 
@@ -79,14 +87,24 @@ export async function synthRequests(root: string = REPO_ROOT): Promise<DumpedReq
   });
 }
 
+/** The single request that taxonomy --judge sends for one labels file and --max-modes. */
+async function taxonomyRequest(root: string, run: { labels: string; maxModes: number }, id: string, promptPath: string): Promise<DumpedRequest> {
+  const records = await readLabels(join(root, run.labels), true);
+  const { judge, requests } = recordingJudge();
+  await axialCode(records, judge, run.maxModes);
+  const [request, ...extra] = requests;
+  if (request === undefined || extra.length > 0) throw new Error(`taxonomy sent ${requests.length} requests for ${run.labels}, expected 1`);
+  return { id, promptPath, request };
+}
+
 /** The single request that taxonomy --judge sends for AXIAL_RUN. */
 export async function axialRequest(root: string = REPO_ROOT): Promise<DumpedRequest> {
-  const records = await readLabels(join(root, AXIAL_RUN.labels), true);
-  const { judge, requests } = recordingJudge();
-  await axialCode(records, judge, AXIAL_RUN.maxModes);
-  const [request, ...extra] = requests;
-  if (request === undefined || extra.length > 0) throw new Error(`taxonomy sent ${requests.length} requests, expected 1`);
-  return { id: "axial", promptPath: AXIAL_PROMPT, request };
+  return taxonomyRequest(root, AXIAL_RUN, "axial", AXIAL_PROMPT);
+}
+
+/** The single request that taxonomy --judge sends for AXIAL_CODED_RUN. */
+export async function axialCodedRequest(root: string = REPO_ROOT): Promise<DumpedRequest> {
+  return taxonomyRequest(root, AXIAL_CODED_RUN, "axial-coded", AXIAL_CODED_PROMPT);
 }
 
 /**
@@ -109,9 +127,9 @@ export function renderPromptFile(request: JudgeRequest): string {
   ].join("\n");
 }
 
-/** Every recorded request: the synth ones, then the axial one. */
+/** Every recorded request: the synth ones, then the axial one, then the axial one on the hand-coded labels. */
 export async function allRequests(root: string = REPO_ROOT): Promise<DumpedRequest[]> {
-  return [...(await synthRequests(root)), await axialRequest(root)];
+  return [...(await synthRequests(root)), await axialRequest(root), await axialCodedRequest(root)];
 }
 
 /** Paths (relative to root) whose prompt file is missing or differs from what the code builds now. */

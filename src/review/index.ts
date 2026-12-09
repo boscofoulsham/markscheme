@@ -12,8 +12,8 @@ import { loadItems } from "./items.ts";
 import { readLabels, writeLabels } from "./labels.ts";
 import { isLoopbackHost, startReviewServer } from "./server.ts";
 import { createJudge } from "../judge/index.ts";
-import { axialCode, type AxialCoding, DEFAULT_MAX_MODES, MAX_MODES_LIMIT, renderAxial } from "./axial.ts";
-import { buildTaxonomy, DEFAULT_MIN_COUNT, renderTaxonomy } from "./taxonomy.ts";
+import { axialCode, type AxialCoding, axialGroups, DEFAULT_MAX_MODES, MAX_MODES_LIMIT, renderAxial } from "./axial.ts";
+import { buildTaxonomy, DEFAULT_MIN_COUNT, measureAgreement, MIN_AGREEMENT_ITEMS, renderAgreement, renderTaxonomy } from "./taxonomy.ts";
 
 const DEFAULT_PORT = 4317;
 
@@ -39,6 +39,10 @@ axial coding. It is not a substitute for reading the traces.
   --max-modes <n>   most modes the judge may suggest (default ${DEFAULT_MAX_MODES}, needs --judge)
   --write           save the keyword group names into each label's failureModes (later runs treat them as set by hand)
   --json            machine-readable output (when the judge ran: {"keywords": ..., "axial": ...})
+
+When at least ${MIN_AGREEMENT_ITEMS} failed items have failureModes set by hand, taxonomy also reports how well the keyword groups
+(formed with those modes ignored) and the judge's modes agree with yours: adjusted Rand index (ARI), pair
+precision and pair recall. With --json this is the "agreement" object.
 `;
 
 const EXPORT_HELP = `Usage: markscheme export-cases --labels <labels.jsonl> [--out ${DEFAULT_EXPORT_FILE}] [--mode <failure mode>] [--force]
@@ -199,12 +203,16 @@ export async function cmdTaxonomy(args: string[], io: CliIo): Promise<number> {
   const { taxonomy, autoAssignments } = buildTaxonomy(records, minCount);
 
   const axial = values.judge === undefined ? undefined : await suggestAxial(records, values.judge, maxModes, io);
+  const agreement = measureAgreement(records, minCount, axial === undefined ? undefined : axialGroups(axial));
 
-  if (values.json) io.stdout(`${JSON.stringify(axial === undefined ? taxonomy : { keywords: taxonomy, axial }, null, 2)}\n`);
-  else {
+  if (values.json) {
+    const body = axial === undefined ? { ...taxonomy } : { keywords: taxonomy, axial };
+    io.stdout(`${JSON.stringify(agreement === undefined ? body : { ...body, agreement }, null, 2)}\n`);
+  } else {
     if (taxonomy.failures === 0) io.stdout("No failed items in the labels file, so there is nothing to group.\n");
     else io.stdout(renderTaxonomy(taxonomy));
     if (axial) io.stdout(`\n${renderAxial(axial)}`);
+    if (agreement) io.stdout(`\n${renderAgreement(agreement)}`);
   }
 
   if (values.write) {
