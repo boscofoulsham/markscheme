@@ -291,6 +291,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   // --defer-judge builds no judge at all, so no judge key or setting is read in this process.
   const judge = deferJudge ? undefined : await makeJudge(values.judge ?? config.judge, io, cacheDir, values["escalate-to"] ?? config.judgeEscalateTo);
   const raw = await runSuite(config, { cwd: dirname(configPath), judge, env, outDir });
+  if (values.repeat !== undefined) raw.repeatOverride = config.repeat as number;
   if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));

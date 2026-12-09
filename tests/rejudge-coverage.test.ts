@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
 import { createMockJudge } from "../src/judge/index.ts";
-import { inferredRepeatFlag, planCase, planRun, rejudgeRun, suiteAttempts } from "../src/rejudge/index.ts";
+import { expectedAttempts, planCase, planRun, rejudgeRun, suiteAttempts } from "../src/rejudge/index.ts";
 import type { CaseResult, CheckResult, RunResult, SuiteCase, SuiteConfig } from "../src/types.ts";
 
 function capture(cwd: string) {
@@ -157,7 +157,7 @@ describe("rejudge refuses results that do not cover the suite", () => {
     const { code, err } = await rejudge(dir);
     expect(code).toBe(2);
     expect(err).toContain(
-      'case "bad" has 2 attempts in the results, but the suite file runs it 3 times, and the counts are not what run --repeat would give either (the same count for every case).',
+      'case "bad" has 2 attempts in the results, but the suite file runs it 3 times.',
     );
     expect(existsSync(join(dir, "judged"))).toBe(false);
   });
@@ -202,13 +202,39 @@ describe("rejudge accepts results that cover the suite", () => {
     expect(out).toContain("judged 1 rubric check again");
   });
 
-  it("a run with --repeat, which results.json does not record, is recognised from its attempt counts", async () => {
+  it("a run with --repeat records it, and rejudge checks the counts against it", async () => {
     const dir = project(REPEATED);
     await deferredRun(dir, ["--repeat", "2"]);
+    expect(readRun(dir).repeatOverride).toBe(2);
     const { code, out } = await rejudge(dir);
     expect(code).toBe(0);
     expect(out).toContain("judged 4 rubric checks again");
     expect(readRun(dir, "judged/results.json").cases.map((c) => c.attempts?.length)).toEqual([2, 2]);
+  });
+
+  it("the same number of attempts deleted from every case is refused", async () => {
+    const dir = project(REPEATED);
+    await deferredRun(dir);
+    tamper(dir, (run) => {
+      for (const c of run.cases) {
+        c.checks = c.checks.filter((check) => !check.id.endsWith("@3"));
+        c.attempts = c.attempts?.slice(0, 2);
+      }
+    });
+    const { code, err } = await rejudge(dir);
+    expect(code).toBe(2);
+    expect(err).toContain("has 2 attempts in the results, but the suite file runs it 3 times");
+  });
+
+  it("a forged repeatOverride must still match every case's attempts", async () => {
+    const dir = project(REPEATED);
+    await deferredRun(dir, ["--repeat", "2"]);
+    tamper(dir, (run) => {
+      run.repeatOverride = 7;
+    });
+    const { code, err } = await rejudge(dir);
+    expect(code).toBe(2);
+    expect(err).toContain("but the run's --repeat 7 runs it 7 times");
   });
 
   it("a run with --repeat 1 on a repeated suite", async () => {
@@ -242,17 +268,18 @@ describe("matching building blocks", () => {
     expect(suiteAttempts(sc("a"), config([]))).toBe(1);
   });
 
-  it("inferredRepeatFlag finds the one k that --repeat would give, and keeps a fixed-output case's own repeat", () => {
+  it("expectedAttempts uses the run's --repeat for every case it applies to, and keeps a fixed-output case's own repeat", () => {
     const fixed = sc("f", { output: "x", repeat: 1 });
-    expect(inferredRepeatFlag([{ suiteCase: sc("a", { repeat: 5 }), attempts: 2 }, { suiteCase: sc("b"), attempts: 2 }])).toBe(2);
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 2 }, { suiteCase: fixed, attempts: 1 }])).toBe(2);
+    expect(expectedAttempts(sc("a", { repeat: 5 }), config([], 3), 2)).toBe(2);
+    expect(expectedAttempts(fixed, config([], 3), 2)).toBe(1);
     // A fixed output with no repeat of its own takes the flag's k like any other case.
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 3 }, { suiteCase: sc("g", { output: "x" }), attempts: 3 }])).toBe(3);
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 2 }, { suiteCase: sc("b"), attempts: 3 }])).toBeNull();
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 2 }, { suiteCase: fixed, attempts: 2 }])).toBeNull();
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 0 }])).toBeNull();
-    expect(inferredRepeatFlag([{ suiteCase: sc("a"), attempts: 101 }])).toBeNull();
-    expect(inferredRepeatFlag([])).toBeNull();
+    expect(expectedAttempts(sc("g", { output: "x" }), config([], 3), 2)).toBe(2);
+    expect(expectedAttempts(sc("a", { repeat: 5 }), config([], 3), undefined)).toBe(5);
+  });
+
+  it("planRun refuses a repeatOverride that is not a whole number from 1 to 100", () => {
+    expect(() => planRun({ ...run([result("a", 1)]), repeatOverride: 0 }, config([sc("a")]))).toThrow("repeatOverride in the results must be a whole number");
+    expect(() => planRun({ ...run([result("a", 1)]), repeatOverride: 1.5 }, config([sc("a")]))).toThrow("repeatOverride in the results must be a whole number");
   });
 
   it("planRun accepts the suite's own counts, including a case-level repeat, and keeps the results' order", () => {
@@ -260,7 +287,7 @@ describe("matching building blocks", () => {
     expect(planned.map((p) => [p.c.caseId, p.groups.length])).toEqual([["b", 3], ["a", 2]]);
   });
 
-  it("planRun refuses mixed counts that neither the suite nor one --repeat gives", () => {
+  it("planRun refuses counts that differ from the suite's when no --repeat was recorded", () => {
     expect(() => planRun(run([result("a", 2), result("b", 1)]), config([sc("a"), sc("b", { repeat: 3 })], 2))).toThrow(
       'case "b" has 1 attempt in the results, but the suite file runs it 3 times',
     );

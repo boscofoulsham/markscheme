@@ -329,6 +329,8 @@ export interface RunResult {
   reliability?: SuiteReliability;
   /** v2: what the badge shows (default overall). */
   badgeMetric?: "overall" | "pass_hat_k";
+  /** v2: the k of `run --repeat <k>`, when the command line overrode the suite's repeat. Rejudge checks attempt counts against it. */
+  repeatOverride?: number;
 }
 
 /** shields.io endpoint badge JSON. */

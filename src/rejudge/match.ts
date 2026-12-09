@@ -85,17 +85,6 @@ function repeatFlagApplies(suiteCase: SuiteCase): boolean {
   return suiteCase.output === undefined || suiteCase.repeat === undefined;
 }
 
-/**
- * The k of `run --repeat <k>` when the attempt counts are what that flag gives and the suite's own counts are not:
- * every case the flag changes has k attempts, and every other case has its own repeat. Null when no k fits.
- */
-export function inferredRepeatFlag(counts: ReadonlyArray<{ suiteCase: SuiteCase; attempts: number }>): number | null {
-  const flagged = counts.filter((x) => repeatFlagApplies(x.suiteCase));
-  const k = flagged[0]?.attempts;
-  if (k === undefined || k < 1 || k > MAX_REPEAT) return null;
-  const fits = counts.every((x) => (repeatFlagApplies(x.suiteCase) ? x.attempts === k : x.attempts === x.suiteCase.repeat));
-  return fits ? k : null;
-}
 
 function quoted(ids: readonly string[]): string {
   return ids.map((id) => `"${id}"`).join(", ");
@@ -118,21 +107,26 @@ function checkCaseIds(run: RunResult, config: SuiteConfig): void {
 }
 
 /** Refuses attempt counts that neither the suite file nor one `run --repeat <k>` would give. */
-function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig): void {
-  const counts = planned.map((p) => ({ suiteCase: p.suiteCase, attempts: p.groups.length }));
-  const off = counts.find((x) => x.attempts !== suiteAttempts(x.suiteCase, config));
-  if (off === undefined || inferredRepeatFlag(counts) !== null) return;
-  const expected = suiteAttempts(off.suiteCase, config);
-  throw new UsageError(
-    `case "${off.suiteCase.id}" has ${off.attempts} attempt${off.attempts === 1 ? "" : "s"} in the results, but the suite file runs it ${expected} time${expected === 1 ? "" : "s"}, ` +
-      `and the counts are not what run --repeat would give either (the same count for every case). ${ADVICE}`,
-  );
+function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig, repeatOverride: number | undefined): void {
+  for (const p of planned) {
+    const expected = expectedAttempts(p.suiteCase, config, repeatOverride);
+    if (p.groups.length === expected) continue;
+    const by = repeatOverride !== undefined && repeatFlagApplies(p.suiteCase) ? `the run's --repeat ${repeatOverride}` : "the suite file";
+    throw new UsageError(
+      `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
+    );
+  }
+}
+
+/** Attempts one case gets: the run's --repeat when it overrode the suite (see cmdRun), otherwise the suite file's. */
+export function expectedAttempts(suiteCase: SuiteCase, config: SuiteConfig, repeatOverride: number | undefined): number {
+  return repeatOverride !== undefined && repeatFlagApplies(suiteCase) ? repeatOverride : suiteAttempts(suiteCase, config);
 }
 
 /**
  * Pairs every case of the results with its suite case, in the results' order, after checking that the results cover
  * the suite exactly: the same suite name, every case and no other, every check of every attempt, and the attempt
- * counts the suite (or one run --repeat) gives. Throws a UsageError naming the first problem.
+ * counts the suite gives, or the run's recorded --repeat. Throws a UsageError naming the first problem.
  */
 export function planRun(run: RunResult, config: SuiteConfig): PlannedCase[] {
   if (run.suite !== config.name) throw new UsageError(`the results are from suite "${run.suite}" but the suite file is "${config.name}". Use the suite file the run used.`);
@@ -142,6 +136,9 @@ export function planRun(run: RunResult, config: SuiteConfig): PlannedCase[] {
     const suiteCase = suiteCases.get(c.caseId) as SuiteCase;
     return { c, suiteCase, groups: planCase(c, suiteCase) };
   });
-  checkAttemptCounts(planned, config);
+  if (run.repeatOverride !== undefined && !(Number.isInteger(run.repeatOverride) && run.repeatOverride >= 1 && run.repeatOverride <= MAX_REPEAT)) {
+    throw new UsageError(`repeatOverride in the results must be a whole number from 1 to ${MAX_REPEAT}. ${ADVICE}`);
+  }
+  checkAttemptCounts(planned, config, run.repeatOverride);
   return planned;
 }

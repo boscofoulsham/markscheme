@@ -14,7 +14,7 @@ import { planRun, type PlannedCase, type Slot } from "./match.ts";
 import { rescoreCase, rescoreRun } from "./rescore.ts";
 
 export { loadResults, parseResults } from "./load.ts";
-export { inferredRepeatFlag, planCase, planRun, suiteAttempts } from "./match.ts";
+export { expectedAttempts, planCase, planRun, suiteAttempts } from "./match.ts";
 export { failureReasonsFor, rescoreCase, rescoreRun, type Gates } from "./rescore.ts";
 
 export interface RejudgeOptions {
