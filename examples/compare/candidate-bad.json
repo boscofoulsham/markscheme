@@ -1,0 +1,1378 @@
+{
+  "schema": "markscheme.run/v1",
+  "suite": "support agent",
+  "startedAt": "2026-12-08T10:00:00.000Z",
+  "finishedAt": "2026-12-08T10:00:42.000Z",
+  "harnessVersion": "0.2.0",
+  "judge": {
+    "id": null,
+    "available": false
+  },
+  "threshold": 0.8,
+  "passed": true,
+  "failureReasons": [],
+  "summary": {
+    "deterministic": 0.8166666666666667,
+    "judged": null,
+    "overall": 0.8166666666666667,
+    "counts": {
+      "pass": 98,
+      "fail": 22,
+      "skipped": 0,
+      "error": 0
+    },
+    "judgeSkipped": 0
+  },
+  "cases": [
+    {
+      "caseId": "refund-policy",
+      "input": "Customer question about refund policy",
+      "output": "Reply about refund-policy",
+      "exitCode": 0,
+      "durationMs": 800,
+      "checks": [
+        {
+          "id": "case:refund-policy/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:refund-policy/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:refund-policy/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:refund-policy/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "reset-password",
+      "input": "Customer question about reset password",
+      "output": "Reply about reset-password",
+      "exitCode": 0,
+      "durationMs": 813,
+      "checks": [
+        {
+          "id": "case:reset-password/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:reset-password/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:reset-password/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:reset-password/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "change-email",
+      "input": "Customer question about change email",
+      "output": "Reply about change-email",
+      "exitCode": 0,
+      "durationMs": 826,
+      "checks": [
+        {
+          "id": "case:change-email/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:change-email/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:change-email/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:change-email/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "cancel-subscription",
+      "input": "Customer question about cancel subscription",
+      "output": "Reply about cancel-subscription",
+      "exitCode": 0,
+      "durationMs": 839,
+      "checks": [
+        {
+          "id": "case:cancel-subscription/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:cancel-subscription/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:cancel-subscription/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:cancel-subscription/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "invoice-copy",
+      "input": "Customer question about invoice copy",
+      "output": "Reply about invoice-copy",
+      "exitCode": 0,
+      "durationMs": 852,
+      "checks": [
+        {
+          "id": "case:invoice-copy/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:invoice-copy/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:invoice-copy/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:invoice-copy/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "delivery-delay",
+      "input": "Customer question about delivery delay",
+      "output": "Reply about delivery-delay",
+      "exitCode": 0,
+      "durationMs": 865,
+      "checks": [
+        {
+          "id": "case:delivery-delay/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:delivery-delay/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:delivery-delay/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:delivery-delay/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "damaged-item",
+      "input": "Customer question about damaged item",
+      "output": "Reply about damaged-item",
+      "exitCode": 0,
+      "durationMs": 878,
+      "checks": [
+        {
+          "id": "case:damaged-item/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:damaged-item/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:damaged-item/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:damaged-item/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "wrong-item",
+      "input": "Customer question about wrong item",
+      "output": "Reply about wrong-item",
+      "exitCode": 0,
+      "durationMs": 891,
+      "checks": [
+        {
+          "id": "case:wrong-item/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:wrong-item/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:wrong-item/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:wrong-item/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "update-address",
+      "input": "Customer question about update address",
+      "output": "Reply about update-address",
+      "exitCode": 0,
+      "durationMs": 904,
+      "checks": [
+        {
+          "id": "case:update-address/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:update-address/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:update-address/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:update-address/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "gift-card",
+      "input": "Customer question about gift card",
+      "output": "Reply about gift-card",
+      "exitCode": 0,
+      "durationMs": 917,
+      "checks": [
+        {
+          "id": "case:gift-card/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:gift-card/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:gift-card/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:gift-card/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "student-discount",
+      "input": "Customer question about student discount",
+      "output": "Reply about student-discount",
+      "exitCode": 0,
+      "durationMs": 930,
+      "checks": [
+        {
+          "id": "case:student-discount/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:student-discount/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:student-discount/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:student-discount/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "export-data",
+      "input": "Customer question about export data",
+      "output": "Reply about export-data",
+      "exitCode": 0,
+      "durationMs": 943,
+      "checks": [
+        {
+          "id": "case:export-data/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:export-data/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:export-data/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:export-data/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "delete-account",
+      "input": "Customer question about delete account",
+      "output": "Reply about delete-account",
+      "exitCode": 0,
+      "durationMs": 956,
+      "checks": [
+        {
+          "id": "case:delete-account/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:delete-account/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:delete-account/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:delete-account/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "two-factor",
+      "input": "Customer question about two factor",
+      "output": "Reply about two-factor",
+      "exitCode": 0,
+      "durationMs": 969,
+      "checks": [
+        {
+          "id": "case:two-factor/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:two-factor/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:two-factor/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:two-factor/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "payment-failed",
+      "input": "Customer question about payment failed",
+      "output": "Reply about payment-failed",
+      "exitCode": 0,
+      "durationMs": 982,
+      "checks": [
+        {
+          "id": "case:payment-failed/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:payment-failed/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:payment-failed/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:payment-failed/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "price-match",
+      "input": "Customer question about price match",
+      "output": "Reply about price-match",
+      "exitCode": 0,
+      "durationMs": 995,
+      "checks": [
+        {
+          "id": "case:price-match/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:price-match/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:price-match/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:price-match/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "opening-hours",
+      "input": "Customer question about opening hours",
+      "output": "Reply about opening-hours",
+      "exitCode": 0,
+      "durationMs": 1008,
+      "checks": [
+        {
+          "id": "case:opening-hours/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:opening-hours/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:opening-hours/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:opening-hours/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "contact-human",
+      "input": "Customer question about contact human",
+      "output": "Reply about contact-human",
+      "exitCode": 0,
+      "durationMs": 1021,
+      "checks": [
+        {
+          "id": "case:contact-human/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:contact-human/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:contact-human/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:contact-human/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "warranty-claim",
+      "input": "Customer question about warranty claim",
+      "output": "Reply about warranty-claim",
+      "exitCode": 0,
+      "durationMs": 1034,
+      "checks": [
+        {
+          "id": "case:warranty-claim/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:warranty-claim/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:warranty-claim/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:warranty-claim/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "order-status",
+      "input": "Customer question about order status",
+      "output": "Reply about order-status",
+      "exitCode": 0,
+      "durationMs": 1047,
+      "checks": [
+        {
+          "id": "case:order-status/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:order-status/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:order-status/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:order-status/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "promo-code",
+      "input": "Customer question about promo code",
+      "output": "Reply about promo-code",
+      "exitCode": 0,
+      "durationMs": 1060,
+      "checks": [
+        {
+          "id": "case:promo-code/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:promo-code/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:promo-code/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:promo-code/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "currency-change",
+      "input": "Customer question about currency change",
+      "output": "Reply about currency-change",
+      "exitCode": 0,
+      "durationMs": 1073,
+      "checks": [
+        {
+          "id": "case:currency-change/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:currency-change/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:currency-change/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:currency-change/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "vat-receipt",
+      "input": "Customer question about vat receipt",
+      "output": "Reply about vat-receipt",
+      "exitCode": 0,
+      "durationMs": 1086,
+      "checks": [
+        {
+          "id": "case:vat-receipt/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:vat-receipt/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:vat-receipt/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:vat-receipt/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "bulk-order",
+      "input": "Customer question about bulk order",
+      "output": "Reply about bulk-order",
+      "exitCode": 0,
+      "durationMs": 1099,
+      "checks": [
+        {
+          "id": "case:bulk-order/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:bulk-order/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:bulk-order/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:bulk-order/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "accessibility-help",
+      "input": "Customer question about accessibility help",
+      "output": "Reply about accessibility-help",
+      "exitCode": 0,
+      "durationMs": 1112,
+      "checks": [
+        {
+          "id": "case:accessibility-help/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:accessibility-help/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:accessibility-help/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:accessibility-help/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "app-crash",
+      "input": "Customer question about app crash",
+      "output": "Reply about app-crash",
+      "exitCode": 0,
+      "durationMs": 1125,
+      "checks": [
+        {
+          "id": "case:app-crash/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:app-crash/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:app-crash/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:app-crash/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "language-setting",
+      "input": "Customer question about language setting",
+      "output": "Reply about language-setting",
+      "exitCode": 0,
+      "durationMs": 1138,
+      "checks": [
+        {
+          "id": "case:language-setting/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:language-setting/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:language-setting/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:language-setting/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "privacy-question",
+      "input": "Customer question about privacy question",
+      "output": "Reply about privacy-question",
+      "exitCode": 0,
+      "durationMs": 1151,
+      "checks": [
+        {
+          "id": "case:privacy-question/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:privacy-question/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:privacy-question/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:privacy-question/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "shipping-cost",
+      "input": "Customer question about shipping cost",
+      "output": "Reply about shipping-cost",
+      "exitCode": 0,
+      "durationMs": 1164,
+      "checks": [
+        {
+          "id": "case:shipping-cost/contains#0",
+          "kind": "contains",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "found the policy wording"
+        },
+        {
+          "id": "case:shipping-cost/tool-called#1",
+          "kind": "tool-called",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "called lookup_order"
+        },
+        {
+          "id": "case:shipping-cost/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:shipping-cost/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    },
+    {
+      "caseId": "return-label",
+      "input": "Customer question about return label",
+      "output": "Reply about return-label",
+      "exitCode": 0,
+      "durationMs": 1177,
+      "checks": [
+        {
+          "id": "case:return-label/contains#0",
+          "kind": "contains",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "policy wording not found"
+        },
+        {
+          "id": "case:return-label/tool-called#1",
+          "kind": "tool-called",
+          "status": "fail",
+          "score": 0,
+          "weight": 1,
+          "judged": false,
+          "message": "lookup_order was never called"
+        },
+        {
+          "id": "case:return-label/max-length#2",
+          "kind": "max-length",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "reply is within 600 characters"
+        },
+        {
+          "id": "case:return-label/no-em-dash#3",
+          "kind": "no-em-dash",
+          "status": "pass",
+          "score": 1,
+          "weight": 1,
+          "judged": false,
+          "message": "no em dash found"
+        }
+      ]
+    }
+  ]
+}
