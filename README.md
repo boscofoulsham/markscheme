@@ -237,6 +237,47 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `no-em-dash` | none | No U+2014 in the output |
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
 | `llm-rubric` | rubric text | The judge says the output meets the rubric (judged, skipped without a judge) |
+| `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Recall, MRR and nDCG meet their minimums (see below) |
+
+### Retrieval checks
+
+Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`.
+
+```yaml
+- type: retrieval
+  expected: [docs/snoozly.md#L7, docs/snoozly.md#L3]
+  k: 5                      # default 10
+  metrics: [recall_at_k, mrr, ndcg_at_k]   # default: all three
+  min: 0.5                  # minimum for every listed metric, default 0.5
+```
+
+To set a different minimum for each metric, give `metrics` as a map and leave out `min`: `metrics: { recall_at_k: 0.8, mrr: 0.5 }`.
+
+The agent prints JSON on stdout, best result first:
+
+```json
+{"results":[{"id":"docs/snoozly.md#L7","score":3},{"id":"docs/snoozly.md#L3"}]}
+```
+
+Extra fields such as `score` or `text` are ignored. Ids are compared exactly, with no trimming and no case folding. If the agent logs before the JSON, the last non-empty line is used. Output that is not valid JSON, has no `results` array, or has a result without a string `id` fails the check with a score of 0.
+
+Relevance is binary: an id is either in `expected` or not.
+
+- **Recall at k:** the share of expected ids that appear in the top `k` results.
+- **MRR:** 1 divided by the rank of the first expected id. It looks at the whole list, not just the top `k`. It is 0 if none appear.
+- **nDCG at k:** rewards expected ids that appear early in the top `k`. A hit at rank 1 counts fully, and later hits count less. The score is divided by the best possible score, so 1 means a perfect order.
+
+Duplicate ids in the results are dropped, keeping the first. The check scores the mean of the listed metrics, so partial credit counts towards the suite score. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). The result file records all three metrics, the hits and the rank of the first hit, and the run summary adds the mean of each across cases.
+
+A runnable example is in [`examples/retrieval`](examples/retrieval):
+
+```
+$ node src/cli.ts run --config examples/retrieval/markscheme.yml --out /tmp/ret-out
+markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
+  deterministic 95%, judged n/a; 6 pass, 0 fail, 0 error, 0 skipped
+  retrieval: recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks
+  results written to /tmp/ret-out
+```
 
 ## How scores work
 

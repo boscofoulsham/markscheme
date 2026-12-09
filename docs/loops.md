@@ -7,7 +7,7 @@ This page spells out each loop concretely. The reasoning behind it is in [DESIGN
 | | |
 |---|---|
 | **Dataset** | `markscheme.yml` in the agent repo: 10 to 30 cases, mixing golden inputs, edge cases and adversarial ones, each with assertions. |
-| **Graders** | Deterministic: `contains`, `not-contains`, `icontains`, `regex`, `not-regex`, `equals`, `is-json`, `json-schema`, `max-length`, `min-length`, `exit-code`, `no-em-dash`, `british-english`. Judged: `llm-rubric`, with a weight. |
+| **Graders** | Deterministic: `contains`, `not-contains`, `icontains`, `regex`, `not-regex`, `equals`, `is-json`, `json-schema`, `max-length`, `min-length`, `exit-code`, `no-em-dash`, `british-english`, `retrieval` (recall at k, MRR and nDCG at k for agents that return ranked ids, with partial credit). Judged: `llm-rubric`, with a weight. |
 | **Threshold** | `threshold: 0.8` by default. CI fails below it, and fails if `require_judge` is set and a judged check was skipped. |
 | **Where results live** | `.markscheme/results.json` as a workflow artefact, a table in the job summary, and `score.json` (Shields endpoint format) force-pushed as a single commit to an orphan `badges` branch on pushes to the default branch only. |
 
