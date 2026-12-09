@@ -2,9 +2,10 @@
 // and aggregates the scores.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
@@ -12,6 +13,7 @@ import { isTrajectoryType } from "./assertions/trajectory.ts";
 import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
 import { loadTraces } from "./traces/index.ts";
 import { formatPercent, summarise } from "./score.ts";
+import { agentEnvironment } from "./secrets.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -26,7 +28,10 @@ export interface RunOptions {
   judge?: Judge;
   now?: () => Date;
   concurrency?: number;
-  /** Base environment for commands. Defaults to process.env. */
+  /**
+   * Base environment for commands. Defaults to process.env. Secret-looking variables (API keys, tokens,
+   * judge settings, ACTIONS_*) are removed before the agent sees it, unless run.env_passthrough names them.
+   */
   env?: NodeJS.ProcessEnv;
   /** v2: output directory; per-attempt trace directories go under <outDir>/traces. Defaults to the OS temp dir. */
   outDir?: string;
@@ -158,16 +163,55 @@ interface AttemptRun {
   traceFiles: string[];
 }
 
-/** Lists trace files an agent wrote into its per-attempt directory. */
-function traceFilesIn(dir: string): string[] {
+/** Lists trace files an agent wrote into its per-attempt directory, as paths relative to `cwd` when inside it. */
+function traceFilesIn(dir: string, cwd: string): string[] {
+  const shown = isInside(cwd, dir) ? relative(cwd, dir) || "." : dir;
   try {
     return readdirSync(dir)
       .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
       .sort()
-      .map((f) => join(dir, f));
+      .map((f) => join(shown, f));
   } catch {
     return [];
   }
+}
+
+/** True when `path` is `root` or lies under it, compared as resolved paths. */
+export function isInside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
+/**
+ * Directory name for a case's traces: a readable slug plus 12 hex characters of the id's SHA-256, so two ids
+ * never share a directory and no id (not even "." or "..") can name a path outside the traces folder.
+ */
+export function traceDirName(caseId: string): string {
+  const slug = caseId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
+  return `${slug === "" ? "case" : slug}-${createHash("sha256").update(caseId).digest("hex").slice(0, 12)}`;
+}
+
+/**
+ * Empties and creates one attempt's trace directory. Refuses when the directory would fall outside `root`, or
+ * when the traces folder, the case folder or the attempt folder is a symbolic link (the agent can write there,
+ * and a link would make the clean-up delete files elsewhere).
+ */
+export function prepareTraceDir(root: string, caseId: string, attempt: number): string {
+  const caseDir = join(root, traceDirName(caseId));
+  const dir = join(caseDir, String(attempt));
+  if (!isInside(root, dir) || resolve(dir) === resolve(root)) throw new Error(`trace directory ${dir} is outside ${root}`);
+  for (const path of [root, caseDir, dir]) {
+    let link = false;
+    try {
+      link = lstatSync(path).isSymbolicLink();
+    } catch {
+      // Not there yet: nothing to check.
+    }
+    if (link) throw new Error(`trace directory ${path} is a symbolic link, so it was not cleaned`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
@@ -180,15 +224,17 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     output = c.output;
     exitCode = null;
   } else if (config.run) {
-    const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
+    const env: NodeJS.ProcessEnv = { ...agentEnvironment(opts.env ?? process.env, config.run.envPassthrough), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
     for (const [k, v] of Object.entries(c.vars ?? {})) env[envVarName(k)] = v;
     let traceDir: string | undefined;
     if (needsTraces(c) || repeat > 1) {
       // v2: each attempt gets its own trace directory; agents write OTel GenAI JSONL there.
       env.MARKSCHEME_ATTEMPT = String(attempt);
-      traceDir = join(opts.outDir ?? join(tmpdir(), "markscheme"), "traces", safeName(c.id), String(attempt));
-      rmSync(traceDir, { recursive: true, force: true });
-      mkdirSync(traceDir, { recursive: true });
+      try {
+        traceDir = prepareTraceDir(join(opts.outDir ?? join(tmpdir(), "markscheme"), "traces"), c.id, attempt);
+      } catch (err) {
+        return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, (err as Error).message), traces: [], traceFiles: [] };
+      }
       env.MARKSCHEME_TRACES_DIR = traceDir;
     }
     const timeoutMs = config.run.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -205,7 +251,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
     }
-    if (traceDir !== undefined) tracePaths.push(...traceFilesIn(traceDir));
+    if (traceDir !== undefined) for (const f of traceFilesIn(traceDir, opts.cwd)) tracePaths.push(f);
   } else {
     return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
   }
@@ -247,15 +293,14 @@ function needsTraces(c: SuiteCase): boolean {
   return c.traces !== undefined || c.assert.some((a) => isTrajectoryType(a.type));
 }
 
-function safeName(id: string): string {
-  return id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || "case";
-}
-
-/** Mean score over non-skipped checks (errors count 0), unweighted per check weight as in summarise. */
-function attemptScore(checks: readonly CheckResult[]): { score: number | null; passed: boolean } {
+/**
+ * Mean score over non-skipped checks (errors count 0), unweighted per check weight as in summarise. passed is
+ * null when no check ran (every check was skipped), so a skipped attempt counts as neither a pass nor a fail.
+ */
+export function attemptScore(checks: readonly CheckResult[]): { score: number | null; passed: boolean | null } {
   const s = summarise([...checks]);
   const ran = checks.filter((k) => k.status !== "skipped");
-  return { score: s.overall, passed: ran.length > 0 && ran.every((k) => k.status === "pass") };
+  return { score: s.overall, passed: ran.length === 0 ? null : ran.every((k) => k.status === "pass") };
 }
 
 async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {

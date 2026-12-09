@@ -1,8 +1,9 @@
 // Error analysis loop: review (label items), taxonomy (group failure notes), export-cases (regression cases).
 
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { lstat, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError } from "../errors.ts";
 import type { CliIo } from "../types.ts";
@@ -19,7 +20,8 @@ const REVIEW_HELP = `Usage: markscheme review <results.json | traces file or dir
 Starts a local page for labelling items pass or fail and writing notes.
   --labels <file>   where labels are saved (default: the labels.jsonl you pass, else ./labels.jsonl)
   --port <n>        port to listen on (default ${DEFAULT_PORT})
-  --host <address>  address to bind (default 127.0.0.1). Anything else prints a warning.
+  --host <address>  address to bind (default 127.0.0.1). A non-loopback address also needs --allow-remote.
+  --allow-remote    allow a non-loopback --host. Anyone who can reach it can read your outputs.
   --no-open         do not open a browser
 Press Ctrl+C to stop.
 `;
@@ -43,6 +45,37 @@ function isLoopbackOrAbsent(host: string | undefined): boolean {
   return host === undefined || isLoopbackHost(host);
 }
 
+const SUITE_FILE = /^markscheme\.ya?ml$/i;
+
+/**
+ * Why export-cases must not write to `path`, or undefined when it may. The name is compared without regard to
+ * case. With --force the target must be a plain file, not a link, whose real name is not a suite file.
+ */
+export async function exportTargetProblem(path: string, force: boolean): Promise<string | undefined> {
+  const suite = "export-cases never writes into a markscheme.yml. Choose another --out file and copy the cases across.";
+  if (SUITE_FILE.test(basename(path))) return suite;
+  // Without --force the file is opened with "wx", which refuses any existing path, links included.
+  if (!force) return undefined;
+  const info = await lstat(path).catch(() => null);
+  if (info === null) return undefined;
+  if (info.isSymbolicLink()) return `${path} is a symbolic link. export-cases will not overwrite a link, even with --force.`;
+  if (!info.isFile()) return `${path} is not a regular file.`;
+  const real = await realpath(path).catch(() => path);
+  return SUITE_FILE.test(basename(real)) ? suite : undefined;
+}
+
+/** Writes a new file beside `path`, then renames it over `path`, so an existing link is replaced rather than followed. */
+async function writeReplacing(path: string, text: string): Promise<void> {
+  const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
+  await writeFile(tmp, text, { encoding: "utf8", flag: "wx", mode: 0o644 });
+  try {
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
 function openBrowser(url: string, platform: NodeJS.Platform): void {
   const [cmd, args]: [string, string[]] = platform === "darwin" ? ["open", [url]] : platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   try {
@@ -63,11 +96,22 @@ export async function cmdReview(args: string[], io: CliIo): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { labels: { type: "string" }, port: { type: "string" }, host: { type: "string" }, "no-open": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+    options: {
+      labels: { type: "string" },
+      port: { type: "string" },
+      host: { type: "string" },
+      "allow-remote": { type: "boolean" },
+      "no-open": { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
   });
   if (values.help) {
     io.stdout(REVIEW_HELP);
     return 0;
+  }
+  const remote = !isLoopbackOrAbsent(values.host);
+  if (remote && values["allow-remote"] !== true) {
+    throw new UsageError(`${values.host} is not a loopback address. Add --allow-remote if you mean to let other machines reach the review page.`);
   }
   const [path, ...extra] = positionals;
   if (path === undefined || extra.length > 0) throw new UsageError("review needs exactly one path: a results.json, traces or labels.jsonl");
@@ -75,7 +119,7 @@ export async function cmdReview(args: string[], io: CliIo): Promise<number> {
   if (loaded.items.length === 0) throw new UsageError(`${path} has no items to review`);
   const labelsPath = values.labels !== undefined ? resolve(io.cwd, values.labels) : (loaded.ownLabelsPath ?? resolve(io.cwd, "labels.jsonl"));
   for (const warning of loaded.warnings) io.stderr(`markscheme: warning: ${warning}\n`);
-  if (!isLoopbackOrAbsent(values.host)) {
+  if (remote) {
     io.stderr(`markscheme: warning: ${values.host} is not a loopback address. Anyone who can reach it can read your outputs and write labels.\n`);
   }
 
@@ -83,7 +127,8 @@ export async function cmdReview(args: string[], io: CliIo): Promise<number> {
     items: loaded.items,
     labelsPath,
     port: values.port === undefined ? DEFAULT_PORT : parsePort(values.port),
-    ...(values.host === undefined ? {} : { host: values.host, allowRemote: true }),
+    ...(values.host === undefined ? {} : { host: values.host }),
+    ...(remote ? { allowRemote: true } : {}),
   });
   io.stdout(`Reviewing ${loaded.items.length} item${loaded.items.length === 1 ? "" : "s"} from ${basename(path)}. Labels are saved to ${labelsPath}.\n`);
   io.stdout(`Open ${server.url} (Ctrl+C to stop)\n`);
@@ -149,9 +194,9 @@ export async function cmdExportCases(args: string[], io: CliIo): Promise<number>
   }
   if (values.labels === undefined) throw new UsageError("export-cases needs --labels <labels.jsonl>");
   const outPath = resolve(io.cwd, values.out ?? DEFAULT_EXPORT_FILE);
-  if (/^markscheme\.ya?ml$/.test(basename(outPath))) {
-    throw new UsageError("export-cases never writes into a markscheme.yml. Choose another --out file and copy the cases across.");
-  }
+  const force = values.force === true;
+  const early = await exportTargetProblem(outPath, force);
+  if (early !== undefined) throw new UsageError(early);
   const records = await readLabels(resolve(io.cwd, values.labels), true);
   const { usable, skippedNoInput } = exportableFailures(records, values.mode);
   if (skippedNoInput > 0) io.stderr(`markscheme: skipped ${skippedNoInput} failure${skippedNoInput === 1 ? "" : "s"} with no recorded input\n`);
@@ -159,8 +204,10 @@ export async function cmdExportCases(args: string[], io: CliIo): Promise<number>
     io.stderr(`markscheme: no failed items with an input${values.mode ? ` in failure mode "${values.mode}"` : ""}, so nothing was written\n`);
     return 1;
   }
+  const text = renderRegressionSuite(usable);
   try {
-    await writeFile(outPath, renderRegressionSuite(usable), { encoding: "utf8", flag: values.force ? "w" : "wx" });
+    if (force) await writeReplacing(outPath, text);
+    else await writeFile(outPath, text, { encoding: "utf8", flag: "wx" });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new UsageError(`${outPath} already exists. Use --force to overwrite it, or choose another --out.`);
     throw err;

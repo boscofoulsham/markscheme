@@ -124,7 +124,7 @@ document.addEventListener("keydown", function (e) {
   if (action) { e.preventDefault(); action(); }
 });
 
-fetch("/api/items").then(function (res) { return res.json(); }).then(function (data) {
+fetch("/api/items", { headers: { "x-markscheme-token": token } }).then(function (res) { return res.json(); }).then(function (data) {
   items = data.items;
   render();
 }).catch(function (err) { setStatus("Could not load items: " + err.message); });

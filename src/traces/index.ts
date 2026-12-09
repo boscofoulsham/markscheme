@@ -18,7 +18,29 @@ export const MAX_TRACE_FILE_BYTES = 50 * 1024 * 1024;
 /** Lines over this size are skipped with an error. */
 export const MAX_TRACE_LINE_BYTES = 5 * 1024 * 1024;
 
+/** Spans read per file. Later spans are dropped with a problem message, so one file cannot exhaust memory. */
+export const MAX_SPANS_PER_FILE = 100_000;
+/** Problems reported per file; the rest are counted in one "and N more" line, so bad files cannot flood memory. */
+export const MAX_ERRORS_PER_FILE = 20;
+
 const TRACE_EXTENSIONS = /\.(jsonl|ndjson|json)$/i;
+
+/** Collects one file's problems: the first MAX_ERRORS_PER_FILE in full, then only a count. */
+class ProblemList {
+  private readonly kept: string[] = [];
+  private dropped = 0;
+  private readonly label: string;
+  constructor(label: string) {
+    this.label = label;
+  }
+  add(message: string): void {
+    if (this.kept.length < MAX_ERRORS_PER_FILE) this.kept.push(message);
+    else this.dropped++;
+  }
+  list(): string[] {
+    return this.dropped === 0 ? [...this.kept] : [...this.kept, `${this.label}: and ${this.dropped} more problem${this.dropped === 1 ? "" : "s"}`];
+  }
+}
 
 export interface LoadedTraces {
   traces: Trace[];
@@ -36,58 +58,88 @@ interface JsonLine {
 /**
  * Parses one file's text, detecting the format per line. A file that is one JSON document spread over
  * several lines (for example a pretty-printed OTLP envelope) is read as a single record. Problems are
- * reported as "<file>:<line>: <message>"; this function never throws for bad content.
+ * reported as "<file>:<line>: <message>", at most MAX_ERRORS_PER_FILE of them plus a count of the rest, and
+ * at most MAX_SPANS_PER_FILE spans are kept. This function never throws for bad content.
  */
 export function parseTraceText(text: string, file?: string): { traces: Trace[]; errors: string[] } {
   const label = file ?? "trace";
   const fallbackTraceId = file === undefined ? "trace" : basename(file);
-  const errors: string[] = [];
+  const problems = new ProblemList(label);
   const items: TraceItem[] = [];
   const transcripts = new TranscriptCollector(fallbackTraceId);
+  let dropped = 0;
+  const keep = (item: TraceItem): void => {
+    if (items.length < MAX_SPANS_PER_FILE) items.push(item);
+    else dropped++;
+  };
 
-  for (const { lineNo, value } of jsonLines(text, label, errors)) {
+  for (const { lineNo, value } of jsonLines(text, label, problems)) {
     const at = `${label}:${lineNo}`;
     if (!isRecord(value)) {
-      errors.push(`${at}: expected a JSON object`);
+      problems.add(`${at}: expected a JSON object`);
     } else if (isOtlpEnvelope(value)) {
-      const { spans, problems } = spansFromEnvelope(value, fallbackTraceId);
-      for (const s of spans) items.push({ ...s, format: "otel-genai" });
-      for (const p of problems) errors.push(`${at}: ${p}`);
+      const { spans, problems: found } = spansFromEnvelope(value, fallbackTraceId);
+      for (const s of spans) keep({ ...s, format: "otel-genai" });
+      for (const p of found) problems.add(`${at}: ${p}`);
     } else if (isFlatSpan(value)) {
-      items.push({ ...spanFromRecord(value, fallbackTraceId, `${fallbackTraceId}:${lineNo}`), format: "otel-genai" });
+      keep({ ...spanFromRecord(value, fallbackTraceId, `${fallbackTraceId}:${lineNo}`), format: "otel-genai" });
     } else if (isTranscriptLine(value)) {
-      for (const p of transcripts.add(value)) errors.push(`${at}: ${p}`);
+      for (const p of transcripts.add(value)) problems.add(`${at}: ${p}`);
     } else {
-      errors.push(`${at}: not an OTel span, an OTLP envelope or a Claude Code transcript line`);
+      problems.add(`${at}: not an OTel span, an OTLP envelope or a Claude Code transcript line`);
     }
   }
-  for (const s of transcripts.spans()) items.push({ ...s, format: "claude-code" });
-  return { traces: groupTraces(items, file), errors };
+  for (const s of transcripts.spans()) keep({ ...s, format: "claude-code" });
+  if (dropped > 0) problems.add(`${label}: has more than ${MAX_SPANS_PER_FILE} spans, so ${dropped} later span${dropped === 1 ? " was" : "s were"} dropped`);
+  const grouped: string[] = [];
+  const traces = groupTraces(items, file, grouped);
+  for (const g of grouped) problems.add(`${label}: ${g}`);
+  return { traces, errors: problems.list() };
 }
 
-/** Splits text into parsed JSON lines, or one record when the whole text is a multi-line JSON document. */
-function jsonLines(text: string, label: string, errors: string[]): JsonLine[] {
-  const lines = text.split(/\r?\n/);
-  const first = lines.findIndex((l) => l.trim() !== "");
-  if (first === -1) return [];
-  const firstLine = lines[first] as string;
-  if (!tooLong(firstLine) && !parseJson(firstLine).ok) {
-    const whole = parseJson(text);
-    if (whole.ok) return [{ lineNo: first + 1, value: whole.value }];
+/** The lines of `text` with their 1-based numbers, without building an array of every line. */
+function* splitLines(text: string): Generator<{ lineNo: number; line: string }> {
+  let start = 0;
+  let lineNo = 1;
+  while (start <= text.length) {
+    const end = text.indexOf("\n", start);
+    const stop = end === -1 ? text.length : end;
+    const line = text.slice(start, stop > start && text.charCodeAt(stop - 1) === 13 ? stop - 1 : stop);
+    yield { lineNo, line };
+    if (end === -1) return;
+    start = end + 1;
+    lineNo++;
   }
-  const out: JsonLine[] = [];
-  for (const [i, line] of lines.entries()) {
+}
+
+/** Parsed JSON lines, one at a time, or one record when the whole text is a multi-line JSON document. */
+function* jsonLines(text: string, label: string, problems: ProblemList): Generator<JsonLine> {
+  let first: { lineNo: number; line: string } | undefined;
+  for (const l of splitLines(text)) {
+    if (l.line.trim() !== "") {
+      first = l;
+      break;
+    }
+  }
+  if (first === undefined) return;
+  if (!tooLong(first.line) && !parseJson(first.line).ok) {
+    const whole = parseJson(text);
+    if (whole.ok) {
+      yield { lineNo: first.lineNo, value: whole.value };
+      return;
+    }
+  }
+  for (const { lineNo, line } of splitLines(text)) {
     if (line.trim() === "") continue;
-    const at = `${label}:${i + 1}`;
+    const at = `${label}:${lineNo}`;
     if (tooLong(line)) {
-      errors.push(`${at}: line is over ${MAX_TRACE_LINE_BYTES / 1024 / 1024} MB, so it was skipped`);
+      problems.add(`${at}: line is over ${MAX_TRACE_LINE_BYTES / 1024 / 1024} MB, so it was skipped`);
       continue;
     }
     const parsed = parseJson(line);
-    if (parsed.ok) out.push({ lineNo: i + 1, value: parsed.value });
-    else errors.push(`${at}: not valid JSON (${truncateText(parsed.reason, 120)})`);
+    if (parsed.ok) yield { lineNo, value: parsed.value };
+    else problems.add(`${at}: not valid JSON (${truncateText(parsed.reason, 120)})`);
   }
-  return out;
 }
 
 /** UTF-8 byte length over the line cap. A UTF-16 code unit takes at most 3 bytes, so short lines skip the count. */
@@ -105,23 +157,31 @@ interface TraceFile {
 /**
  * Reads trace files. Each path is a file (.jsonl, .json, .ndjson) or a directory (its files with those
  * extensions, not recursive, sorted by name). Relative paths resolve against baseDir. A missing path
- * is reported in errors. Traces with the same format and id in several files are merged.
+ * is reported in errors. Traces with the same format and id in several files are merged. Never throws:
+ * every problem, including an unreadable directory, is reported in errors.
  */
 export async function loadTraces(paths: readonly string[], baseDir: string): Promise<LoadedTraces> {
   const errors: string[] = [];
   const { files, problems } = await listTraceFiles(paths, baseDir);
-  errors.push(...problems);
+  for (const p of problems) errors.push(p);
   const traces: Trace[] = [];
   const read: string[] = [];
   for (const f of files) {
     const text = await readTraceFile(f, errors);
     if (text === null) continue;
-    const parsed = parseTraceText(text, f.display);
-    traces.push(...parsed.traces);
-    errors.push(...parsed.errors);
+    let parsed: { traces: Trace[]; errors: string[] };
+    try {
+      parsed = parseTraceText(text, f.display);
+    } catch (err) {
+      errors.push(`${f.display}: could not be parsed (${(err as Error).message})`);
+      continue;
+    }
+    for (const t of parsed.traces) traces.push(t);
+    for (const e of parsed.errors) errors.push(e);
     read.push(f.display);
   }
-  return { traces: mergeTraces(traces), files: read, errors };
+  const merged = mergeTraces(traces, errors);
+  return { traces: merged, files: read, errors };
 }
 
 async function listTraceFiles(paths: readonly string[], baseDir: string): Promise<{ files: TraceFile[]; problems: string[] }> {
@@ -139,7 +199,11 @@ async function listTraceFiles(paths: readonly string[], baseDir: string): Promis
     if (info === null) {
       problems.push(`${path}: trace path not found`);
     } else if (info.isDirectory()) {
-      const names = (await readdir(absolute, { withFileTypes: true }))
+      const entries = await readdir(absolute, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+        problems.push(`${path}: directory could not be read (${err.code ?? err.message})`);
+        return [];
+      });
+      const names = entries
         .filter((e) => !e.isDirectory() && TRACE_EXTENSIONS.test(e.name))
         .map((e) => e.name)
         .sort();

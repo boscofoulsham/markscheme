@@ -16,11 +16,28 @@ Some checks need a language model to decide, for example whether a claim is supp
 
 - The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN` to use a different path.
 - Without a model (`claude-cli`) the CLI chooses its own default. With one (`claude-cli:claude-haiku-5-5`) the model is passed to `--model`. The judge id includes the model, so cached answers for different models are never mixed.
-- The CLI is started with no tools, no saved session and `--permission-mode dontAsk`.
-- The material to judge is sent on standard input, not on the command line.
+- The material to judge is sent on standard input. The system prompt (which can hold few-shot agent outputs) is written to a file readable only by you, in a new temporary folder, and passed with `--system-prompt-file`. Nothing untrusted goes on the command line, where other users could see it with `ps`. The folder is deleted after each call.
 - Set `MARKSCHEME_CLAUDE_MAX_BUDGET_USD` to pass `--max-budget-usd` and cap spending per call.
-- Each call has a 120 second limit. The process is killed when it runs out.
+- Each call has a 120 second limit. When it runs out, the CLI and every process it started are killed (the whole process group).
+
+What is isolated. Each call runs in that new temporary folder as its working directory, so no project settings, `.mcp.json` or `CLAUDE.md` from your repository are found. The flags are:
+
+- `--tools ""`: no tools, so the judge cannot read files, run commands or fetch pages.
+- `--strict-mcp-config` with no `--mcp-config`: no MCP servers.
+- `--setting-sources ""`: no user, project or local settings files, so none of their hooks, permissions or environment settings apply.
+- `--safe-mode`: no `CLAUDE.md`, skills, installed plugins, hooks, custom commands or agents.
+- `--disable-slash-commands`, `--no-session-persistence` and `--permission-mode dontAsk`.
+
+What is not isolated. The CLI still uses your own sign-in and account, and sends the material to Anthropic. It still sees the environment markscheme runs in (it needs `PATH` and its sign-in). Settings and hooks that your organisation manages (policy settings, managed plugins) still apply, because the CLI does not let a user turn them off. This is not a sandbox: it limits what the judge loads, not what the binary could do. These flags were checked against Claude Code 2.1.340. An older CLI that does not know one of them exits with an error, which markscheme reports as a judge error.
 - If the binary is missing, or you are not signed in, the judgement is skipped with a message saying so. Run `claude` once and sign in to fix that.
+
+## Cache
+
+Judge answers can be cached on disk, keyed by the judge, the rubric, the material and the schema. A cached answer is trusted as it is, so whoever can write to the cache folder can decide what the judge "said".
+
+- `markscheme run` uses no cache unless you pass `--judge-cache <dir>`. Choose a folder the agent under test cannot write to: not the suite folder, not `run.cwd` and not the output folder inside them. markscheme warns when the folder is inside the agent's folder.
+- `calibrate`, `copy` and `weekly` run no agent, so they cache in `.markscheme/cache` by default.
+- The summary says how many judged answers came from the cache, and each judged check records `cached: true` or `false`.
 
 ## Privacy
 

@@ -19,7 +19,10 @@ inputs:
     description: 'Set to "true" to fail the run when any judged check was skipped (use on the default branch).'
     default: "false"
   publish-badge:
-    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write.'
+    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write. The push runs in the same job as the agent, so for an agent you do not trust, publish from a separate job instead (see .github/workflows/self-eval.yml).'
+    default: "false"
+  publish-results:
+    description: 'Set to "true" to also push results.json (every case input and output) to the badge branch, which compare-to: badge-branch needs. Off by default, because the branch is readable by anyone who can read the repository. Secret values from the environment are redacted, but check that your outputs hold nothing private before you turn this on.'
     default: "false"
   badge-branch:
     description: Orphan branch that holds score.json.
@@ -37,7 +40,7 @@ inputs:
     description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file.'
     default: ""
   compare-to:
-    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch. Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped.'
+    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped.'
     default: ""
   fail-on-regression:
     description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped.'
@@ -136,12 +139,15 @@ runs:
           tmp="$(mktemp -d)"
           auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::$auth"
+          # The token goes to git through its environment (GIT_CONFIG_*), never on a command line, and git
+          # ignores global and system config, so nothing the agent wrote there can redirect or hook the fetch.
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
           # Read-only: fetch one commit into a throwaway repository and read one file from it.
           if ! ( cd "$tmp" && git init --quiet \
-              && git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" \
-                   fetch --quiet --depth 1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/heads/$MS_BADGE_BRANCH" \
+              && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+                   git fetch --quiet --depth 1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/heads/$MS_BADGE_BRANCH" \
               && git show FETCH_HEAD:results.json > "$baseline" ) 2> /dev/null; then
-            echo "::warning::No results.json found on the $MS_BADGE_BRANCH branch (this is expected on the first run), so the comparison was skipped."
+            echo "::warning::No results.json found on the $MS_BADGE_BRANCH branch (expected on the first run, and whenever the default branch does not set publish-results: \"true\"), so the comparison was skipped."
             exit 0
           fi
         elif [ ! -f "$baseline" ]; then
@@ -183,6 +189,7 @@ runs:
       env:
         MS_WORKDIR: ${{ inputs.working-directory }}
         MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
+        MS_PUBLISH_RESULTS: ${{ inputs.publish-results }}
         MS_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
@@ -195,9 +202,14 @@ runs:
         # Work in a separate temporary repository so the checked-out working tree is never touched.
         tmp="$(mktemp -d)"
         cp "$score_file" "$tmp/score.json"
-        # results.json sits next to the badge so later runs can compare against it (compare-to: badge-branch).
-        if [ -f "$MS_WORKDIR/.markscheme/results.json" ]; then cp "$MS_WORKDIR/.markscheme/results.json" "$tmp/results.json"; fi
+        # With publish-results, results.json sits next to the badge so later runs can compare against it
+        # (compare-to: badge-branch). It holds every case input and output, so it is not published by default.
+        if [ "$MS_PUBLISH_RESULTS" = "true" ] && [ -f "$MS_WORKDIR/.markscheme/results.json" ]; then
+          cp "$MS_WORKDIR/.markscheme/results.json" "$tmp/results.json"
+        fi
         cd "$tmp"
+        # Ignore global and system git config: the agent ran in this job and could have written hooks or a proxy there.
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
         git init --quiet
         git switch --quiet --orphan "$MS_BADGE_BRANCH"
         git config user.name "github-actions[bot]"
@@ -207,8 +219,9 @@ runs:
         git commit --quiet -m "Update markscheme badge"
         auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
         echo "::add-mask::$auth"
-        git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" \
-          push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
+        # The token goes to git through its environment, never on a command line (where ps could show it).
+        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+          git push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
         echo "Badge published to branch $MS_BADGE_BRANCH."
 
     - name: Fail if the suite did not pass

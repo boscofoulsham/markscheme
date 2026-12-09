@@ -37,7 +37,7 @@ export function createOpenAICompatibleJudge(opts: OpenAICompatibleJudgeOptions):
         temperature: 0,
         messages: [
           { role: "system", content: buildSystemPrompt(req.rubric, req.schema) },
-          { role: "user", content: wrapMaterial(req.input) },
+          { role: "user", content: wrapMaterial(req.input, req.inputEscaped === true) },
         ],
         response_format: {
           type: "json_schema",

@@ -223,6 +223,11 @@ const suiteSchema = z.strictObject({
       command: z.string({ error: "expected a shell command string" }).min(1, { error: "must not be empty" }),
       timeout_ms: z.number({ error: "expected a number of milliseconds" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
       cwd: z.string({ error: "expected a string" }).optional(),
+      env_passthrough: z
+        .array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, { error: "expected an environment variable name such as MY_API_KEY" }), {
+          error: "expected a list of environment variable names",
+        })
+        .optional(),
     })
     .optional(),
   cases: z.array(z.unknown(), { error: "expected a list of cases" }).default([]),
@@ -402,6 +407,7 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
     config.run = { command: s.run.command };
     if (s.run.timeout_ms !== undefined) config.run.timeoutMs = s.run.timeout_ms;
     if (s.run.cwd !== undefined) config.run.cwd = s.run.cwd;
+    if (s.run.env_passthrough !== undefined) config.run.envPassthrough = [...new Set(s.run.env_passthrough)];
   }
   return config;
 }

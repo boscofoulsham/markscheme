@@ -102,7 +102,7 @@ export function upsertLabel(
 export async function startReviewServer(opts: ReviewServerOptions): Promise<ReviewServer> {
   const host = opts.host ?? "127.0.0.1";
   if (!isLoopbackHost(host) && opts.allowRemote !== true) {
-    throw new UsageError(`refusing to listen on ${host}: it is not a loopback address. Pass --host explicitly if you mean it.`);
+    throw new UsageError(`refusing to listen on ${host}: it is not a loopback address. Add --allow-remote if you mean it.`);
   }
   const token = randomBytes(24).toString("hex");
   const nonce = randomBytes(16).toString("base64url");
@@ -131,8 +131,12 @@ export async function startReviewServer(opts: ReviewServerOptions): Promise<Revi
     });
   };
 
-  const saveLabel = async (req: IncomingMessage): Promise<LabelRecord> => {
+  const requireToken = (req: IncomingMessage): void => {
     if (!sameToken(req.headers[TOKEN_HEADER] as string | undefined, token)) throw new HttpError(403, "missing or wrong session token");
+  };
+
+  const saveLabel = async (req: IncomingMessage): Promise<LabelRecord> => {
+    requireToken(req);
     if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) throw new HttpError(415, "content type must be application/json");
     let body: unknown;
     try {
@@ -162,7 +166,11 @@ export async function startReviewServer(opts: ReviewServerOptions): Promise<Revi
     if ((req.headers.host ?? "").toLowerCase() !== expectedHost) throw new HttpError(403, "unexpected Host header");
     const path = (req.url ?? "/").split("?")[0];
     if (req.method === "GET" && path === "/") return send(res, 200, "text/html; charset=utf-8", page);
-    if (req.method === "GET" && path === "/api/items") return sendJson(res, 200, { items: await listItems() });
+    if (req.method === "GET" && path === "/api/items") {
+      // The items hold agent outputs; only the page that was served the token may read them.
+      requireToken(req);
+      return sendJson(res, 200, { items: await listItems() });
+    }
     if (req.method === "POST" && path === "/api/label") return sendJson(res, 200, await saveLabel(req));
     throw new HttpError(path === "/" || path === "/api/items" || path === "/api/label" ? 405 : 404, "not found");
   };

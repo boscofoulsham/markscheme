@@ -13,6 +13,8 @@ import { runSuite } from "./runner.ts";
 import { badgeFor, formatPercent, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
+import { isInside } from "./runner.ts";
+import { redactDeep, secretValues } from "./secrets.ts";
 import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -27,6 +29,7 @@ const HELP = `markscheme ${HARNESS_VERSION}: small, honest eval loops for AI age
 
 Usage:
   markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
+                 [--judge-cache <dir>]
   markscheme badge --results <results.json> [--label markscheme]
   markscheme report --results <results.json> [--out report.html]
   markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
@@ -34,6 +37,7 @@ Usage:
   markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                        [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
   markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
+                   [--host <address> --allow-remote]
   markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
   markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
   markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
@@ -43,6 +47,8 @@ Usage:
 
 Judge specs: anthropic:<model>, openai-compatible:<model>, claude-cli[:<model>], mock[:<fixture.json>], none.
 MARKSCHEME_JUDGE in the environment overrides --judge and any judge in a config file.
+run caches judge answers only with --judge-cache <dir>. The agent must not be able to write to that folder:
+a cached answer is trusted as it is.
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped, 2 usage or config error.
 `;
@@ -55,11 +61,22 @@ const defaultIo = (): CliIo => ({
   cwd: process.cwd(),
 });
 
-async function makeJudge(spec: string | undefined, io: CliIo, outDir: string): Promise<Judge> {
+/** Builds the judge. With no cacheDir, answers are not cached on disk. */
+async function makeJudge(spec: string | undefined, io: CliIo, cacheDir: string | undefined): Promise<Judge> {
   const mod = (await import("./judge/index.ts")) as {
     createJudge: (spec: string | undefined, env: Record<string, string | undefined>, opts: { cacheDir?: string }) => Judge;
   };
-  return mod.createJudge(spec, io.env, { cacheDir: join(outDir, "cache") });
+  return mod.createJudge(spec, io.env, cacheDir === undefined ? {} : { cacheDir });
+}
+
+/** Judged checks whose answer came from the disk cache rather than a fresh judge call. */
+export function cachedJudgedCount(run: RunResult): number {
+  return run.cases.reduce((n, c) => n + c.checks.filter((k) => k.judged && k.details?.cached === true).length, 0);
+}
+
+function cachedLine(run: RunResult): string | undefined {
+  const n = cachedJudgedCount(run);
+  return n === 0 ? undefined : `${n} judged answer${n === 1 ? "" : "s"} came from the cache`;
 }
 
 function cell(text: string): string {
@@ -83,6 +100,8 @@ export function renderSummary(run: RunResult): string {
   );
   const judge = run.judge.id ? `${run.judge.id} (${run.judge.available ? "available" : "not available"})` : "none";
   lines.push(`Judge: ${cell(judge)}. Harness ${run.harnessVersion}.`, "");
+  const fromCache = cachedLine(run);
+  if (fromCache) lines.push(`${fromCache.charAt(0).toUpperCase()}${fromCache.slice(1)}.`, "");
   if (run.retrieval) lines.push(`Retrieval: ${retrievalLine(run)}.`, "");
   for (const line of reliabilityLines(run)) lines.push(`${cell(line.charAt(0).toUpperCase() + line.slice(1))}.`, "");
   if (run.failureReasons.length > 0) {
@@ -124,6 +143,8 @@ function shortSummary(run: RunResult, outDir: string): string {
     `markscheme: ${run.suite}: ${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${formatPercent(run.threshold)}) ${run.passed ? "PASSED" : "FAILED"}`,
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
+  const fromCache = cachedLine(run);
+  if (fromCache) parts.push(`  ${fromCache}`);
   if (run.retrieval) parts.push(`  retrieval: ${retrievalLine(run)}`);
   for (const line of reliabilityLines(run)) parts.push(`  ${line}`);
   for (const r of run.failureReasons) parts.push(`  - ${r}`);
@@ -131,8 +152,13 @@ function shortSummary(run: RunResult, outDir: string): string {
   return `${parts.join("\n")}\n`;
 }
 
-/** Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available. */
-export async function writeResults(run: RunResult, outDir: string, io: CliIo): Promise<void> {
+/**
+ * Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available.
+ * The values of secret-looking environment variables (names containing KEY, TOKEN, SECRET or PASSWORD) are replaced
+ * with "***" everywhere in the run first. Returns the redacted run, which is what callers should print.
+ */
+export async function writeResults(raw: RunResult, outDir: string, io: CliIo): Promise<RunResult> {
+  const run = redactDeep(raw, secretValues({ ...process.env, ...io.env }));
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "results.json"), `${JSON.stringify(run, null, 2)}\n`);
   writeFileSync(join(outDir, "score.json"), `${JSON.stringify(badgeFor(run), null, 2)}\n`);
@@ -150,6 +176,7 @@ export async function writeResults(run: RunResult, outDir: string, io: CliIo): P
     // v2 outputs only appear for v2 runs, so v1 workflows see exactly the outputs they did before.
     if (run.reliability) appendFileSync(ghOutput, `pass-hat-k=${Math.round(run.reliability.passHatK * 10000) / 10000}\nrepeat=${run.reliability.k}\n`);
   }
+  return run;
 }
 
 /** Guard in case the copy loop did not already fail a run whose required judge was skipped. */
@@ -169,6 +196,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
       "require-judge": { type: "boolean", default: false },
       judge: { type: "string" },
       repeat: { type: "string" },
+      "judge-cache": { type: "string" },
     },
     strict: true,
     allowPositionals: false,
@@ -184,9 +212,17 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
     // A case's own repeat wins over the suite's in the config, but the command line wins over both.
     for (const c of config.cases) if (c.output === undefined) delete c.repeat;
   }
-  const judge = await makeJudge(values.judge ?? config.judge, io, outDir);
-  const run = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env }, outDir });
-  await writeResults(run, outDir, io);
+  // The agent can write to its own tree, so run never reads a judge cache unless one is named on purpose.
+  const cacheDir = values["judge-cache"] === undefined ? undefined : resolve(io.cwd, values["judge-cache"]);
+  const agentDir = resolve(dirname(configPath), config.run?.cwd ?? ".");
+  if (cacheDir !== undefined && config.run && (isInside(agentDir, cacheDir) || isInside(dirname(configPath), cacheDir))) {
+    io.stderr(
+      `markscheme: warning: the judge cache ${displayPath(cacheDir, io.cwd)} is inside the folder the agent runs in. An agent that writes there can forge judge answers.\n`,
+    );
+  }
+  const judge = await makeJudge(values.judge ?? config.judge, io, cacheDir);
+  const raw = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env }, outDir });
+  const run = await writeResults(raw, outDir, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
@@ -227,7 +263,7 @@ async function cmdWeekly(args: string[], io: CliIo): Promise<number> {
   if (values.week !== undefined && !/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(values.week)) {
     throw new UsageError(`--week must look like 2026-W49, got "${values.week}"`);
   }
-  const judge = await makeJudge(values.judge, io, resolve(io.cwd, values.out));
+  const judge = await makeJudge(values.judge, io, join(resolve(io.cwd, values.out), "cache"));
   const mod = (await import("./handbacks/index.ts")) as {
     runWeekly: (opts: { dir: string; week?: string; judge?: Judge; writeLessons?: boolean }) => Promise<WeeklyReport>;
   };
@@ -263,7 +299,8 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
   });
   if (positionals.length === 0) throw new UsageError("copy needs at least one file");
   const outDir = resolve(io.cwd, values.out);
-  const judge = await makeJudge(values.judge ?? copyConfigJudge(values.config, io.cwd), io, outDir);
+  // No agent runs in the copy check, so its judge answers are cached under the output folder.
+  const judge = await makeJudge(values.judge ?? copyConfigJudge(values.config, io.cwd), io, join(outDir, "cache"));
   const mod = (await import("./copy/index.ts")) as {
     runCopyCheck: (opts: {
       files: string[];
@@ -277,9 +314,9 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
   const requireJudge = values["require-judge"];
   const run = await mod.runCopyCheck({ files: positionals, sourcesFile: values.sources, configFile: values.config, judge, cwd: io.cwd, requireJudge });
   if (values["require-judge"]) applyRequireJudge(run);
-  await writeResults(run, outDir, io);
-  io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
-  return run.passed ? EXIT_PASS : EXIT_FAIL;
+  const written = await writeResults(run, outDir, io);
+  io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
+  return written.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
 async function cmdExportPromptfoo(args: string[], io: CliIo): Promise<number> {

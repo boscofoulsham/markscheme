@@ -55,7 +55,7 @@ describe("review server pages and items", () => {
   it("lists items merged with existing labels", async () => {
     const existing: LabelRecord = { schema: "markscheme.label/v1", id: "case:a", output: "x", label: "fail", critique: "wrong menu", ts: "t" };
     const { server } = await start([existing]);
-    const { items } = (await (await fetch(`${server.url}api/items`)).json()) as { items: Array<ReviewItem & { label: string | null; critique: string; notes: string }> };
+    const { items } = (await (await fetch(`${server.url}api/items`, { headers: { [TOKEN_HEADER]: server.token } })).json()) as { items: Array<ReviewItem & { label: string | null; critique: string; notes: string }> };
     expect(items.map((i) => [i.id, i.label, i.critique])).toEqual([
       ["case:a", "fail", "wrong menu"],
       ["case:b", null, ""],
@@ -195,7 +195,7 @@ describe("cmdReview", () => {
 
   it("warns when --host is not loopback", async () => {
     const { io, err, out } = setup();
-    const done = cmdReview(["results.json", "--port", "0", "--no-open", "--host", "0.0.0.0"], io);
+    const done = cmdReview(["results.json", "--port", "0", "--no-open", "--host", "0.0.0.0", "--allow-remote"], io);
     await waitFor(() => out.join("").includes("Open http://"));
     process.emit("SIGTERM");
     await done;
