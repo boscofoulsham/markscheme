@@ -94,17 +94,26 @@ function resample<T>(items: readonly T[], rng: Rng): T[] {
   return Array.from({ length: items.length }, () => items[randomIndex(rng, items.length)] as T);
 }
 
+/** Resamples human passes and human fails separately, so each resample keeps the split's count of each. */
+function resampleWithinLabel(passes: readonly LabelledPair[], fails: readonly LabelledPair[], rng: Rng): LabelledPair[] {
+  return [...resample(passes, rng), ...resample(fails, rng)];
+}
+
 /**
  * Bias-corrected pass rate with a percentile bootstrap interval: each iteration resamples the labelled
  * test pairs (for TPR and TNR) and the unlabelled judge verdicts (for p_obs) with replacement, then
  * applies Rogan-Gladen. Iterations where the correction is undefined are dropped (and counted).
+ *
+ * The test pairs are resampled within each human label (stratified), matching the stratified split: every
+ * resample has as many human passes and human fails as testPairs. A TPR or TNR of exactly 0 or 1 is then the
+ * same in every resample, so the interval leaves out the uncertainty in that rate; callers should say so.
  *
  * - observed is the judge pass share on unlabelledPreds, which must not be empty (RangeError otherwise).
  * - corrected applies Rogan-Gladen with TPR and TNR from all of testPairs. When it is undefined (no human
  *   passes, no human fails, or tpr + tnr <= 1), corrected, lo and hi are null, no bootstrap is run and
  *   iterations is 0.
  * - Otherwise iterations is the number requested (default 2000) and dropped counts those whose resample had
- *   no human passes, no human fails, or tpr + tnr <= 1. lo and hi are the alpha / 2 and 1 - alpha / 2
+ *   tpr + tnr <= 1. lo and hi are the alpha / 2 and 1 - alpha / 2
  *   quantiles (default alpha 0.05) of the kept estimates, or null if every iteration was dropped.
  * - rng defaults to seededRng(1), so results are reproducible.
  *
@@ -125,9 +134,11 @@ export function correctedPassRate(opts: {
   const corrected = correctFromPairs(testPairs, observed);
   if (corrected === null) return { observed, corrected: null, lo: null, hi: null, iterations: 0, dropped: 0 };
 
+  const passes = testPairs.filter((pair) => pair.truth);
+  const fails = testPairs.filter((pair) => !pair.truth);
   const estimates: number[] = [];
   for (let i = 0; i < iterations; i++) {
-    const pairs = resample(testPairs, rng);
+    const pairs = resampleWithinLabel(passes, fails, rng);
     const estimate = correctFromPairs(pairs, passShare(resample(unlabelledPreds, rng)));
     if (estimate !== null) estimates.push(estimate);
   }

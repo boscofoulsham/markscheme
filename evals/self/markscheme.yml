@@ -79,7 +79,7 @@ cases:
     vars: { cmd: "node ../../src/cli.ts compare ../../examples/compare/baseline.json ../../examples/compare/candidate.json --fail-on-regression significant; echo \"exit=$?\"" }
     assert:
       - type: contains
-        value: "**Verdict: no significant change.**"
+        value: "**Verdict: no significant change.** The paired sign-flip test on case scores gave p = 0.1826 (two-sided, 11 cases changed score), not below alpha 0.05."
       - type: contains
         value: "exit=0"
 
@@ -89,7 +89,7 @@ cases:
       - type: contains
         value: "**Verdict: regression.**"
       - type: contains
-        value: "c = 0 (failed in the baseline, passed in the candidate), p = 0.002, method exact binomial"
+        value: "The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100."
       - type: contains
         value: "exit=1"
 

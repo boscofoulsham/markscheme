@@ -99,8 +99,25 @@ function undefinedCorrection(rates: { tpr: number | null; tnr: number | null }):
 type Corrected = NonNullable<CalibrationReport["correctedPassRate"]>;
 
 /**
- * Rogan-Gladen corrected pass rate on the unlabelled items, with TPR and TNR from the test split and a seeded
- * percentile bootstrap. Null, with the reason in the warnings, when there is nothing to correct or the
+ * The bootstrap resamples test items within each human label, so a test TPR or TNR of exactly 0 or 1 is the same in
+ * every resample and the interval leaves out its uncertainty. One warning per such rate.
+ */
+export function fixedRateWarnings(testPairs: ReadonlyArray<{ truth: boolean; pred: boolean }>): string[] {
+  const warnings: string[] = [];
+  for (const [name, truth, label] of [["TPR", true, "human passes"], ["TNR", false, "human fails"]] as const) {
+    const group = testPairs.filter((p) => p.truth === truth);
+    const agreed = group.filter((p) => p.pred === truth).length;
+    if (group.length === 0 || (agreed !== 0 && agreed !== group.length)) continue;
+    warnings.push(
+      `test ${name} is ${(agreed / group.length).toFixed(2)} (${agreed} of ${group.length} ${label}), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in ${name} and is too narrow`,
+    );
+  }
+  return warnings;
+}
+
+/**
+ * Rogan-Gladen corrected pass rate on the unlabelled items, with TPR and TNR from the test split only and a seeded
+ * percentile bootstrap (test items resampled within each human label). Null, with the reason in the warnings, when there is nothing to correct or the
  * correction is undefined.
  */
 export function correctUnlabelled(
@@ -121,8 +138,8 @@ export function correctUnlabelled(
       warnings: [`corrected pass rate not reported: its point estimate is ${r.corrected.toFixed(2)}, but every bootstrap resample was undefined, so there is no interval`],
     };
   }
-  const warnings =
-    r.dropped > 0 ? [`${r.dropped} of ${r.iterations} bootstrap resamples had an undefined correction and were left out of the interval`] : [];
+  const warnings = fixedRateWarnings(testPairs);
+  if (r.dropped > 0) warnings.push(`${r.dropped} of ${r.iterations} bootstrap resamples had an undefined correction and were left out of the interval`);
   const result: Corrected = {
     observed: r.observed,
     corrected: r.corrected,
@@ -149,7 +166,7 @@ export function metricWarnings(test: ClassifierMetrics, dev: ClassifierMetrics, 
   if (test.kappa !== null && test.kappa < MIN_KAPPA) {
     warnings.push(`test kappa is ${test.kappa.toFixed(2)}, below ${MIN_KAPPA.toFixed(2)}: agreement with the human labels is weak or no better than chance`);
   }
-  if (test.kappa === null && test.n > 0) warnings.push("test kappa is undefined: the human labels or the judge verdicts are all the same");
+  if (test.kappa === null && test.n > 0) warnings.push("test kappa is undefined: the human labels and the judge verdicts are all the same single label");
   const unknown = dev.unknown + test.unknown + unlabelledUnknown;
   if (unknown > 0) {
     warnings.push(

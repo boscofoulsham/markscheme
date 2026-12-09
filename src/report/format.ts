@@ -24,7 +24,17 @@ export function integer(value: number): string {
   return Number.isFinite(value) ? Math.round(value).toLocaleString("en-GB") : NOT_AVAILABLE;
 }
 
+/**
+ * A count or other plain number as text: String(value) when it is a finite number, otherwise "n/a". The result holds
+ * only digits, a sign, a decimal point or an exponent, so it is safe in HTML even when a results file put text where a
+ * number belongs.
+ */
+export function num(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : NOT_AVAILABLE;
+}
+
 /** Cost is always an estimate from the price table; null means a model had no price. */
 export function costEstimate(usd: number | null): string {
-  return usd === null ? "not priced" : `$${usd.toFixed(4)} (estimate)`;
+  if (usd === null) return "not priced";
+  return typeof usd === "number" && Number.isFinite(usd) ? `$${usd.toFixed(4)} (estimate)` : NOT_AVAILABLE;
 }

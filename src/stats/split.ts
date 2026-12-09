@@ -24,16 +24,25 @@ function shuffle<T>(items: T[], rng: Rng): void {
   }
 }
 
+/** Remainders are compared at 1e-9 resolution, so shares that differ only by float rounding count as equal. */
+const REMAINDER_SCALE = 1e9;
+
 /**
  * Splits size items by the fractions with largest-remainder rounding, so the counts sum exactly to size.
  * Each split gets the floor of its share; leftover items go to the largest remainders, ties in train, dev, test order.
+ * Remainders are rounded to 1e-9 before comparing: 0.4 * 7 is 2.8000000000000003 but 0.4 * 7 from another fraction
+ * could come out as 2.7999999999999998, and those must tie.
  */
 export function splitCounts(size: number, fractions: Record<SplitName, number>): Record<SplitName, number> {
-  const shares = SPLITS.map((name) => ({ name, exact: fractions[name] * size }));
+  const shares = SPLITS.map((name) => {
+    const exact = fractions[name] * size;
+    return { name, floor: Math.floor(exact), remainder: Math.round((exact - Math.floor(exact)) * REMAINDER_SCALE) };
+  });
   const counts = { train: 0, dev: 0, test: 0 };
-  for (const { name, exact } of shares) counts[name] = Math.floor(exact);
+  for (const { name, floor } of shares) counts[name] = floor;
   let leftover = size - counts.train - counts.dev - counts.test;
-  const byRemainder = [...shares].sort((x, y) => (y.exact - Math.floor(y.exact)) - (x.exact - Math.floor(x.exact)));
+  // Array.prototype.sort is stable, so equal remainders keep the train, dev, test order.
+  const byRemainder = [...shares].sort((x, y) => y.remainder - x.remainder);
   for (const { name } of byRemainder) {
     if (leftover <= 0) break;
     counts[name]++;

@@ -5,12 +5,14 @@ import { UsageError } from "../errors.ts";
 
 export const MAX_RESULTS_BYTES = 50 * 1024 * 1024;
 
-const check = z.object({ status: z.enum(["pass", "fail", "skipped", "error"]), score: z.number() });
+// weight is optional so hand-written files without it still load; it defaults to 1, as in the runner.
+const check = z.object({ status: z.enum(["pass", "fail", "skipped", "error"]), score: z.number(), weight: z.number().default(1) });
 
 const caseSchema = z.object({
   caseId: z.string(),
   checks: z.array(check),
-  attempts: z.array(z.object({ passed: z.boolean() })).optional(),
+  // passed is null for an attempt where no check ran.
+  attempts: z.array(z.object({ passed: z.boolean().nullable() })).optional(),
 });
 
 const runSchema = z.object({

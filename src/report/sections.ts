@@ -1,7 +1,10 @@
-// One render function per report section. All run data is escaped through escapeHtml.
+// One render function per report section. All run data is escaped: text through escapeHtml, plain numbers through num
+// (which prints "n/a" for anything that is not a finite number), and statuses only from a fixed list.
 
 import type { AttemptResult, CalibrationReport, CaseResult, CheckResult, ClassifierMetrics, RunResult, Status, Usage } from "../types.ts";
-import { costEstimate, duration, fixed, integer, interval, percent } from "./format.ts";
+import { passRateInterval, scoredSuite } from "../reliability/index.ts";
+import type { CaseReliabilityWithSkips, ScorableAttempt, SuiteReliabilityWithInterval } from "../reliability/index.ts";
+import { costEstimate, duration, fixed, integer, interval, num, percent } from "./format.ts";
 import { definitionList, escapeHtml, preBlock, slug, table } from "./html.ts";
 
 export const MAX_OUTPUT_CHARS = 20_000;
@@ -10,7 +13,8 @@ const MAX_DETAILS_CHARS = 2_000;
 const STATUS_LABEL: Record<Status, string> = { pass: "PASS", fail: "FAIL", skipped: "SKIPPED", error: "ERROR" };
 
 function status(s: Status): string {
-  return `<span class="status ${s}">${STATUS_LABEL[s]}</span>`;
+  const label = Object.hasOwn(STATUS_LABEL, s) ? STATUS_LABEL[s] : undefined;
+  return label === undefined ? '<span class="status">UNKNOWN</span>' : `<span class="status ${s}">${label}</span>`;
 }
 
 function section(id: string, title: string, body: string): string {
@@ -58,10 +62,10 @@ export function renderNav(run: RunResult, hasCalibration: boolean): string {
 
 export function renderSummary(run: RunResult): string {
   const s = run.summary;
-  const counts = (["pass", "fail", "error", "skipped"] as const).map((k): [string, string] => [k, String(s.counts[k] ?? 0)]);
+  const counts = (["pass", "fail", "error", "skipped"] as const).map((k): [string, string] => [k, num(s.counts[k] ?? 0)]);
   const note =
     s.judgeSkipped > 0
-      ? `<p class="note"><strong>${s.judgeSkipped} judged ${s.judgeSkipped === 1 ? "check was" : "checks were"} skipped.</strong> Skipped checks never count as a pass, so the judged score covers only the checks that ran.</p>`
+      ? `<p class="note"><strong>${num(s.judgeSkipped)} judged ${s.judgeSkipped === 1 ? "check was" : "checks were"} skipped.</strong> Skipped checks never count as a pass, so the judged score covers only the checks that ran.</p>`
       : `<p class="muted">Skipped checks never count as a pass.</p>`;
   return section(
     "summary",
@@ -90,34 +94,70 @@ function usageItems(u: Usage): Array<[string, string]> {
   return items;
 }
 
-export function renderReliability(run: RunResult): string {
-  const r = run.reliability;
-  if (!r) return "";
-  const per = r.perAttempt;
-  const cases = run.cases.filter((c): c is CaseResult & { reliability: NonNullable<CaseResult["reliability"]> } => c.reliability !== undefined);
-  const caseTable = table(
-    "Reliability per case",
+/** Per-case reliability for the table: n is the case's own scored attempt count. */
+type ReliableCase = CaseResult & { reliability: CaseReliabilityWithSkips };
+
+function caseRate(r: CaseReliabilityWithSkips, text: string): string {
+  return r.n === 0 ? "not scored" : escapeHtml(text);
+}
+
+function reliabilityTable(cases: ReliableCase[]): string {
+  const anySkipped = cases.some((c) => (c.reliability.skippedAttempts ?? 0) > 0);
+  return table(
+    "Reliability per case. n is the number of scored attempts of that case, so pass@n and pass^n use each case's own n",
     [
       { header: "Case", cell: (c) => escapeHtml(c.caseId), rowHeader: true },
-      { header: "Attempts", cell: (c) => String(c.reliability.n), numeric: true },
-      { header: "Passes", cell: (c) => String(c.reliability.passes), numeric: true },
-      { header: "Pass rate [95% interval]", cell: (c) => escapeHtml(interval(c.reliability.passRate, c.reliability.wilson.lo, c.reliability.wilson.hi)), numeric: true },
-      { header: "pass@k", cell: (c) => escapeHtml(fixed(c.reliability.passAtK)), numeric: true },
-      { header: "pass^k", cell: (c) => escapeHtml(fixed(c.reliability.passHatK)), numeric: true },
+      { header: "n", cell: (c) => num(c.reliability.n), numeric: true },
+      ...(anySkipped ? [{ header: "Not scored", cell: (c: ReliableCase) => num(c.reliability.skippedAttempts ?? 0), numeric: true }] : []),
+      { header: "Passes", cell: (c) => num(c.reliability.passes), numeric: true },
+      { header: "Pass rate [Wilson 95% interval]", cell: (c) => caseRate(c.reliability, interval(c.reliability.passRate, c.reliability.wilson.lo, c.reliability.wilson.hi)), numeric: true },
+      { header: "pass@n", cell: (c) => caseRate(c.reliability, fixed(c.reliability.passAtK)), numeric: true },
+      { header: "pass^n", cell: (c) => caseRate(c.reliability, fixed(c.reliability.passHatK)), numeric: true },
       { header: "Mean score", cell: (c) => escapeHtml(fixed(c.reliability.meanScore)), numeric: true },
     ],
     cases,
   );
+}
+
+/** How many times cases ran, and what k the suite figures use. */
+function attemptsIntro(run: RunResult, r: SuiteReliabilityWithInterval): string {
+  const scored = scoredSuite(run.cases);
+  const counts = scored.cases.map((c) => c.n);
+  let text: string;
+  if (counts.length === 0) text = `Suite pass@k and pass^k use k = ${num(r.k)}.`;
+  else if (Math.min(...counts) === Math.max(...counts)) text = `Each case ran ${num(r.k)} scored ${r.k === 1 ? "attempt" : "attempts"}, so k = ${num(r.k)}.`;
+  else {
+    text = `Cases ran between ${num(Math.min(...counts))} and ${num(Math.max(...counts))} scored attempts. Suite pass@k and pass^k use k = ${num(r.k)}, the smallest count, with the unbiased estimators for cases that ran more.`;
+  }
+  if (scored.skippedAttempts > 0) {
+    const leftOut = scored.casesLeftOut > 0 ? ` ${num(scored.casesLeftOut)} ${scored.casesLeftOut === 1 ? "case has" : "cases have"} no scored attempt and ${scored.casesLeftOut === 1 ? "is" : "are"} left out of the suite figures.` : "";
+    text += ` ${num(scored.skippedAttempts)} ${scored.skippedAttempts === 1 ? "attempt was" : "attempts were"} not scored (no check ran) and ${scored.skippedAttempts === 1 ? "is" : "are"} left out.${leftOut}`;
+  }
+  return `<p>${text}</p>`;
+}
+
+export function renderReliability(run: RunResult): string {
+  const r = run.reliability as SuiteReliabilityWithInterval | undefined;
+  if (!r) return "";
+  const per = r.perAttempt;
+  const cases = run.cases.filter((c): c is ReliableCase => c.reliability !== undefined);
+  const clustered = r.passRateInterval ?? passRateInterval(run.cases);
+  const rateItems: Array<[string, string]> = clustered
+    ? [
+        ["Pass rate [95% interval, resampling cases]", escapeHtml(interval(r.passRate, clustered.lo, clustered.hi))],
+        ["Wilson 95% interval, attempts treated as independent", escapeHtml(interval(r.passRate, r.wilson.lo, r.wilson.hi))],
+      ]
+    : [["Pass rate [Wilson 95% interval, attempts treated as independent]", escapeHtml(interval(r.passRate, r.wilson.lo, r.wilson.hi))]];
   return section(
     "reliability",
     "Reliability",
-    `<p>Each case ran ${r.k} times. Here k = ${r.k}, the number of attempts run.</p>
+    `${attemptsIntro(run, r)}
 ${definitionList([
-  ["k", String(r.k)],
-  ["Cases", String(r.cases)],
+  ["k", num(r.k)],
+  ["Cases", num(r.cases)],
   ["Mean pass@k", escapeHtml(fixed(r.passAtK))],
   ["Mean pass^k", escapeHtml(fixed(r.passHatK))],
-  ["Pooled pass rate, Wilson 95% interval", escapeHtml(interval(r.passRate, r.wilson.lo, r.wilson.hi))],
+  ...rateItems,
   ["Mean attempt score", escapeHtml(fixed(r.meanScore))],
   ["Variance of attempt scores", escapeHtml(fixed(r.scoreVariance))],
 ])}
@@ -128,7 +168,7 @@ ${definitionList([
       ["Estimated cost", escapeHtml(costEstimate(per.costUsd))],
       ["Latency", escapeHtml(duration(per.latencyMs))],
     ])}
-${caseTable}`,
+${reliabilityTable(cases)}`,
   );
 }
 
@@ -141,7 +181,7 @@ export function renderRetrieval(run: RunResult): string {
   return section(
     "retrieval",
     "Retrieval",
-    `<p>Means over ${r.checks} retrieval ${r.checks === 1 ? "check" : "checks"} that ran. ${r.errored > 0 ? `${r.errored} errored (for example the agent timed out) and ${r.errored === 1 ? "counts" : "count"} as 0.` : "None errored."}</p>${definitionList([
+    `<p>Means over ${num(r.checks)} retrieval ${r.checks === 1 ? "check" : "checks"} that ran. ${r.errored > 0 ? `${num(r.errored)} errored (for example the agent timed out) and ${r.errored === 1 ? "counts" : "count"} as 0.` : "None errored."}</p>${definitionList([
       ["k", escapeHtml(k)],
       ["Mean recall@k", escapeHtml(fixed(r.recall_at_k))],
       ["Mean MRR", escapeHtml(fixed(r.mrr))],
@@ -154,12 +194,12 @@ export function renderRetrieval(run: RunResult): string {
 
 function metricsItems(m: ClassifierMetrics): Array<[string, string]> {
   return [
-    ["Test n", String(m.n)],
+    ["Test n", num(m.n)],
     ["TPR", escapeHtml(percent(m.tpr))],
     ["TNR", escapeHtml(percent(m.tnr))],
     ["Cohen's kappa", escapeHtml(fixed(m.kappa))],
     ["Accuracy", escapeHtml(percent(m.accuracy))],
-    ["Unknown verdicts", String(m.unknown)],
+    ["Unknown verdicts", num(m.unknown)],
   ];
 }
 
@@ -172,8 +212,8 @@ function confusionMatrix(m: ClassifierMetrics): string {
     "Confusion matrix on the test split (unknown verdicts count as judge fail)",
     [
       { header: "", cell: (r) => r.label, rowHeader: true },
-      { header: "Judge pass", cell: (r) => String(r.pass), numeric: true },
-      { header: "Judge fail", cell: (r) => String(r.fail), numeric: true },
+      { header: "Judge pass", cell: (r) => num(r.pass), numeric: true },
+      { header: "Judge fail", cell: (r) => num(r.fail), numeric: true },
     ],
     rows,
   );
@@ -185,7 +225,7 @@ function renderOneCalibration(c: CalibrationReport): string {
     ? definitionList([
         ["Observed pass rate (unlabelled)", escapeHtml(percent(corrected.observed))],
         ["Corrected pass rate [95% interval]", escapeHtml(interval(corrected.corrected, corrected.lo, corrected.hi))],
-        ["Unlabelled items", String(corrected.n)],
+        ["Unlabelled items", num(corrected.n)],
       ])
     : `<p class="muted">No corrected pass rate: there were no unlabelled items, or the judge was too close to guessing.</p>`;
   const warnings =
@@ -205,7 +245,7 @@ export function renderCalibration(calibrations: CalibrationReport[] | undefined)
 function detailsCell(check: CheckResult): string {
   const text = check.details && Object.keys(check.details).length > 0 ? JSON.stringify(check.details, null, 2) : "";
   const extra = text === "" ? "" : `<details><summary>details</summary>${preBlock(text, MAX_DETAILS_CHARS, "details")}</details>`;
-  const where = check.location ? ` <span class="muted">(${escapeHtml(check.location.file)}:${check.location.line})</span>` : "";
+  const where = check.location ? ` <span class="muted">(${escapeHtml(check.location.file)}:${num(check.location.line)})</span>` : "";
   return `${escapeHtml(check.message)}${where}${extra}`;
 }
 
@@ -223,14 +263,19 @@ function checksTable(c: CaseResult): string {
   );
 }
 
+function attemptResult(a: ScorableAttempt): string {
+  if (a.passed === null) return '<span class="status skipped">NOT SCORED</span>';
+  return a.passed ? '<span class="status pass">PASS</span>' : '<span class="status fail">FAIL</span>';
+}
+
 function attemptsTable(c: CaseResult, attempts: AttemptResult[]): string {
   return table(
     `Attempts for ${c.caseId}`,
     [
-      { header: "Attempt", cell: (a) => String(a.attempt), numeric: true, rowHeader: true },
-      { header: "Result", cell: (a) => (a.passed ? '<span class="status pass">PASS</span>' : '<span class="status fail">FAIL</span>') },
+      { header: "Attempt", cell: (a) => num(a.attempt), numeric: true, rowHeader: true },
+      { header: "Result", cell: (a) => attemptResult(a as ScorableAttempt) },
       { header: "Score", cell: (a) => escapeHtml(fixed(a.score, 2)), numeric: true },
-      { header: "Exit code", cell: (a) => (a.exitCode === null ? "none" : String(a.exitCode)), numeric: true },
+      { header: "Exit code", cell: (a) => (a.exitCode === null ? "none" : num(a.exitCode)), numeric: true },
       { header: "Duration", cell: (a) => escapeHtml(duration(a.durationMs)), numeric: true },
       { header: "Output (first 120 characters)", cell: (a) => escapeHtml(a.output.length > 120 ? `${a.output.slice(0, 120)}...` : a.output) },
     ],
@@ -241,14 +286,14 @@ function attemptsTable(c: CaseResult, attempts: AttemptResult[]): string {
 function renderCase(c: CaseResult, index: number): string {
   const failed = caseFailed(c);
   const failures = c.checks.filter((k) => k.status === "fail" || k.status === "error").length;
-  const label = failed ? `<span class="status fail">FAIL</span> ${failures} of ${c.checks.length} checks` : `<span class="status pass">PASS</span> ${c.checks.length} checks`;
+  const label = failed ? `<span class="status fail">FAIL</span> ${num(failures)} of ${num(c.checks.length)} checks` : `<span class="status pass">PASS</span> ${num(c.checks.length)} checks`;
   const input = c.input === undefined ? "" : `<p class="muted">Input</p>${preBlock(c.input, MAX_OUTPUT_CHARS, "input")}`;
   const usage = c.usage ? `<p class="muted">Usage (all attempts)</p>${definitionList(usageItems(c.usage))}` : "";
   const traces =
     c.traceFiles && c.traceFiles.length > 0 ? `<p class="muted">Trace files</p><ul>${c.traceFiles.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : "";
   return `<details class="case" id="case-${index + 1}-${slug(c.caseId)}"${failed ? " open" : ""}>
 <summary>${escapeHtml(c.caseId)} <span class="muted">${label}</span></summary>
-<p class="muted">Exit code ${c.exitCode === null ? "none" : c.exitCode}, ${escapeHtml(duration(c.durationMs))}</p>
+<p class="muted">Exit code ${c.exitCode === null ? "none" : num(c.exitCode)}, ${escapeHtml(duration(c.durationMs))}</p>
 ${input}<p class="muted">Output</p>${preBlock(c.output, MAX_OUTPUT_CHARS, "output")}
 ${checksTable(c)}${c.attempts && c.attempts.length > 0 ? attemptsTable(c, c.attempts) : ""}${usage}${traces}
 </details>`;

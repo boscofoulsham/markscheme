@@ -80,14 +80,16 @@ footer{margin:2rem auto;color:var(--muted);font-size:.85rem}
 <h3>Trusting a judge</h3>
 <ul>
 <li>A judge is only as good as its calibration. Calibration compares the judge with held-out human pass and fail labels and reports the true positive rate (TPR) and true negative rate (TNR) on the test split, plus accuracy and Cohen's kappa.</li>
-<li>The corrected pass rate uses the Rogan-Gladen estimator, (observed + TNR - 1) / (TPR + TNR - 1), clipped to 0 to 1. Its interval is a percentile bootstrap. If TPR + TNR is close to 1 the judge is close to guessing and the correction is unstable.</li>
+<li>The corrected pass rate uses the Rogan-Gladen estimator, (observed + TNR - 1) / (TPR + TNR - 1), clipped to 0 to 1. TPR and TNR come from the test split only. Its interval is a percentile bootstrap: each resample draws the test items again within each human label, so the split keeps its numbers of passes and fails, and draws the unlabelled verdicts again. When the test TPR or TNR is exactly 0 or 1, every resample gives the same rate, so the interval leaves out that uncertainty and is too narrow; the calibration warnings say so. If TPR + TNR is close to 1 the judge is close to guessing and the correction is unstable.</li>
 <li>Calibration holds for the rubric text, the judge and the kind of output it was measured on. A new rubric or a different judge needs a new calibration. This report shows calibration only when calibration files were supplied.</li>
 </ul>
 <h3>Reliability over repeated attempts</h3>
 <ul>
-<li>With repeat set to k, each case runs k times. Here k equals the number of attempts actually run for that case. An attempt passes when every non-skipped check in it passed.</li>
+<li>With repeat set, each case runs several times. An attempt passes when every non-skipped check in it passed. An attempt where no check ran (for example a judge-only case with no judge) is not scored and is left out of every rate.</li>
 <li>pass@k is the chance that at least one of k attempts passes. It suits tasks where one success is enough. pass^k is the chance that all k attempts pass. It suits agents that must work every time. pass^k falls quickly as k grows.</li>
-<li>Pass rates carry Wilson 95% intervals. Small samples give wide intervals: 5 attempts cannot separate an 80% agent from a 95% one. Read the interval, not only the point value.</li>
+<li>The suite figures use k, the smallest number of scored attempts of any case. A case that ran more times gets pass@k and pass^k from the unbiased estimators over all its attempts. The per-case table shows pass@n and pass^n, where n is that case's own number of scored attempts.</li>
+<li>The suite pass rate pools every scored attempt. Its main 95% interval resamples whole cases, because attempts of one case tend to pass or fail together. It is an interval for the pass rate on cases like these, drawn the same way; it is widened where needed to cover the Wilson interval on all attempts. That Wilson interval, also shown, treats every attempt as independent, so it describes only these cases and is too narrow for cases like these. With fewer than about 10 cases even this interval can be too narrow.</li>
+<li>Per-case pass rates carry Wilson 95% intervals. Small samples give wide intervals: 5 attempts cannot separate an 80% agent from a 95% one. Read the interval, not only the point value.</li>
 <li>Attempts run one after another. They are not independent draws from a fixed distribution if the agent keeps state between runs.</li>
 </ul>
 <h3>Cost, traces and retrieval</h3>

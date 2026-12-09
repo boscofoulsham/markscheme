@@ -84,7 +84,7 @@ describe("metricWarnings", () => {
       "TPR and TNR of 1.00 on 2 test items: check the labels and the verdicts were produced independently",
     ]);
     const sameLabels: ClassifierMetrics = { ...good, kappa: null };
-    expect(metricWarnings(sameLabels, good, 0)).toEqual(["test kappa is undefined: the human labels or the judge verdicts are all the same"]);
+    expect(metricWarnings(sameLabels, good, 0)).toEqual(["test kappa is undefined: the human labels and the judge verdicts are all the same single label"]);
     expect(metricWarnings({ ...good, kappa: 0.21 }, good, 0)).toEqual([
       "test kappa is 0.21, below 0.40: agreement with the human labels is weak or no better than chance",
     ]);
