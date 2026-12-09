@@ -42,7 +42,7 @@ inputs:
     description: 'Node version for setup-node. Must be 22.18 or newer, because the CLI is TypeScript run with native type stripping (no build step).'
     default: "22"
   artifact-name:
-    description: Name of the uploaded results artifact. Change it if you call the action more than once in a run.
+    description: Name of the uploaded results artefact. Change it if you call the action more than once in a run.
     default: markscheme-results
   github-token:
     description: Token used to push the badge branch, and to read it when compare-to is badge-branch. The default is the job token.
@@ -145,7 +145,7 @@ runs:
           if [ -n "$MS_JUDGE" ]; then args+=(--judge "$MS_JUDGE"); fi
           if [ "$MS_REQUIRE_JUDGE" = "true" ]; then args+=(--require-judge); fi
         fi
-        # Keep going on failure so the artifact and badge steps still run; the last step fails the job.
+        # Keep going on failure so the artefact and badge steps still run; the last step fails the job.
         set +e
         node "$MS_ACTION_PATH/src/cli.ts" "${args[@]}"
         code=$?

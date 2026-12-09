@@ -116,6 +116,7 @@ describe("compareRuns", () => {
     expect(r.counts).toMatchObject({ added: 1, removed: 1, same: 1 });
     expect(r.shared).toBe(1);
     expect(r.mcnemar).toMatchObject({ b: 0, c: 0, pValue: 1 });
+    expect(r.warnings).toContain("1 baseline case is missing from the candidate and not counted in the test: check that no case was dropped to hide a regression");
   });
   it("reports an improvement when the candidate is better and significant", () => {
     const { base, cand } = pair(0, 7);

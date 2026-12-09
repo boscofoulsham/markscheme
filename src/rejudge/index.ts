@@ -70,8 +70,9 @@ interface CaseOutcome {
 }
 
 async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeOptions): Promise<CaseOutcome> {
-  // The input the agent saw, as stored; v1 results did not store it, so the suite's input is used.
-  const input = c.input ?? suiteCase.input;
+  // The suite file's input, not the copy in results.json: that file comes from the job that ran the agent, so the
+  // judge never sees an input the agent could have rewritten.
+  const input = suiteCase.input;
   let rejudged = 0;
   let kept = 0;
   const perAttempt: CheckResult[][] = [];

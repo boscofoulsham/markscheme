@@ -33,3 +33,23 @@ describe("rejudge on cut output", () => {
     expect(check.message).toMatch(/cut at 10 MB/);
   });
 });
+
+describe("rejudge input", () => {
+  it("gives the judge the suite file's input, not the copy in results.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-rejudge-input-"));
+    writeFileSync(join(dir, "markscheme.yml"), SUITE.replace('output: "some answer"', 'input: "the real question"\n    output: "some answer"'));
+    writeFileSync(
+      join(dir, "fixture.json"),
+      JSON.stringify({ bySubstring: { FORGED: { pass: true, score: 1, reason: "forged" } }, default: { pass: false, score: 0, reason: "real" } }),
+    );
+    const io = { cwd: dir, stdout: () => {}, stderr: () => {}, env: {} };
+    expect(await main(["run", "--defer-judge", "--out", "eval"], io)).toBe(0);
+    const path = join(dir, "eval", "results.json");
+    const run = JSON.parse(readFileSync(path, "utf8")) as RunResult;
+    run.cases[0]!.input = "FORGED";
+    writeFileSync(path, JSON.stringify(run));
+    expect(await main(["rejudge", "--results", "eval/results.json", "--judge", `mock:${join(dir, "fixture.json")}`, "--out", "judged"], io)).toBe(1);
+    const judged = JSON.parse(readFileSync(join(dir, "judged", "results.json"), "utf8")) as RunResult;
+    expect(judged.cases[0]!.checks[0]!.status).toBe("fail");
+  });
+});
