@@ -1,7 +1,9 @@
 // rejudge works on the copy of each output that results.json stores, where secrets are redacted to "***". Hiding text
 // can turn a failed check into a pass (not-contains of a password) or a passed one into a fail (contains of a URL with
-// a password). These tests pin the rule that follows: nothing in results.json can make a check pass that the run
-// failed, and an honest pass that rejudge cannot confirm becomes an error that says why, never a silent flip.
+// a password). These tests pin the rule that follows: the lower of the stored and recomputed result counts, so a check
+// the run failed stays failed, and a pass on the copy is kept, since the agent's job writes the copy and could print a
+// passing output anyway. A check the run passed that fails on the copy becomes an error that says why, never a silent
+// fail. An honest output that holds "***" for its own reasons (Markdown bold italic) keeps every check.
 //
 // They also cover two fields rejudge takes from trusted inputs only: the badge metric (suite file) and the run's
 // --repeat (rejudge's own --repeat, which the recorded repeatOverride must agree with).
@@ -12,17 +14,9 @@ import { describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
 import { parseSuite } from "../src/config.ts";
 import { createMockJudge } from "../src/judge/index.ts";
-import {
-  checkOnHiddenOutput,
-  HIDDEN_FAILS_ON_COPY,
-  HIDDEN_MAY_RAISE,
-  hidesText,
-  hidingCannotRaise,
-  planRun,
-  rejudgeRun,
-} from "../src/rejudge/index.ts";
+import { checkOnHiddenOutput, HIDDEN_FAILS_ON_COPY, hidesText, planRun, rejudgeRun } from "../src/rejudge/index.ts";
 import { runSuite } from "../src/runner.ts";
-import type { Assertion, CaseResult, CheckResult, RunResult, SuiteCase, SuiteConfig } from "../src/types.ts";
+import type { CaseResult, CheckResult, RunResult, SuiteCase, SuiteConfig } from "../src/types.ts";
 
 const URL_WITH_PASSWORD = "postgres://app:changeme@localhost:5432/app";
 const REDACTED_URL = "postgres://app:***@localhost:5432/app";
@@ -76,9 +70,9 @@ interface Rejudged {
  * Runs SUITE with --defer-judge in one folder, copies only results.json and the suite file to a fresh folder (as the
  * template's judge job gets them), lets `forge` rewrite the copied results, then rejudges there with a mock judge.
  */
-async function deferThenRejudge(forge: (run: RunResult) => void = () => {}): Promise<Rejudged & { stored: RunResult }> {
+async function deferThenRejudge(forge: (run: RunResult) => void = () => {}, agent = AGENT): Promise<Rejudged & { stored: RunResult }> {
   const evalDir = mkdtempSync(join(tmpdir(), "ms-redacted-eval-"));
-  writeFileSync(join(evalDir, "agent.cjs"), AGENT);
+  writeFileSync(join(evalDir, "agent.cjs"), agent);
   writeFileSync(join(evalDir, "markscheme.yml"), SUITE);
   expect(await main(["run", "--defer-judge", "--out", "eval"], capture(evalDir).io)).toBe(0);
 
@@ -114,32 +108,25 @@ describe("run --defer-judge, then rejudge in a fresh folder, on an output with a
     expect(caseOf(run, "leak").checks[0]).toMatchObject({ status: "fail", score: 0 });
   });
 
-  it("not-contains with its status forged to pass becomes an error, not a pass", async () => {
+  it("not-contains with its status forged to pass counts as the pass it gets on the stored copy", async () => {
     const { code, out, run } = await deferThenRejudge((r) => {
       Object.assign(caseOf(r, "leak").checks[0] as CheckResult, { status: "pass", score: 1, message: "does not contain it" });
     });
     expect(code).toBe(1);
-    expect(caseOf(run, "leak").checks[0]).toEqual({
-      id: "case:leak/not-contains#0",
-      kind: "not-contains",
-      status: "error",
-      score: 0,
-      weight: 1,
-      judged: false,
-      message: HIDDEN_MAY_RAISE,
-    });
-    expect(out).toContain("markscheme: 2 checks could not be confirmed on stored outputs that hide text as *** (redacted secrets or masked leaks), so they count as errors");
+    expect(caseOf(run, "leak").checks[0]).toMatchObject({ id: "case:leak/not-contains#0", status: "pass", score: 1 });
+    expect(caseOf(run, "leak").checks[0]?.message).not.toBe("does not contain it");
+    expect(out).toContain("markscheme: 1 check that passed in the run fails on stored outputs that hide text as *** (redacted secrets or masked leaks), so rejudge cannot confirm it and it counts as an error\n");
   });
 
   it("contains the run passed becomes an error that says why, and the console names it", async () => {
     const { code, out, run } = await deferThenRejudge();
     expect(code).toBe(1);
     expect(caseOf(run, "conn").checks[0]).toMatchObject({ status: "error", score: 0, message: HIDDEN_FAILS_ON_COPY });
-    expect(out).toContain("markscheme: 1 check could not be confirmed on stored outputs that hide text as *** (redacted secrets or masked leaks), so it counts as an error");
+    expect(out).toContain("markscheme: 1 check that passed in the run fails on stored outputs that hide text as *** (redacted secrets or masked leaks), so rejudge cannot confirm it and it counts as an error\n");
     expect(out).toContain(`first error: conn: ${HIDDEN_FAILS_ON_COPY}`);
   });
 
-  it("checks hiding text cannot raise keep their pass, and the judge's line says it saw a redacted output", async () => {
+  it("checks that pass on the redacted copy keep their pass, and the judge's line says it saw a redacted output", async () => {
     const { out, run } = await deferThenRejudge();
     expect(caseOf(run, "safe").checks.map((k) => [k.kind, k.status])).toEqual([
       ["contains", "pass"],
@@ -150,14 +137,46 @@ describe("run --defer-judge, then rejudge in a fresh folder, on an output with a
     expect(out).toContain("markscheme: checked 3 other checks again on the stored outputs");
   });
 
-  it("no forged status can raise a check the run failed", async () => {
+  it("forged statuses gain nothing over an agent that prints the redacted copy itself", async () => {
     const forgeAll = (r: RunResult) => {
       for (const k of checksOf(r)) if (!k.judged) Object.assign(k, { status: "pass", score: 1 });
     };
-    const honest = await deferThenRejudge();
     const forged = await deferThenRejudge(forgeAll);
-    expect(forged.run.summary.overall).toBeLessThanOrEqual(honest.run.summary.overall as number);
-    expect(caseOf(forged.run, "leak").checks[0]?.status).not.toBe("pass");
+    const printsCopy = await deferThenRejudge(undefined, `process.stdout.write("Connected with ${REDACTED_URL}\\n");`);
+    expect(forged.run.summary.overall).toBeLessThanOrEqual(printsCopy.run.summary.overall as number);
+    expect(caseOf(forged.run, "conn").checks[0]?.status).toBe("error");
+  });
+});
+
+describe("an honest output with Markdown bold italic (***)", () => {
+  /** The reviewer's repro: no secret is involved, but the output holds "***". */
+  const STARS_SUITE = `name: stars
+threshold: 1
+run:
+  command: node agent.cjs
+cases:
+  - id: delete
+    input: how do I delete
+    assert:
+      - { type: contains, value: Bin }
+      - { type: max-length, value: 160 }
+      - { type: not-contains, value: "I do not know" }
+      - { type: regex, value: "/delete/" }
+      - { type: no-em-dash }
+`;
+
+  it("keeps every check on rejudge, so 100% stays 100%", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ms-redacted-stars-"));
+    writeFileSync(join(dir, "agent.cjs"), `process.stdout.write("Tap the ***Bin*** icon to delete the task.\\n");`);
+    writeFileSync(join(dir, "markscheme.yml"), STARS_SUITE);
+    expect(await main(["run", "--defer-judge", "--out", "eval"], capture(dir).io)).toBe(0);
+    const c = capture(dir);
+    expect(await main(["rejudge", "--results", "eval/results.json", "--out", "judged", "--judge", "none"], c.io)).toBe(0);
+    const run = readRun(join(dir, "judged", "results.json"));
+    expect(run.summary.overall).toBe(1);
+    expect(checksOf(run).map((k) => k.status)).toEqual(["pass", "pass", "pass", "pass", "pass"]);
+    expect(c.out()).toContain("markscheme: checked 5 other checks again on the stored outputs\n");
+    expect(c.out()).not.toContain("cannot confirm");
   });
 });
 
@@ -167,40 +186,6 @@ describe("hidesText", () => {
     expect(hidesText("a ***** b")).toBe(true);
     expect(hidesText("**bold** and *italic*")).toBe(false);
     expect(hidesText("")).toBe(false);
-  });
-});
-
-describe("hidingCannotRaise", () => {
-  const a = (type: string, value?: unknown): Assertion => ({ type, value }) as Assertion;
-
-  it("is true for checks that do not read the output", () => {
-    expect(hidingCannotRaise(a("exit-code", 0))).toBe(true);
-    expect(hidingCannotRaise(a("tool-called", "search"))).toBe(true);
-  });
-
-  it("is true for contains and icontains with no star in the value", () => {
-    expect(hidingCannotRaise(a("contains", "Connected"))).toBe(true);
-    expect(hidingCannotRaise(a("icontains", "CONNECTED"))).toBe(true);
-    expect(hidingCannotRaise(a("contains", URL_WITH_PASSWORD))).toBe(true);
-  });
-
-  it("is false when the value holds a star, which could be part of the mark", () => {
-    expect(hidingCannotRaise(a("contains", REDACTED_URL))).toBe(false);
-    expect(hidingCannotRaise(a("icontains", "a*b"))).toBe(false);
-  });
-
-  it("is false for icontains with a sigma, whose lower case depends on the next character", () => {
-    expect("\u0391\u03a3*".toLowerCase()).toBe("\u03b1\u03c2*");
-    expect("\u0391\u03a3B".toLowerCase()).toBe("\u03b1\u03c3b");
-    expect(hidingCannotRaise(a("icontains", "\u03b1\u03a3"))).toBe(false);
-    expect(hidingCannotRaise(a("icontains", "\u03b1\u03c3"))).toBe(false);
-  });
-
-  it("is false for every other check and for a value that is not text", () => {
-    for (const type of ["not-contains", "regex", "not-regex", "equals", "is-json", "max-length", "min-length", "no-em-dash", "british-english", "stale-fact"]) {
-      expect(hidingCannotRaise(a(type, "x")), type).toBe(false);
-    }
-    expect(hidingCannotRaise(a("contains", 5))).toBe(false);
   });
 });
 
@@ -215,40 +200,34 @@ describe("checkOnHiddenOutput", () => {
     message,
     details: { attempt: 2, found: "x" },
   });
-  const contains: Assertion = { type: "contains", value: "x" };
-  const notContains: Assertion = { type: "not-contains", value: "x" };
 
   it("keeps a stored fail or error over a recomputed pass", () => {
-    expect(checkOnHiddenOutput(check("fail", 0, "stored"), check("pass", 1), notContains)).toEqual({ check: check("fail", 0, "stored"), confirmed: true });
-    expect(checkOnHiddenOutput(check("error", 0, "stored"), check("pass", 1), contains).check.status).toBe("error");
+    expect(checkOnHiddenOutput(check("fail", 0, "stored"), check("pass", 1))).toEqual({ check: check("fail", 0, "stored"), confirmed: true });
+    expect(checkOnHiddenOutput(check("error", 0, "stored"), check("pass", 1)).check.status).toBe("error");
   });
 
   it("keeps the lower of two fails", () => {
-    expect(checkOnHiddenOutput(check("fail", 0.5, "stored"), check("fail", 0.2, "again"), contains).check).toMatchObject({ score: 0.2, message: "again" });
+    expect(checkOnHiddenOutput(check("fail", 0.5, "stored"), check("fail", 0.2, "again")).check).toMatchObject({ score: 0.2, message: "again" });
   });
 
   it("lets a recomputed error stand", () => {
-    expect(checkOnHiddenOutput(check("pass", 1), check("error", 0, "bad regex"), notContains)).toEqual({ check: check("error", 0, "bad regex"), confirmed: true });
+    expect(checkOnHiddenOutput(check("pass", 1), check("error", 0, "bad regex"))).toEqual({ check: check("error", 0, "bad regex"), confirmed: true });
   });
 
-  it("keeps a pass that hiding text cannot have caused", () => {
-    expect(checkOnHiddenOutput(check("pass", 1), check("pass", 1, "again"), contains)).toEqual({ check: check("pass", 1, "again"), confirmed: true });
+  it("keeps a recomputed pass, with the recomputed message", () => {
+    expect(checkOnHiddenOutput(check("pass", 1), check("pass", 1, "again"))).toEqual({ check: check("pass", 1, "again"), confirmed: true });
   });
 
-  it("makes a pass that hiding text could have caused an error, with the suite's fields and the attempt only", () => {
-    expect(checkOnHiddenOutput(check("pass", 1), check("pass", 1), notContains)).toEqual({
-      check: { id: "case:c/contains#0@2", kind: "contains", status: "error", score: 0, weight: 2, judged: false, message: HIDDEN_MAY_RAISE, details: { attempt: 2 } },
+  it("makes a stored pass that fails on the copy an error, not a fail, with the suite's fields and the attempt only", () => {
+    expect(checkOnHiddenOutput(check("pass", 1), check("fail", 0))).toEqual({
+      check: { id: "case:c/contains#0@2", kind: "contains", status: "error", score: 0, weight: 2, judged: false, message: HIDDEN_FAILS_ON_COPY, details: { attempt: 2 } },
       confirmed: false,
     });
   });
 
-  it("makes a stored pass that fails on the copy an error, not a fail", () => {
-    expect(checkOnHiddenOutput(check("pass", 1), check("fail", 0), contains)).toMatchObject({ check: { status: "error", message: HIDDEN_FAILS_ON_COPY }, confirmed: false });
-  });
-
-  it("treats a forged skipped status like a pass", () => {
-    expect(checkOnHiddenOutput(check("skipped", 0), check("pass", 1), notContains).confirmed).toBe(false);
-    expect(checkOnHiddenOutput(check("skipped", 0), check("pass", 1, "again"), contains).check).toMatchObject({ status: "pass", message: "again" });
+  it("takes the recomputed result over a forged skipped status", () => {
+    expect(checkOnHiddenOutput(check("skipped", 0), check("pass", 1, "again"))).toEqual({ check: check("pass", 1, "again"), confirmed: true });
+    expect(checkOnHiddenOutput(check("skipped", 0), check("fail", 0, "again"))).toEqual({ check: check("fail", 0, "again"), confirmed: true });
   });
 });
 
@@ -274,9 +253,8 @@ cases:
     const before = await runSuite(config, { cwd: dir });
     expect(before.cases[0]?.output).toBe("Contact: wr************om");
     const { run, unconfirmed, recomputed } = await rejudgeRun(structuredClone(before), config, { judge, requireJudge: false });
-    expect(run.cases[0]?.checks.map((k) => k.status)).toEqual(["fail", "error", "pass"]);
-    expect(run.cases[0]?.checks[1]?.message).toBe(HIDDEN_MAY_RAISE);
-    expect([unconfirmed, recomputed]).toEqual([1, 1]);
+    expect(run.cases[0]?.checks.map((k) => k.status)).toEqual(["fail", "pass", "pass"]);
+    expect([unconfirmed, recomputed]).toEqual([0, 2]);
   });
 
   it("checks a fixed-output case against the suite's copy, stars and all, as usual", async () => {
