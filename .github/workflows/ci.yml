@@ -104,6 +104,19 @@ jobs:
           node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
           git diff --exit-code -- examples/
 
+  docs-copy:
+    name: markscheme checks its own docs (copy loop)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      # DESIGN.md is left out: its v1 sections quote product menu labels with American spelling.
+      - run: node src/cli.ts copy README.md docs/loops.md docs/judges.md examples/calibration/README.md --config docs/copy.yml --out .markscheme/copy
+
   style:
     name: No em dashes
     runs-on: ubuntu-latest

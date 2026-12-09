@@ -1,0 +1,24 @@
+# markscheme checking its own docs (loop c) in CI. The claims check is off here: it is built for
+# health-style marketing copy with a hand-written sources file, while these docs state facts about this
+# repository, which the self-eval suite (evals/self) checks against real runs instead.
+british: true
+allow_ize: false
+banned_phrases:
+  - powerful
+  - seamless
+  - seamlessly
+  - robust
+  - cutting-edge
+  - cutting edge
+  - revolutionary
+  - game-changing
+  - supercharge
+  - effortless
+  - unlock
+  - leverage
+  - best-in-class
+  - world-class
+max_exclamations_per_100_words: 1
+max_sentence_words: 35
+claims:
+  enabled: false

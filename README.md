@@ -20,7 +20,7 @@ One rule applies everywhere: **a check that did not run is reported as skipped a
 
 ## What it looks like
 
-All output below is real, copied from runs on the bundled example data (the "results written to" line is left out each time, because it prints a path on your machine).
+All output below is real, copied from runs on the bundled example data (the last "results written to" line is left out to save space).
 
 **A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times.
 
@@ -154,12 +154,12 @@ npm ci
 node src/cli.ts run --config examples/agent-suite/markscheme.yml
 ```
 
-You should see this (the path on the last line will be yours):
+You should see this:
 
 ```text
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
-  results written to /path/to/markscheme/.markscheme
+  results written to .markscheme
 ```
 
 "(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`.

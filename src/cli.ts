@@ -3,7 +3,7 @@
 // TypeScript syntax is used here. Other loops (judge, handbacks, copy) are imported lazily.
 
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml, stringify as toYaml } from "yaml";
@@ -112,6 +112,12 @@ export function retrievalLine(run: RunResult): string {
   return `recall@${k} ${f(r.recall_at_k)}, MRR ${f(r.mrr)}, nDCG@${k} ${f(r.ndcg_at_k)} over ${r.checks} check${r.checks === 1 ? "" : "s"}${errored}`;
 }
 
+/** Output path for messages: relative to the working directory when inside it, so logs never show a home folder. */
+export function displayPath(path: string, cwd: string): string {
+  const rel = relative(cwd, path);
+  return rel === "" ? "." : rel.startsWith("..") || isAbsolute(rel) ? path : rel;
+}
+
 function shortSummary(run: RunResult, outDir: string): string {
   const s = run.summary;
   const parts = [
@@ -181,7 +187,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   const judge = await makeJudge(values.judge ?? config.judge, io, outDir);
   const run = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env }, outDir });
   await writeResults(run, outDir, io);
-  io.stdout(shortSummary(run, outDir));
+  io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
@@ -272,7 +278,7 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
   const run = await mod.runCopyCheck({ files: positionals, sourcesFile: values.sources, configFile: values.config, judge, cwd: io.cwd, requireJudge });
   if (values["require-judge"]) applyRequireJudge(run);
   await writeResults(run, outDir, io);
-  io.stdout(shortSummary(run, outDir));
+  io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
