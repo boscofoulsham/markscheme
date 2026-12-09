@@ -31,8 +31,17 @@ inputs:
     description: Name of the uploaded results artifact. Change it if you call the action more than once in a run.
     default: markscheme-results
   github-token:
-    description: Token used only to push the badge branch. The default is the job token.
+    description: Token used to push the badge branch, and to read it when compare-to is badge-branch. The default is the job token.
     default: ${{ github.token }}
+  repeat:
+    description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file.'
+    default: ""
+  compare-to:
+    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch. Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped.'
+    default: ""
+  fail-on-regression:
+    description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped.'
+    default: none
 
 outputs:
   score:
@@ -44,6 +53,12 @@ outputs:
   judge-skipped:
     description: Number of judged checks that were skipped.
     value: ${{ steps.run.outputs.judge-skipped }}
+  pass-hat-k:
+    description: Share of cases that passed on every attempt, from 0 to 1. Empty unless the run used repeat.
+    value: ${{ steps.run.outputs.pass-hat-k }}
+  comparison-verdict:
+    description: '"regression", "improvement" or "no significant change". Empty when compare-to is not set or no baseline was found.'
+    value: ${{ steps.compare.outputs.verdict }}
 
 runs:
   using: composite
@@ -77,12 +92,14 @@ runs:
         MS_CONFIG: ${{ inputs.config }}
         MS_JUDGE: ${{ inputs.judge }}
         MS_REQUIRE_JUDGE: ${{ inputs.require-judge }}
+        MS_REPEAT: ${{ inputs.repeat }}
         MS_ACTION_PATH: ${{ github.action_path }}
       run: |
         set -uo pipefail
         args=(run --config "$MS_CONFIG" --out .markscheme)
         if [ -n "$MS_JUDGE" ]; then args+=(--judge "$MS_JUDGE"); fi
         if [ "$MS_REQUIRE_JUDGE" = "true" ]; then args+=(--require-judge); fi
+        if [ -n "$MS_REPEAT" ]; then args+=(--repeat "$MS_REPEAT"); fi
         # Keep going on failure so the artifact and badge steps still run; the last step fails the job.
         set +e
         node "$MS_ACTION_PATH/src/cli.ts" "${args[@]}"
@@ -94,6 +111,53 @@ runs:
           echo "passed=false" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Compare with baseline
+      id: compare
+      if: always() && steps.run.outcome != 'skipped' && inputs.compare-to != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MS_COMPARE_TO: ${{ inputs.compare-to }}
+        MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
+        MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
+        MS_TOKEN: ${{ inputs.github-token }}
+        MS_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        candidate=".markscheme/results.json"
+        if [ ! -f "$candidate" ]; then
+          echo "::warning::No results.json was produced, so the comparison was skipped."
+          exit 0
+        fi
+        baseline="$MS_COMPARE_TO"
+        if [ "$MS_COMPARE_TO" = "badge-branch" ]; then
+          baseline="$(mktemp -d)/results.json"
+          git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null || exit 0
+          tmp="$(mktemp -d)"
+          auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          # Read-only: fetch one commit into a throwaway repository and read one file from it.
+          if ! ( cd "$tmp" && git init --quiet \
+              && git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" \
+                   fetch --quiet --depth 1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/heads/$MS_BADGE_BRANCH" \
+              && git show FETCH_HEAD:results.json > "$baseline" ) 2> /dev/null; then
+            echo "::warning::No results.json found on the $MS_BADGE_BRANCH branch (this is expected on the first run), so the comparison was skipped."
+            exit 0
+          fi
+        elif [ ! -f "$baseline" ]; then
+          echo "::warning::Baseline file $MS_COMPARE_TO was not found, so the comparison was skipped."
+          exit 0
+        fi
+        set +e
+        node "$MS_ACTION_PATH/src/cli.ts" compare "$baseline" "$candidate" \
+          --fail-on-regression "$MS_FAIL_POLICY" --markdown .markscheme/comparison.md --json > .markscheme/comparison.json
+        code=$?
+        set -e
+        echo "compare-exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -s .markscheme/comparison.json ]; then
+          node -e 'const r = JSON.parse(require("node:fs").readFileSync(".markscheme/comparison.json", "utf8")); console.log("verdict=" + r.verdict);' >> "$GITHUB_OUTPUT" || true
+        fi
+
     - name: Upload results
       if: always()
       uses: actions/upload-artifact@v7
@@ -103,6 +167,9 @@ runs:
           ${{ inputs.working-directory }}/.markscheme/results.json
           ${{ inputs.working-directory }}/.markscheme/score.json
           ${{ inputs.working-directory }}/.markscheme/summary.md
+          ${{ inputs.working-directory }}/.markscheme/report.html
+          ${{ inputs.working-directory }}/.markscheme/comparison.md
+          ${{ inputs.working-directory }}/.markscheme/comparison.json
         include-hidden-files: true
         if-no-files-found: ignore
 
@@ -128,12 +195,15 @@ runs:
         # Work in a separate temporary repository so the checked-out working tree is never touched.
         tmp="$(mktemp -d)"
         cp "$score_file" "$tmp/score.json"
+        # results.json sits next to the badge so later runs can compare against it (compare-to: badge-branch).
+        if [ -f "$MS_WORKDIR/.markscheme/results.json" ]; then cp "$MS_WORKDIR/.markscheme/results.json" "$tmp/results.json"; fi
         cd "$tmp"
         git init --quiet
         git switch --quiet --orphan "$MS_BADGE_BRANCH"
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add score.json
+        if [ -f results.json ]; then git add results.json; fi
         git commit --quiet -m "Update markscheme badge"
         auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
         echo "::add-mask::$auth"
@@ -146,8 +216,27 @@ runs:
       shell: bash
       env:
         MS_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+        MS_COMPARE_EXIT: ${{ steps.compare.outputs.compare-exit-code }}
+        MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
       run: |
+        status=0
         if [ "${MS_EXIT_CODE:-1}" != "0" ]; then
           echo "::error::markscheme did not pass (exit code ${MS_EXIT_CODE:-unknown}). See the job summary."
-          exit 1
+          status=1
         fi
+        case "${MS_COMPARE_EXIT:-0}" in
+          0) ;;
+          1)
+            echo "::error::markscheme compare failed the job under fail-on-regression=$MS_FAIL_POLICY. See the job summary."
+            status=1
+            ;;
+          *)
+            if [ "$MS_FAIL_POLICY" = "none" ]; then
+              echo "::warning::markscheme compare could not run (exit code $MS_COMPARE_EXIT), so there is no comparison."
+            else
+              echo "::error::markscheme compare could not run (exit code $MS_COMPARE_EXIT)."
+              status=1
+            fi
+            ;;
+        esac
+        exit "$status"

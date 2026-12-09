@@ -1,0 +1,65 @@
+# Copy this file to .github/workflows/markscheme.yml in your agent repository.
+# Fictional example for markscheme v2: change the config path and, in the README badge, the owner and repository.
+#
+# What it does:
+#   - On pull requests it runs every case 3 times, then compares the result with the last run on the main branch
+#     and fails the job only when the candidate is significantly worse (McNemar or paired bootstrap, alpha 0.05).
+#   - On pushes to main it runs the suite again and publishes score.json and results.json to the "badges" branch.
+#     The next pull request compares against that results.json.
+# The first run has no baseline, so the comparison is skipped with a warning.
+name: Agent evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only by default. Only the publish job below is given write access.
+permissions:
+  contents: read
+
+jobs:
+  # Pull requests: read-only token. Fork pull requests get no secrets, so judged checks are skipped there
+  # and reported as skipped, never as passed.
+  eval-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: boscofoulsham/markscheme@v2
+        with:
+          config: markscheme.yml
+          judge: anthropic:claude-haiku-5-5
+          # Run each case 3 times so the report can show pass^k, not just one lucky pass.
+          repeat: "3"
+          # Read results.json from the badges branch (a read-only fetch) and compare this run with it.
+          compare-to: badge-branch
+          # none | significant | any. "significant" ignores small, noisy changes. "any" fails on
+          # every case that went from pass to fail.
+          fail-on-regression: significant
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # Pushes to main: the only job with write access, used to update the badges branch.
+  eval-main:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: boscofoulsham/markscheme@v2
+        with:
+          config: markscheme.yml
+          judge: anthropic:claude-haiku-5-5
+          # Use the same repeat as the pull request job, so the two runs are comparable.
+          repeat: "3"
+          # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
+          require-judge: "true"
+          publish-badge: "true"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
