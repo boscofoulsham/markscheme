@@ -75,12 +75,12 @@ describe("OTel: an execute_tool span with no readable tool name", () => {
     });
   }
 
-  it("takes the name from a span name 'execute_tool <name>' with no problem, so checks see the call", async () => {
-    for (const toolName of [["cancel_order"], "", "  "]) {
+  it("takes the name from a span name 'execute_tool <name>', with a problem for the unreadable gen_ai.tool.name, so checks see the call", async () => {
+    for (const [toolName, shown] of [[["cancel_order"], "a list"], ["", '""'], ["  ", '"  "']] as const) {
       const line = otelSpan("execute_tool cancel_order", { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": toolName });
       const r = parseTraceText(line, "t.jsonl");
       expect(r.traces[0]?.spans[0]?.tool?.name).toBe("cancel_order");
-      expect(r.errors).toEqual([]);
+      expect(r.errors).toEqual([`t.jsonl:1: tool call "s1" has a gen_ai.tool.name that cannot be read (got ${shown}), so it was counted as a call to "cancel_order", the name in its span name`]);
       expect((await check(`${CHAT}\n${line}`, "tool-not-called", "cancel_*")).status).toBe("fail");
       expect((await check(`${CHAT}\n${line}`, "tool-called", "cancel_order")).status).toBe("pass");
     }
@@ -155,10 +155,10 @@ describe("OTel: a span named 'execute_tool <name>' with a missing, unknown or un
     expect(spans(otelSpan("EXECUTE_TOOL cancel_order", { "gen_ai.operation.name": "tool_call" }))[0]?.tool?.name).toBe("cancel_order");
   });
 
-  it("leaves a known operation that is not a tool call as it is, with no problem", () => {
+  it("keeps the kind of a known operation that is not a tool call, with a problem for the tool span name", () => {
     const r = parseTraceText(otelSpan("execute_tool search", { "gen_ai.operation.name": "chat" }), "t.jsonl");
     expect(r.traces[0]?.spans[0]?.kind).toBe("llm");
-    expect(r.errors).toEqual([]);
+    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "chat" but the span name "execute_tool search" marks a tool call, so it was not counted as one']);
   });
 
   it("prefers gen_ai.tool.name over the span name", () => {

@@ -6,6 +6,10 @@
 // unknown operation name is not counted, with a problem too. Some emitters leave the name out or use their own, and
 // ignoring their spans would let tool-not-called and the budgets pass. A tool call whose name cannot be read counts as
 // a call to UNNAMED_TOOL, with a problem naming the span id.
+// Contradictions are problems too, so checks that need a call to be absent return an error: a known operation that
+// is not a tool call (it keeps its kind) on a span that also has gen_ai.tool.name or a tool span name, a
+// gen_ai.tool.name that is set but cannot be read (even when the span name gives a name), and a gen_ai.tool.name that
+// differs from the name in the span name.
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
@@ -61,34 +65,71 @@ interface SpanClass {
  * call to be known return an error rather than pass:
  * - a known operation name gives the kind, and an execute_tool span takes its tool name from gen_ai.tool.name, else
  *   from a span name "execute_tool <name>";
+ * - a known operation that is not execute_tool keeps its kind, with a problem if the span also has gen_ai.tool.name
+ *   or a span name "execute_tool <name>";
  * - with a missing, unknown or unreadable operation name, a span with gen_ai.tool.name or a span name
  *   "execute_tool <name>" is a tool call, with a problem naming the operation;
  * - any other span with an unknown or unreadable operation name is left out of the calls, with a problem;
- * - a tool call whose name neither source gives counts as a call to UNNAMED_TOOL, with a problem naming the span id.
+ * - a tool call whose name neither source gives counts as a call to UNNAMED_TOOL, with a problem naming the span id,
+ *   and a tool call whose two sources disagree, or whose gen_ai.tool.name is set but unreadable, gets a problem too.
  */
 function classifySpan(attrs: JsonRecord, spanName: string | undefined, spanId: string, problems: string[]): SpanClass {
   const operationValue = attrs["gen_ai.operation.name"];
   const known = knownKind(nonEmptyString(operationValue));
-  if (known !== undefined && known !== "tool") return { kind: known };
   const toolValue = attrs["gen_ai.tool.name"];
   const hasToolAttribute = toolValue !== undefined && toolValue !== null;
   const spanNameMatch = spanName === undefined ? null : TOOL_SPAN_NAME.exec(spanName);
-  if (known === undefined && !hasToolAttribute && spanNameMatch === null) {
+  const toolSpanName = spanNameMatch === null ? undefined : spanName;
+  if (known !== undefined && known !== "tool") {
+    if (hasToolAttribute || toolSpanName !== undefined) problems.push(`span has gen_ai.operation.name ${quote(String(operationValue))} but ${toolMarks(toolValue, toolSpanName)} a tool call, so it was not counted as one`);
+    return { kind: known };
+  }
+  if (known === undefined && !hasToolAttribute && toolSpanName === undefined) {
     if (isPresent(operationValue)) problems.push(`span has ${operationText(operationValue)}, so it was not counted as an LLM or tool call`);
     return { kind: "other" };
   }
   const fromAttribute = readToolName(toolValue);
-  const toolName = fromAttribute ?? readToolName(spanNameMatch?.[1]);
+  const fromSpanName = readToolName(spanNameMatch?.[1]);
+  const toolName = fromAttribute ?? fromSpanName;
   if (known === undefined) {
-    const evidence = toolEvidence(fromAttribute, spanNameMatch === null ? undefined : spanName);
+    const evidence = toolEvidence(fromAttribute, toolSpanName);
     const outcome = toolName === undefined ? "a tool call" : "a call to that tool";
     problems.push(`span ${evidence} ${operationText(operationValue)}, so it was counted as ${outcome}`);
   }
-  if (toolName === undefined) {
-    const attribute = hasToolAttribute ? `is ${describeValue(toolValue)}` : "is missing";
-    problems.push(`tool call ${quote(spanId)} has no readable tool name (gen_ai.tool.name ${attribute}, and the span name is not "execute_tool <name>"), so it was counted as a call to an unnamed tool`);
-  }
+  const nameProblem = toolNameProblem(spanId, toolValue, fromAttribute, fromSpanName);
+  if (nameProblem !== undefined) problems.push(nameProblem);
   return { kind: "tool", toolName: toolName ?? UNNAMED_TOOL };
+}
+
+/** The tool evidence on a span whose known operation is not a tool call, worded to lead into "... a tool call". */
+function toolMarks(toolValue: unknown, toolSpanName: string | undefined): string {
+  const parts: string[] = [];
+  if (toolValue !== undefined && toolValue !== null) {
+    const readable = readToolName(toolValue);
+    parts.push(readable === undefined ? `a gen_ai.tool.name (got ${describeValue(toolValue)})` : `gen_ai.tool.name ${quote(readable)}`);
+  }
+  if (toolSpanName !== undefined) parts.push(`the span name ${quote(toolSpanName)}`);
+  return `${parts.join(" and ")} ${parts.length === 1 ? "marks" : "mark"}`;
+}
+
+/**
+ * The problem with a tool call's name, if any: no name from either source, a gen_ai.tool.name that is set but cannot be
+ * read (the span name gave the name), or a gen_ai.tool.name that differs from the name in the span name.
+ */
+function toolNameProblem(spanId: string, toolValue: unknown, fromAttribute: string | undefined, fromSpanName: string | undefined): string | undefined {
+  const hasToolAttribute = toolValue !== undefined && toolValue !== null;
+  if (fromAttribute === undefined) {
+    if (fromSpanName === undefined) {
+      const attribute = hasToolAttribute ? `is ${describeValue(toolValue)}` : "is missing";
+      return `tool call ${quote(spanId)} has no readable tool name (gen_ai.tool.name ${attribute}, and the span name is not "execute_tool <name>"), so it was counted as a call to an unnamed tool`;
+    }
+    if (hasToolAttribute) return `tool call ${quote(spanId)} has a gen_ai.tool.name that cannot be read (got ${describeValue(toolValue)}), so it was counted as a call to ${quote(fromSpanName)}, the name in its span name`;
+    return undefined;
+  }
+  if (fromSpanName !== undefined && fromSpanName !== fromAttribute) {
+    return `tool call ${quote(spanId)} has gen_ai.tool.name ${quote(fromAttribute)} but its span name gives ${quote(fromSpanName)}, so it was counted as a call to ${quote(fromAttribute)}`;
+  }
+  return undefined;
 }
 
 /** What made a span with no known operation name a tool call, worded to lead into operationText. */

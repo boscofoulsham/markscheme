@@ -1,5 +1,7 @@
 // JSON helpers for trace ingestion. Trace files are untrusted data: they are parsed, never executed.
 
+import { createHash } from "node:crypto";
+
 export type JsonRecord = Record<string, unknown>;
 
 export function isRecord(v: unknown): v is JsonRecord {
@@ -116,6 +118,15 @@ function sortKeys(v: unknown, depth: number): unknown {
   const out: JsonRecord = {};
   for (const key of Object.keys(v).sort()) out[key] = sortKeys((v as JsonRecord)[key], depth + 1);
   return out;
+}
+
+/**
+ * A SHA-256 digest of canonicalJson(v), so equal digests mean equal values. A value nested more than MAX_JSON_DEPTH
+ * levels deep gives null, because canonicalJson cannot tell such values apart: callers treat null as matching nothing.
+ */
+export function jsonFingerprint(v: unknown): string | null {
+  if (nestedTooDeep(v)) return null;
+  return createHash("sha256").update(canonicalJson(v)).digest("base64");
 }
 
 /** Largest token count kept, so counts and their sums stay finite, exact whole numbers. */
