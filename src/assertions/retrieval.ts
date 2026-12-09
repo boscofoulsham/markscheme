@@ -40,40 +40,28 @@ function dedupe(ids: string[]): string[] {
 const hasResults = (v: unknown): v is { results: unknown[] } =>
   typeof v === "object" && v !== null && !Array.isArray(v) && Array.isArray((v as { results?: unknown }).results);
 
-/** How many pretty-printed blocks to try, so parsing stays linear in the output size whatever the agent prints. */
-const MAX_BLOCK_ATTEMPTS = 3;
-
 /**
- * Finds the results object in the agent's stdout. In order:
- * 1. the whole output as JSON;
- * 2. a pretty-printed block: a line that is exactly "{" through to the end of the output (the last three
- *    such lines are tried, so logs before the block are ignored);
- * 3. the LAST single line that parses as an object with a "results" array (logs before or after it are ignored).
- * Work is bounded: at most 1 + MAX_BLOCK_ATTEMPTS parses of the whole text plus one parse per line.
+ * Finds the results object in the agent's stdout. The contract is strict on purpose, so nothing is
+ * guessed: the whole output is the JSON (pretty-printed is fine), or the last non-empty line is (logs
+ * before it are fine). At most two parses, so the work is linear in the output size.
  */
 function findResultsObject(text: string): { ok: true; value: { results: unknown[] } } | { ok: false; reason: string } {
   const whole = parseJson(text);
   if (whole.ok) return hasResults(whole.value) ? { ok: true, value: whole.value } : { ok: false, reason: 'output JSON has no "results" array' };
-  const lines = text.split(/\r?\n/);
-  let attempts = 0;
-  for (let i = lines.length - 1; i >= 0 && attempts < MAX_BLOCK_ATTEMPTS; i--) {
-    if ((lines[i] as string).trim() !== "{") continue;
-    attempts += 1;
-    const p = parseJson(lines.slice(i).join("\n"));
-    if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
-  }
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = (lines[i] as string).trim();
-    if (!line.startsWith("{") || !line.endsWith("}")) continue;
-    const p = parseJson(line);
-    if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
-  }
-  return { ok: false, reason: 'no JSON object with a "results" array found in the output' };
+  const lastBreak = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r"));
+  if (lastBreak === -1) return { ok: false, reason: 'no result found: print {"results":[...]} as the whole output or as the last line' };
+  const last = parseJson(text.slice(lastBreak + 1).trim());
+  if (last.ok && hasResults(last.value)) return { ok: true, value: last.value };
+  return {
+    ok: false,
+    reason: last.ok
+      ? 'the last line is JSON but has no "results" array'
+      : 'no result found: print {"results":[...]} as the whole output or as the last line',
+  };
 }
 
 /**
- * Parses the agent's stdout: {"results":[{"id":"..."},...]}. Log lines around the result are ignored as
- * described in findResultsObject; if several one-line result objects appear, the last one is used.
+ * Parses the agent's stdout: {"results":[{"id":"..."},...]}, as the whole output or as the last line.
  * Extra fields on results are ignored. Duplicates are kept here; scoring drops them.
  */
 export function parseRetrievalOutput(stdout: string): { ok: true; ids: string[] } | { ok: false; reason: string } {
@@ -85,7 +73,10 @@ export function parseRetrievalOutput(stdout: string): { ok: true; ids: string[] 
   for (const [i, r] of found.value.results.entries()) {
     if (typeof r !== "object" || r === null || Array.isArray(r)) return { ok: false, reason: `results[${i}] is not an object` };
     const id = (r as { id?: unknown }).id;
-    if (typeof id !== "string") return { ok: false, reason: `results[${i}].id must be a string (got ${id === null ? "null" : typeof id})` };
+    if (typeof id !== "string") {
+      const got = id === null ? "null" : Array.isArray(id) ? "array" : typeof id;
+      return { ok: false, reason: `results[${i}].id must be a string (got ${got})` };
+    }
     ids.push(id);
   }
   return { ok: true, ids };
@@ -163,7 +154,10 @@ export function evaluateRetrieval(spec: RetrievalSpec, output: string): Retrieva
   const score = spec.metrics.reduce((s, m) => s + scores[m], 0) / spec.metrics.length;
   const mins = spec.metrics.map((m) => spec.min[m]);
   const minText = mins.every((v) => v === mins[0]) ? `min ${mins[0]}` : `min ${spec.metrics.map((m) => `${labels[m]} ${spec.min[m]}`).join(", ")}`;
-  const shown = `${labels.recall_at_k} ${f3(scores.recall_at_k)}, ${labels.mrr} ${f3(scores.mrr)}, ${labels.ndcg_at_k} ${f3(scores.ndcg_at_k)}`;
+  // Only the listed metrics are scored; the others are shown for information and marked as such.
+  const shown = (["recall_at_k", "mrr", "ndcg_at_k"] as const)
+    .map((m) => `${labels[m]} ${f3(scores[m])}${spec.metrics.includes(m) ? "" : " (not scored)"}`)
+    .join(", ");
   const message =
     below.length === 0
       ? `${shown} (${minText}): meets every minimum`

@@ -68,40 +68,34 @@ describe("parseRetrievalOutput", () => {
     expect(parseRetrievalOutput('{"results":[]}')).toEqual({ ok: true, ids: [] });
   });
 
-  it("falls back to the last non-empty line after log lines", () => {
+  it("reads the last non-empty line when logs come before it", () => {
     const stdout = `loading index...\nwarn: slow\n${out("a", "b")}\n\n`;
     expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a", "b"] });
   });
 
-  it("ignores log lines after a one-line JSON result", () => {
-    expect(parseRetrievalOutput(`${out("a", "b")}\ndone in 12ms\n`)).toEqual({ ok: true, ids: ["a", "b"] });
+  it("does not guess: logs after the result, or a JSON log line last, fail with a clear reason", () => {
+    const after = parseRetrievalOutput(`${out("a")}\ndone in 12ms\n`);
+    expect(after.ok).toBe(false);
+    if (!after.ok) expect(after.reason).toMatch(/whole output or as the last line/);
+    const jsonLog = parseRetrievalOutput(`${out("a")}\n{"level":"info","msg":"finished"}\n`);
+    expect(jsonLog.ok).toBe(false);
+    if (!jsonLog.ok) expect(jsonLog.reason).toMatch(/last line is JSON but has no "results" array/);
   });
 
-  it("prefers the results line over a JSON log line that follows it", () => {
-    const stdout = `${out("a")}\n{"level":"info","msg":"finished"}\n`;
-    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a"] });
+  it("accepts pretty-printed JSON of any size as the whole output, but not after log lines", () => {
+    const five = { results: ["a", "b", "c", "d", "e"].map((id) => ({ id })) };
+    expect(parseRetrievalOutput(JSON.stringify(five, null, 2))).toEqual({ ok: true, ids: ["a", "b", "c", "d", "e"] });
+    expect(parseRetrievalOutput(JSON.stringify(five, null, 4))).toEqual({ ok: true, ids: ["a", "b", "c", "d", "e"] });
+    expect(parseRetrievalOutput(`loading...\n${JSON.stringify(five, null, 2)}`).ok).toBe(false);
   });
 
-  it("accepts log lines before pretty-printed JSON", () => {
-    const stdout = `loading index...\n${JSON.stringify({ results: [{ id: "a" }, { id: "b" }] }, null, 2)}\n`;
-    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a", "b"] });
-  });
-
-  it("prefers a pretty-printed result over an earlier one-line debug result", () => {
-    const stdout = `${out("cached")}\n${JSON.stringify({ results: [{ id: "real" }] }, null, 2)}`;
-    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["real"] });
-  });
-
-  it("uses the last of several one-line results (documented)", () => {
-    expect(parseRetrievalOutput(`${out("first")}\n${out("second")}\n`)).toEqual({ ok: true, ids: ["second"] });
-  });
-
-  it("stays fast on hostile output: parsing work is linear, not quadratic", () => {
-    const hostile = [`${'{"a":['.repeat(1)}\n`.repeat(30_000), "{\n".repeat(100_000)];
+  it("stays fast on hostile output near the 10 MB stdout cap (at most two parses)", () => {
+    const hostile = ["{x}\n".repeat(2_500_000), '{"results":[x}\n'.repeat(650_000), "[".repeat(5_000_000) + "]".repeat(5_000_000)];
     for (const stdout of hostile) {
       const started = performance.now();
       expect(parseRetrievalOutput(stdout).ok).toBe(false);
-      expect(performance.now() - started).toBeLessThan(1000);
+      // Generous budget so slow CI machines do not flake; quadratic parsing took tens of seconds here.
+      expect(performance.now() - started).toBeLessThan(2500);
     }
   });
 
@@ -111,7 +105,7 @@ describe("parseRetrievalOutput", () => {
 
   const bad: Array<[string, string, RegExp]> = [
     ["empty output", "  \n", /empty/],
-    ["garbage", "not json at all", /no JSON object with a "results" array/],
+    ["garbage", "not json at all", /no result found/],
     ["results is a string", '{"results":"x"}', /"results" array/],
     ["missing results", '{"hits":[]}', /"results" array/],
     ["top-level array", '[{"id":"a"}]', /"results" array/],
@@ -201,7 +195,7 @@ describe("evaluateRetrieval", () => {
     const s = spec({ expected: ["d1", "d2", "d4"], k: 5, metrics: ["recall_at_k", "mrr"], min: { recall_at_k: 0.9, mrr: 0.4, ndcg_at_k: 0 } });
     const v = evaluateRetrieval(s, out("d3", "d1", "d7", "d2", "d9"));
     expect(v.status).toBe("fail");
-    expect(v.message).toBe("recall@5 0.667, MRR 0.500, nDCG@5 0.498 (min recall@5 0.9, MRR 0.4): below minimum for recall@5");
+    expect(v.message).toBe("recall@5 0.667, MRR 0.500, nDCG@5 0.498 (not scored) (min recall@5 0.9, MRR 0.4): below minimum for recall@5");
   });
 
   it("passes when a metric is exactly equal to its minimum", () => {
