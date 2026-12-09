@@ -50,6 +50,57 @@ jobs:
           test "$PASSED" = "true"
           test "$JUDGE_SKIPPED" = "1"
 
+  action-v2:
+    name: Action v2 inputs (repeat, report)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: markscheme
+        uses: ./
+        with:
+          working-directory: examples/flaky-agent
+          config: markscheme.yml
+          repeat: "10"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-flaky
+      - name: Check the v2 outputs
+        env:
+          PASSED: ${{ steps.markscheme.outputs.passed }}
+          PASS_HAT_K: ${{ steps.markscheme.outputs.pass-hat-k }}
+        run: |
+          echo "passed=$PASSED pass-hat-k=$PASS_HAT_K"
+          test "$PASSED" = "true"
+          test "$PASS_HAT_K" = "0.2"
+          test -f examples/flaky-agent/.markscheme/report.html
+
+  self-eval:
+    name: markscheme grades itself (evals/self)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node src/cli.ts run --config evals/self/markscheme.yml --out .markscheme/self-run
+
+  reproducible-examples:
+    name: Committed example files regenerate exactly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Regenerate example data and compare with the committed files
+        run: |
+          node examples/calibration/generate.mjs
+          node examples/compare/make-examples.mjs
+          git diff --exit-code -- examples/
+
   style:
     name: No em dashes
     runs-on: ubuntu-latest

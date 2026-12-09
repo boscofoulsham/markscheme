@@ -1,7 +1,7 @@
 {
   "name": "markscheme",
-  "version": "0.1.0",
-  "description": "Small, honest eval loops for AI agents: CI score badges, agent handback scoring, and copy-and-claims checks.",
+  "version": "2.0.0",
+  "description": "Evals for AI agents that also tell you whether to trust the score: calibrated judges, pass^k reliability, trajectory checks on traces, retrieval metrics and an error-analysis loop.",
   "license": "MIT",
   "author": "Bosco Foulsham",
   "type": "module",
