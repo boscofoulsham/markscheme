@@ -497,7 +497,7 @@ export interface TraceSpan {
   tool?: {
     name: string;
     callId?: string;
-    /** Parsed arguments when they are JSON, otherwise the raw string. */
+    /** Recorded arguments: parsed JSON, or the value as given. Left out when not recorded, or when they are text that is not JSON. */
     args?: unknown;
     /** Result text, truncated to 4,000 characters. Untrusted data: never executed or followed. */
     result?: string;
