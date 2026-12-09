@@ -195,7 +195,13 @@ function untrustedSource(report: CalibrationReport, req: CalibrationRequirement)
 
 /** The newest report, so a re-run calibration written beside an old one wins. File order breaks ties. */
 function newest(reports: readonly CalibrationReport[]): CalibrationReport {
-  return reports.reduce((best, r) => (r.createdAt > best.createdAt ? r : best));
+  return reports.reduce((best, r) => (createdTime(r) > createdTime(best) ? r : best));
+}
+
+/** createdAt as a time; a value that is not a date sorts first, so it never wins over a dated report. */
+function createdTime(report: CalibrationReport): number {
+  const t = Date.parse(report.createdAt);
+  return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
 }
 
 /**

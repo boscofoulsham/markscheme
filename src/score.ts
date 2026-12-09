@@ -31,6 +31,17 @@ export function formatPercent(score: number | null): string {
 }
 
 /**
+ * A score and a threshold formatted so that a score below the threshold never reads the same as it (79.9% rather
+ * than 80% against 80%): with more decimal places only when whole percents would hide the gap.
+ */
+export function formatScoreAndThreshold(score: number | null, threshold: number): [string, string] {
+  if (score === null || score >= threshold) return [formatPercent(score), formatPercent(threshold)];
+  let places = 0;
+  while (places < 3 && (score * 100).toFixed(places) === (threshold * 100).toFixed(places)) places++;
+  return [`${(score * 100).toFixed(places)}%`, `${(threshold * 100).toFixed(places)}%`];
+}
+
+/**
  * shields.io endpoint badge for a run. A failed run is always red. A run that passed with a skipped
  * judge is grey-blue, so a partial score never looks fully green.
  */

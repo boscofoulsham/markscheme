@@ -60,7 +60,9 @@ export function cohensKappa(c: Confusion): number | null {
   const judgePass = (c.tp + c.fp) / total;
   const expected = humanPass * judgePass + (1 - humanPass) * (1 - judgePass);
   if (expected >= 1) return null;
-  return (observed - expected) / (1 - expected);
+  // Rounding in observed - expected can leave about 1e-16 where the true value is 0 (a judge that always says fail).
+  const above = Math.abs(observed - expected) < 1e-12 ? 0 : observed - expected;
+  return above / (1 - expected);
 }
 
 /**

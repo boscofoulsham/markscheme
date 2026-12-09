@@ -10,7 +10,7 @@ import { parse as parseYaml, stringify as toYaml } from "yaml";
 import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
 import { runSuite } from "./runner.ts";
-import { badgeFor, formatPercent, reliabilityLines } from "./score.ts";
+import { badgeFor, formatPercent, formatScoreAndThreshold, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
@@ -198,8 +198,9 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
   const s = run.summary;
   // A deferred run is not over until rejudge decides it, so its headline says so rather than FAILED.
   const verdict = opts.deferred && s.judgeSkipped > 0 ? "DEFERRED (not judged yet)" : run.passed ? "PASSED" : "FAILED";
+  const [score, threshold] = formatScoreAndThreshold(s.overall, run.threshold);
   const parts = [
-    `markscheme: ${run.suite}: ${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${formatPercent(run.threshold)}) ${verdict}`,
+    `markscheme: ${run.suite}: ${score}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${threshold}) ${verdict}`,
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
   const err = firstError(run);

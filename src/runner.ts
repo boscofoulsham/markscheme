@@ -13,7 +13,7 @@ import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.t
 import { isTrajectoryType } from "./assertions/trajectory.ts";
 import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
 import { loadTraces, type TraceSource } from "./traces/index.ts";
-import { formatPercent, summarise } from "./score.ts";
+import { formatScoreAndThreshold, summarise } from "./score.ts";
 import { agentEnvironment } from "./secrets.ts";
 import { mapLimit } from "./util/concurrency.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
@@ -412,7 +412,8 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
   const failureReasons: string[] = [];
   if (summary.overall === null) failureReasons.push("no checks ran, so there is no score");
   else if (summary.overall < config.threshold) {
-    failureReasons.push(`score ${formatPercent(summary.overall)} is below the threshold of ${formatPercent(config.threshold)}`);
+    const [score, threshold] = formatScoreAndThreshold(summary.overall, config.threshold);
+    failureReasons.push(`score ${score} is below the threshold of ${threshold}`);
   }
   if (config.requireJudge && summary.judgeSkipped > 0) {
     const who = !opts.judge || opts.judge.id === "none" ? "no judge configured" : `judge ${opts.judge.id} unavailable`;

@@ -96,7 +96,7 @@
       "tpr": 0,
       "tnr": 1,
       "accuracy": 0.45,
-      "kappa": 1.0092936587501423e-16
+      "kappa": 0
     },
     "test": {
       "n": 40,
@@ -108,7 +108,7 @@
       "tpr": 0,
       "tnr": 1,
       "accuracy": 0.45,
-      "kappa": 1.0092936587501423e-16
+      "kappa": 0
     }
   },
   "correctedPassRate": null,
