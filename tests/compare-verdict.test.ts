@@ -182,7 +182,9 @@ describe("unscored cases", () => {
     expect(r.warnings).toContain("8 cases were not scored in the candidate (all checks skipped, for example no judge key); they are left out of every test");
   });
 
-  it("are listed separately and exit 0 under --fail-on-regression significant", async () => {
+  // The baseline judged these cases, so a skipped judge in the candidate could hide a regression: the gate fails
+  // (exit 1) unless --allow-skipped is given. See tests/compare-skipped-judged.test.ts for the full rule.
+  it("are listed separately, and fail --fail-on-regression significant unless --allow-skipped is given", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-unscored-"));
     const { base, cand } = judgeSkipped();
     const files = [["b.json", base], ["c.json", cand]].map(([name, run]) => {
@@ -192,10 +194,11 @@ describe("unscored cases", () => {
     });
     const out: string[] = [];
     const io = { stdout: (t: string) => out.push(t), stderr: () => undefined, env: {}, cwd: dir };
-    expect(await cmdCompare([...files, "--fail-on-regression", "significant"], io)).toBe(0);
+    expect(await cmdCompare([...files, "--fail-on-regression", "significant"], io)).toBe(1);
+    expect(await cmdCompare([...files, "--fail-on-regression", "significant", "--allow-skipped"], io)).toBe(0);
     const md = out.join("");
     expect(md).toContain("0 regressed, 0 fixed, 0 worsened, 0 improved, 4 unchanged, 8 unscored, 0 added, 0 removed.");
-    expect(md).toContain("| judged-0 | pass, 100% | fail, no checks ran | unscored |");
+    expect(md).toContain("| judged-0 | no deterministic checks | no deterministic checks | unscored; judged checks skipped in the candidate, not compared |");
     expect(md).toContain("McNemar on pass or fail, for information (4 shared cases with a score in both runs)");
   });
 
