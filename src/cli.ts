@@ -32,7 +32,7 @@ Usage:
   markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
                  [--judge-cache <dir>] [--escalate-to <spec>] [--defer-judge]
   markscheme rejudge --results <results.json> [--config markscheme.yml] [--out .markscheme] [--judge <spec>]
-                     [--require-judge] [--judge-cache <dir>] [--escalate-to <spec>]
+                     [--require-judge] [--judge-cache <dir>] [--escalate-to <spec>] [--repeat <k>]
   markscheme badge --results <results.json> [--label markscheme]
   markscheme report --results <results.json> [--out report.html]
   markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
@@ -62,6 +62,9 @@ Untrusted agents: the agent runs as the same user as markscheme and can read its
 judge key out of the job that runs the agent. Use "run --defer-judge" there: no judge is built, judged checks
 are skipped, and the exit code is 0 once results are written. Then use "rejudge" in a separate job that holds
 the key and runs no agent code: it judges the stored outputs and applies the threshold and --require-judge.
+Give rejudge the same --repeat as the run, if any. The stored outputs have secrets replaced with "***", and the
+judge sees them so. On an output that holds "***", a check the run failed stays failed, and a pass that hiding text
+could have caused becomes an error, as does a pass that fails on the stored copy.
 
 Exit codes: 0 passed (with run --defer-judge: the run finished), 1 below threshold or judge required but
 skipped, 2 usage or config error.
@@ -320,6 +323,13 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
 /** Files writeResults derives from results.json. */
 const DERIVED_FILES = ["score.json", "summary.md", "report.html"] as const;
 
+/** The value of rejudge's --repeat, checked as run checks its own. */
+function parseRepeat(value: string): number {
+  const k = Number(value);
+  if (!Number.isInteger(k) || k < 1 || k > MAX_REPEAT) throw new UsageError(`--repeat must be a whole number from 1 to ${MAX_REPEAT}, got "${value}"`);
+  return k;
+}
+
 async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -331,11 +341,13 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
       judge: { type: "string" },
       "judge-cache": { type: "string" },
       "escalate-to": { type: "string" },
+      repeat: { type: "string" },
     },
     strict: true,
     allowPositionals: false,
   });
   if (!values.results) throw new UsageError("rejudge needs --results <results.json>");
+  const repeat = values.repeat === undefined ? undefined : parseRepeat(values.repeat);
   // The out folder may hold the score, summary and report of the run that the agent's job wrote. Remove them first,
   // so a rejudge that stops early (for example on tampered results) leaves nothing that could be published as judged.
   const outDir = resolve(io.cwd, values.out);
@@ -355,14 +367,27 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   // are re-evaluated too (the lower of the stored and recomputed result counts). A trace file it cannot find there, or a
   // privacy-leak check on a masked output, cannot be checked again and becomes an error unless it already failed.
   const traceDirs = { suite: dirname(configPath), results: dirname(resolve(io.cwd, values.results)) };
-  const outcome = await rejudgeRun(run, config, { judge, requireJudge, traceDirs, ...(gate === undefined ? {} : { gate }) });
+  const outcome = await rejudgeRun(run, config, {
+    judge,
+    requireJudge,
+    traceDirs,
+    ...(gate === undefined ? {} : { gate }),
+    ...(repeat === undefined ? {} : { repeat }),
+  });
   const written = await writeResults(outcome.run, outDir, io);
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
   const rubricChecks = `${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"}`;
-  io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${kept}\n`);
+  const onHidden = outcome.judgedOnHidden === 0 || judge.id === "none" ? "" : `; ${outcome.judgedOnHidden} of them on outputs that hide text as ***`;
+  io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${kept}\n`);
   const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
   const notAgain = outcome.notCheckedAgain === 0 ? "" : `; ${outcome.notCheckedAgain} could not be checked again`;
   io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}${notAgain}\n`);
+  if (outcome.unconfirmed > 0) {
+    const n = outcome.unconfirmed;
+    io.stdout(
+      `markscheme: ${n} check${n === 1 ? "" : "s"} could not be confirmed on stored outputs that hide text as *** (redacted secrets or masked leaks), so ${n === 1 ? "it counts as an error" : "they count as errors"}\n`,
+    );
+  }
   io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
   return written.passed ? EXIT_PASS : EXIT_FAIL;
 }
