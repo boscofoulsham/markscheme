@@ -1,5 +1,7 @@
 # Personal AI infrastructure: design
 
+For markscheme's own architecture, go to [section 7](#7-v2-from-eval-harness-to-eval-platform-9-dec-2026). Sections 1 to 6 are the shared v1 design for markscheme and its sibling memory server.
+
 Status: v1 sections 1 to 6 written 5 Dec 2026; section 7 (markscheme v2) 9 Dec 2026. Owner: Bosco Foulsham.
 Two public repos (method) and one private repo (data):
 
