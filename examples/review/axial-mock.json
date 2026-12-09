@@ -1,0 +1,10 @@
+{
+  "default": {
+    "modes": [
+      { "name": "Wrong menu path", "definition": "Sends the user to a menu or screen that does not exist in the app.", "ids": ["n1", "n5"] },
+      { "name": "Invented feature", "definition": "Describes a feature, such as a timer or a sync, that the product does not have.", "ids": ["n2", "n6"] },
+      { "name": "Too long", "definition": "Buries a simple answer in padding, history or marketing copy.", "ids": ["n3", "n7"] },
+      { "name": "Ignores the question", "definition": "Answers a different question or makes no attempt to help.", "ids": ["n4", "n8"] }
+    ]
+  }
+}
