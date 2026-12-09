@@ -131,14 +131,16 @@ export interface RetrievalSpec {
   min: Record<RetrievalMetric, number>;
 }
 
-/** Mean retrieval metrics over every retrieval check that ran (status pass or fail). */
+/** Mean retrieval metrics over every retrieval check that ran. Errored checks (e.g. timeouts) count as zero. */
 export interface RetrievalSummary {
   checks: number;
+  /** Checks that errored (agent timed out or could not start) and were counted as zero. */
+  errored: number;
   /** The k used, or null when cases used different values. */
   k: number | null;
-  recall_at_k: number | null;
-  mrr: number | null;
-  ndcg_at_k: number | null;
+  recall_at_k: number;
+  mrr: number;
+  ndcg_at_k: number;
 }
 
 export interface SuiteCase {
@@ -283,7 +285,7 @@ export interface RunResult {
   failureReasons: string[];
   summary: ScoreSummary;
   cases: CaseResult[];
-  /** Present when the suite has retrieval checks (v2, additive). */
+  /** Present when the suite has retrieval checks. A new optional key; the schema string stays v1 because v1 readers ignore it. */
   retrieval?: RetrievalSummary;
   /** v2: present when repeat > 1 anywhere in the suite. */
   reliability?: SuiteReliability;

@@ -69,12 +69,18 @@ const assertionSchema = z
     weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).optional(),
     name: z.string({ error: "expected a string" }).optional(),
     // retrieval only (contract with mcp-commonplace): expected ids, cut-off, metrics and minimums.
-    expected: z.array(z.union([z.string(), z.number()]).transform(String), { error: "expected a list of ids" }).optional(),
+    // Ids are opaque strings compared exactly, so numbers are refused rather than converted (007 would become 7).
+    expected: z.array(z.string({ error: "ids must be strings; quote numeric ids, e.g. '007'" }), { error: "expected a list of ids" }).optional(),
     k: z.number({ error: "expected a whole number" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
     metrics: z
       .union([
         z.array(z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` })).min(1, { error: "must list at least one metric" }),
-        z.partialRecord(z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` }), z.number().min(0).max(1)),
+        z
+          .partialRecord(
+            z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` }),
+            z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }),
+          )
+          .refine((m) => Object.keys(m).length > 0, { error: "must list at least one metric" }),
       ], { error: `expected a list of metrics or a map of metric to minimum (${RETRIEVAL_METRICS.join(", ")})` })
       .optional(),
     min: z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }).optional(),

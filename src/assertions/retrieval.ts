@@ -17,6 +17,8 @@ export interface RetrievalScores {
 
 /** Largest number of retrieved ids listed in details. */
 export const MAX_RETRIEVED_LISTED = 20;
+/** Ids longer than this are shortened in details (they are still compared in full). */
+export const MAX_ID_LISTED_CHARS = 200;
 
 const TOLERANCE = 1e-9;
 
@@ -35,31 +37,55 @@ function dedupe(ids: string[]): string[] {
   return [...new Set(ids)];
 }
 
+const hasResults = (v: unknown): v is { results: unknown[] } =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && Array.isArray((v as { results?: unknown }).results);
+
 /**
- * Parses the agent's stdout: {"results":[{"id":"..."},...]}. Tries the whole output, then the last
- * non-empty line (agents often log before printing). Extra fields on results are ignored. Duplicates are kept here.
+ * Finds the results object in the agent's stdout, so log lines around it do no harm. In order: the whole
+ * output; the last single line that is an object with a "results" array (logs before or after it); the
+ * first multi-line JSON block that runs to the end of the output (logs before pretty-printed JSON).
+ */
+function findResultsObject(text: string): { ok: true; value: { results: unknown[] } } | { ok: false; reason: string } {
+  const whole = parseJson(text);
+  if (whole.ok) return hasResults(whole.value) ? { ok: true, value: whole.value } : { ok: false, reason: 'output JSON has no "results" array' };
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = (lines[i] as string).trim();
+    if (!line.startsWith("{")) continue;
+    const p = parseJson(line);
+    if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (!(lines[i] as string).trimStart().startsWith("{")) continue;
+    const p = parseJson(lines.slice(i).join("\n"));
+    if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
+  }
+  return { ok: false, reason: 'no JSON object with a "results" array found in the output' };
+}
+
+/**
+ * Parses the agent's stdout: {"results":[{"id":"..."},...]}. Log lines before or after a one-line JSON
+ * result are ignored, as are logs before a pretty-printed one. Extra fields on results are ignored.
+ * Duplicates are kept here; scoring drops them.
  */
 export function parseRetrievalOutput(stdout: string): { ok: true; ids: string[] } | { ok: false; reason: string } {
   const text = stdout.trim();
-  if (text === "") return { ok: false, reason: "output is empty; expected JSON like {\"results\":[{\"id\":\"...\"}]}" };
-  let parsed = parseJson(text);
-  if (!parsed.ok) {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
-    parsed = parseJson(lines[lines.length - 1] as string);
-  }
-  if (!parsed.ok) return { ok: false, reason: "output is not valid JSON (tried the whole output and its last line)" };
-  const value = parsed.value;
-  if (typeof value !== "object" || value === null || Array.isArray(value) || !Array.isArray((value as { results?: unknown }).results)) {
-    return { ok: false, reason: "output JSON has no \"results\" array" };
-  }
-  const results = (value as { results: unknown[] }).results;
+  if (text === "") return { ok: false, reason: 'output is empty; expected JSON like {"results":[{"id":"..."}]}' };
+  const found = findResultsObject(text);
+  if (!found.ok) return found;
   const ids: string[] = [];
-  for (const [i, r] of results.entries()) {
-    const id = typeof r === "object" && r !== null ? (r as { id?: unknown }).id : undefined;
-    if (typeof id !== "string") return { ok: false, reason: `results[${i}] has no string "id"` };
+  for (const [i, r] of found.value.results.entries()) {
+    if (typeof r !== "object" || r === null || Array.isArray(r)) return { ok: false, reason: `results[${i}] is not an object` };
+    const id = (r as { id?: unknown }).id;
+    if (typeof id !== "string") return { ok: false, reason: `results[${i}].id must be a string (got ${id === null ? "null" : typeof id})` };
     ids.push(id);
   }
   return { ok: true, ids };
+}
+
+/** Shortens very long ids for details; comparison always uses the full id. */
+function listed(ids: string[]): string[] {
+  return ids.map((id) => (id.length > MAX_ID_LISTED_CHARS ? `${id.slice(0, MAX_ID_LISTED_CHARS)}...` : id));
 }
 
 /** Standard IR metrics with binary relevance. The ranked list is deduplicated (first occurrence wins) first. */
@@ -103,12 +129,15 @@ export function evaluateRetrieval(spec: RetrievalSpec, output: string): Retrieva
         scored: [...spec.metrics],
         min: { ...spec.min },
         retrieved: [],
-        relevant,
+        relevant: listed(relevant),
         hits: [],
         firstRelevantRank: null,
         parseError: parsed.reason,
       },
     };
+  }
+  if (spec.metrics.length === 0) {
+    return { status: "error", score: 0, message: "retrieval: no metrics to score (list at least one of recall_at_k, mrr, ndcg_at_k)" };
   }
   const ranked = dedupe(parsed.ids);
   const scores = retrievalScores(ranked, relevant, spec.k);
@@ -118,7 +147,7 @@ export function evaluateRetrieval(spec: RetrievalSpec, output: string): Retrieva
   const first = ranked.findIndex((id) => rel.has(id));
 
   const below = spec.metrics.filter((m) => scores[m] + TOLERANCE < spec.min[m]);
-  const score = spec.metrics.length === 0 ? 0 : spec.metrics.reduce((s, m) => s + scores[m], 0) / spec.metrics.length;
+  const score = spec.metrics.reduce((s, m) => s + scores[m], 0) / spec.metrics.length;
   const mins = spec.metrics.map((m) => spec.min[m]);
   const minText = mins.every((v) => v === mins[0]) ? `min ${mins[0]}` : `min ${spec.metrics.map((m) => `${labels[m]} ${spec.min[m]}`).join(", ")}`;
   const shown = `${labels.recall_at_k} ${f3(scores.recall_at_k)}, ${labels.mrr} ${f3(scores.mrr)}, ${labels.ndcg_at_k} ${f3(scores.ndcg_at_k)}`;
@@ -136,9 +165,9 @@ export function evaluateRetrieval(spec: RetrievalSpec, output: string): Retrieva
       metrics: { ...scores },
       scored: [...spec.metrics],
       min: { ...spec.min },
-      retrieved: top.slice(0, MAX_RETRIEVED_LISTED),
-      relevant,
-      hits: top.filter((id) => rel.has(id)),
+      retrieved: listed(top.slice(0, MAX_RETRIEVED_LISTED)),
+      relevant: listed(relevant),
+      hits: listed(top.filter((id) => rel.has(id))),
       firstRelevantRank: first === -1 ? null : first + 1,
     },
   };
@@ -151,17 +180,23 @@ function numberAt(details: Record<string, unknown> | undefined, key: keyof Retri
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Mean retrieval metrics over retrieval checks with status pass or fail. Undefined when there are none. */
+/**
+ * Mean retrieval metrics over every retrieval check that ran. A check that errored (for example the
+ * agent timed out) counts as zero, so a flaky agent cannot flatter its means; `errored` says how many.
+ * Skipped checks are left out. Undefined when there are no retrieval checks.
+ */
 export function summariseRetrieval(checks: CheckResult[]): RetrievalSummary | undefined {
-  const used = checks.filter((c) => c.kind === "retrieval" && (c.status === "pass" || c.status === "fail"));
+  const used = checks.filter((c) => c.kind === "retrieval" && c.status !== "skipped");
   if (used.length === 0) return undefined;
-  const mean = (key: keyof RetrievalScores): number | null => {
-    const vals = used.map((c) => numberAt(c.details, key)).filter((v): v is number => v !== null);
-    return vals.length === 0 ? null : vals.reduce((a, b) => a + b, 0) / vals.length;
-  };
+  const mean = (key: keyof RetrievalScores): number => used.reduce((sum, c) => sum + (c.status === "error" ? 0 : (numberAt(c.details, key) ?? 0)), 0) / used.length;
   const ks = used.map((c) => c.details?.k).filter((v): v is number => typeof v === "number");
-  const k = ks.length === used.length && ks.every((v) => v === ks[0]) ? (ks[0] as number) : null;
-  return { checks: used.length, k, recall_at_k: mean("recall_at_k"), mrr: mean("mrr"), ndcg_at_k: mean("ndcg_at_k") };
+  const k = ks.length > 0 && ks.every((v) => v === ks[0]) ? (ks[0] as number) : null;
+  return {
+    checks: used.length,
+    errored: used.filter((c) => c.status === "error").length,
+    k,
+    recall_at_k: mean("recall_at_k"),
+    mrr: mean("mrr"),
+    ndcg_at_k: mean("ndcg_at_k"),
+  };
 }
-
-export type { RetrievalMetric };
