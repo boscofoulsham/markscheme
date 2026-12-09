@@ -1,5 +1,10 @@
-// Keeps secrets away from the agent under test, and out of everything markscheme writes.
+// Keeps secrets out of the agent's environment, and out of everything markscheme writes.
 // The agent's output, traces and error messages are untrusted, so they are treated as places a secret can leak to.
+//
+// This is a guard against accidental leaks, not isolation. The agent runs as the same user as markscheme, so it can
+// read markscheme's own environment (for example /proc/<pid>/environ on Linux) and anything else that user can read.
+// For an agent you do not trust, run it where no secret exists: a CI job without the judge key or a write token
+// (`markscheme run --defer-judge`), then judge in a separate job that runs no agent code (`markscheme rejudge`).
 
 /** How much of markscheme's own environment the agent gets (suite key run.env). */
 export type AgentEnvMode = "inherit" | "minimal";
@@ -57,6 +62,17 @@ const MINIMAL_NAMES: ReadonlySet<string> = new Set([
 /** Locale settings (LC_ALL, LC_CTYPE, ...) and markscheme's own variables (MARKSCHEME_*, except the judge settings, which stay hidden). */
 const MINIMAL_PREFIXES: readonly string[] = ["LC_", "MARKSCHEME_"];
 
+/**
+ * GitHub Actions file commands: files the runner reads after the step to set environment variables for later steps
+ * (GITHUB_ENV), add to their PATH (GITHUB_PATH), set step outputs (GITHUB_OUTPUT), save state (GITHUB_STATE) and
+ * write the job summary (GITHUB_STEP_SUMMARY). An agent that writes to them can change what later steps run, for
+ * example by putting its own git first on the PATH or setting BASH_ENV. They are removed in both modes, and
+ * run.env_passthrough cannot bring them back. markscheme itself still writes the summary and outputs.
+ * This stops tools that write to them as a matter of course; it does not stop a hostile agent, because the files sit
+ * in a predictable folder under RUNNER_TEMP. RUNNER_TEMP is kept: it names a scratch folder, which holds no secret.
+ */
+const RUNNER_FILE_COMMANDS: ReadonlySet<string> = new Set(["GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"]);
+
 /** Shorter values are too likely to be ordinary words or flags ("true", "1") to redact safely. */
 export const MIN_SECRET_LENGTH = 8;
 export const REDACTED = "***";
@@ -77,12 +93,17 @@ function hasSecretName(name: string): boolean {
   return HIDDEN_NAMES.has(upper) || HIDDEN_PREFIXES.some((p) => upper.startsWith(p)) || SECRET_SUFFIX.test(name) || NPM_TOKEN.test(name);
 }
 
+/** True for the GitHub Actions file commands (GITHUB_ENV, GITHUB_PATH, ...), which the agent never gets. */
+export function isRunnerFileCommand(name: string): boolean {
+  return RUNNER_FILE_COMMANDS.has(name.toUpperCase());
+}
+
 /**
- * True when a variable is removed from the agent's environment by default: its name looks like a secret, or
- * (when the value is given) its value is a URL with a password in it.
+ * True when a variable is removed from the agent's environment by default: its name looks like a secret or is a
+ * GitHub Actions file command, or (when the value is given) its value is a URL with a password in it.
  */
 export function isHiddenFromAgent(name: string, value?: string): boolean {
-  return hasSecretName(name) || (value !== undefined && hasUrlPassword(value));
+  return hasSecretName(name) || isRunnerFileCommand(name) || (value !== undefined && hasUrlPassword(value));
 }
 
 /** True when `minimal` mode passes the variable on (before the secret check). */
@@ -94,13 +115,14 @@ export function isMinimalVariable(name: string): boolean {
 /**
  * The environment the agent runs with. "inherit" (the default, as in v1) keeps `base` without secret-looking
  * variables. "minimal" keeps only the short list in MINIMAL_NAMES, LC_* and MARKSCHEME_*, again without
- * secret-looking variables. In both modes the names in `passthrough` are kept whatever they look like.
+ * secret-looking variables. In both modes the names in `passthrough` are kept whatever they look like, except the
+ * GitHub Actions file commands, which are never kept.
  */
 export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly string[] = [], mode: AgentEnvMode = "inherit"): NodeJS.ProcessEnv {
   const allowed = new Set(passthrough);
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(base)) {
-    if (value === undefined) continue;
+    if (value === undefined || isRunnerFileCommand(name)) continue;
     const kept = allowed.has(name) || ((mode === "inherit" || isMinimalVariable(name)) && !isHiddenFromAgent(name, value));
     if (kept) env[name] = value;
   }

@@ -87,15 +87,16 @@ describe("examples/workflows/agent-repo-v2.yml", () => {
   };
   it("is read-only by default and writes only in the publish job", () => {
     expect(wf.permissions).toEqual({ contents: "read" });
-    expect(wf.jobs["eval-pr"]?.permissions).toBeUndefined();
-    expect(wf.jobs["eval-main"]?.permissions).toEqual({ contents: "read" });
+    expect(wf.jobs.eval?.permissions).toEqual({ contents: "read" });
+    expect(wf.jobs.judge?.permissions).toEqual({ contents: "read" });
     expect(wf.jobs.publish?.permissions).toEqual({ contents: "write" });
   });
   it("uses the v2 action with repeat, badge comparison and a significance gate", () => {
-    const pr = wf.jobs["eval-pr"]?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme@v2"));
-    expect(pr?.with).toMatchObject({ repeat: "3", "compare-to": "badge-branch", "fail-on-regression": "significant" });
-    const main = wf.jobs["eval-main"]?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme@v2"));
-    expect(main?.with).toMatchObject({ repeat: "3", "require-judge": "true", "publish-badge": "false" });
+    const run = wf.jobs.eval?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme@v2"));
+    expect(run?.with).toMatchObject({ repeat: "3", "defer-judge": "true" });
+    const judge = wf.jobs.judge?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme@v2"));
+    expect(judge?.with).toMatchObject({ mode: "rejudge", "compare-to": "${{ github.event_name == 'pull_request' && 'badge-branch' || '' }}", "fail-on-regression": "significant" });
+    expect(judge?.with?.["require-judge"]).toBe("${{ github.event_name == 'push' }}");
   });
 });
 

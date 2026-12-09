@@ -30,7 +30,9 @@ const HELP = `markscheme ${HARNESS_VERSION}: small, honest eval loops for AI age
 
 Usage:
   markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
-                 [--judge-cache <dir>]
+                 [--judge-cache <dir>] [--escalate-to <spec>] [--defer-judge]
+  markscheme rejudge --results <results.json> [--config markscheme.yml] [--out .markscheme] [--judge <spec>]
+                     [--require-judge] [--judge-cache <dir>] [--escalate-to <spec>]
   markscheme badge --results <results.json> [--label markscheme]
   markscheme report --results <results.json> [--out report.html]
   markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
@@ -43,15 +45,23 @@ Usage:
   markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
   markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
   markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
+                  [--escalate-to <spec>]
   markscheme export-promptfoo [--config markscheme.yml]
   markscheme --version | --help
 
 Judge specs: anthropic:<model>, openai-compatible:<model>, claude-cli[:<model>], mock[:<fixture.json>], none.
 MARKSCHEME_JUDGE in the environment overrides --judge and any judge in a config file.
+--escalate-to <spec> (or judge.escalate_to in the suite) asks a second judge when the first cannot decide.
 run caches judge answers only with --judge-cache <dir>. The agent must not be able to write to that folder:
 a cached answer is trusted as it is.
 
-Exit codes: 0 passed, 1 below threshold or judge required but skipped, 2 usage or config error.
+Untrusted agents: the agent runs as the same user as markscheme and can read its environment, so keep the
+judge key out of the job that runs the agent. Use "run --defer-judge" there: no judge is built, judged checks
+are skipped, and the exit code is 0 once results are written. Then use "rejudge" in a separate job that holds
+the key and runs no agent code: it judges the stored outputs and applies the threshold and --require-judge.
+
+Exit codes: 0 passed (with run --defer-judge: the run finished), 1 below threshold or judge required but
+skipped, 2 usage or config error.
 `;
 
 
@@ -62,12 +72,28 @@ const defaultIo = (): CliIo => ({
   cwd: process.cwd(),
 });
 
-/** Builds the judge. With no cacheDir, answers are not cached on disk. */
-async function makeJudge(spec: string | undefined, io: CliIo, cacheDir: string | undefined): Promise<Judge> {
+/**
+ * Builds the judge. With no cacheDir, answers are not cached on disk. With escalateTo, a second judge is asked
+ * once whenever the first cannot decide (see withEscalation in src/judge/index.ts).
+ */
+async function makeJudge(spec: string | undefined, io: CliIo, cacheDir: string | undefined, escalateTo?: string): Promise<Judge> {
   const mod = (await import("./judge/index.ts")) as {
-    createJudge: (spec: string | undefined, env: Record<string, string | undefined>, opts: { cacheDir?: string }) => Judge;
+    createJudge: (spec: string | undefined, env: Record<string, string | undefined>, opts: { cacheDir?: string; escalateTo?: string }) => Judge;
   };
-  return mod.createJudge(spec, io.env, cacheDir === undefined ? {} : { cacheDir });
+  return mod.createJudge(spec, io.env, { ...(cacheDir === undefined ? {} : { cacheDir }), ...(escalateTo === undefined ? {} : { escalateTo }) });
+}
+
+/** Variables that hold a judge key or judge setting. Their presence where the agent runs defeats --defer-judge. */
+const JUDGE_KEY_VARS: readonly string[] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MARKSCHEME_JUDGE"];
+
+/** The judge key variables set in `env`, for the --defer-judge warning. */
+function judgeKeysPresent(env: Record<string, string | undefined>): string[] {
+  return JUDGE_KEY_VARS.filter((name) => (env[name] ?? "").trim() !== "");
+}
+
+/** The judge cache folder named with --judge-cache, if any, resolved against the working directory. */
+function judgeCacheDir(value: string | undefined, io: CliIo): string | undefined {
+  return value === undefined ? undefined : resolve(io.cwd, value);
 }
 
 /** Judged checks whose answer came from the disk cache rather than a fresh judge call. */
@@ -140,6 +166,20 @@ export function displayPath(path: string, cwd: string): string {
   return rel === "" ? "." : rel.startsWith("..") || isAbsolute(rel) ? path : rel;
 }
 
+/**
+ * A run with --defer-judge is not finished while judged checks wait for markscheme rejudge, so it never counts as
+ * passed: its score leaves those checks out.
+ */
+function markDeferred(run: RunResult): void {
+  const n = run.summary.judgeSkipped;
+  if (n === 0) return;
+  run.failureReasons.push(`judging deferred: ${n} judged check${n === 1 ? " is" : "s are"} not judged yet, so markscheme rejudge decides the verdict`);
+  run.passed = false;
+}
+
+const DEFERRED_NOTE =
+  "  judging deferred: exit code 0 means the run finished. Run markscheme rejudge on these results, in a job that runs no agent code, to judge them and apply the threshold.\n";
+
 function shortSummary(run: RunResult, outDir: string): string {
   const s = run.summary;
   const parts = [
@@ -190,6 +230,17 @@ function applyRequireJudge(run: RunResult): void {
   }
 }
 
+/** --defer-judge builds no judge, so the judge flags have nothing to act on: refuse them rather than ignore them. */
+function checkDeferJudge(values: { judge?: string; "require-judge": boolean; "judge-cache"?: string; "escalate-to"?: string }): void {
+  const clashes = [
+    values.judge !== undefined ? "--judge" : "",
+    values["require-judge"] ? "--require-judge" : "",
+    values["judge-cache"] !== undefined ? "--judge-cache" : "",
+    values["escalate-to"] !== undefined ? "--escalate-to" : "",
+  ].filter((flag) => flag !== "");
+  if (clashes.length > 0) throw new UsageError(`--defer-judge builds no judge, so it cannot be used with ${clashes.join(", ")}. Give those to markscheme rejudge.`);
+}
+
 async function cmdRun(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -200,14 +251,20 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
       judge: { type: "string" },
       repeat: { type: "string" },
       "judge-cache": { type: "string" },
+      "escalate-to": { type: "string" },
+      "defer-judge": { type: "boolean", default: false },
     },
     strict: true,
     allowPositionals: false,
   });
+  const deferJudge = values["defer-judge"];
+  if (deferJudge) checkDeferJudge(values);
   const configPath = resolve(io.cwd, values.config);
   const outDir = resolve(io.cwd, values.out);
   const config = await loadSuite(configPath);
   if (values["require-judge"]) config.requireJudge = true;
+  // With the judge deferred, rejudge applies require_judge; here every judged check is skipped on purpose.
+  if (deferJudge) config.requireJudge = false;
   if (values.repeat !== undefined) {
     const k = Number(values.repeat);
     if (!Number.isInteger(k) || k < 1 || k > MAX_REPEAT) throw new UsageError(`--repeat must be a whole number from 1 to ${MAX_REPEAT}, got "${values.repeat}"`);
@@ -216,18 +273,65 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
     for (const c of config.cases) if (c.output === undefined) delete c.repeat;
   }
   // The agent can write to its own tree, so run never reads a judge cache unless one is named on purpose.
-  const cacheDir = values["judge-cache"] === undefined ? undefined : resolve(io.cwd, values["judge-cache"]);
+  const cacheDir = judgeCacheDir(values["judge-cache"], io);
   const agentDir = resolve(dirname(configPath), config.run?.cwd ?? ".");
   if (cacheDir !== undefined && config.run && (isInside(agentDir, cacheDir) || isInside(dirname(configPath), cacheDir))) {
     io.stderr(
       `markscheme: warning: the judge cache ${displayPath(cacheDir, io.cwd)} is inside the folder the agent runs in. An agent that writes there can forge judge answers.\n`,
     );
   }
-  const judge = await makeJudge(values.judge ?? config.judge, io, cacheDir);
-  const raw = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env }, outDir });
+  const env = { ...process.env, ...io.env };
+  if (deferJudge && config.run) {
+    for (const name of judgeKeysPresent(env)) {
+      io.stderr(
+        `markscheme: warning: ${name} is set. The agent does not get it in its environment, but a process running as the same user can read markscheme's environment. Leave it out of the job that runs the agent.\n`,
+      );
+    }
+  }
+  // --defer-judge builds no judge at all, so no judge key or setting is read in this process.
+  const judge = deferJudge ? undefined : await makeJudge(values.judge ?? config.judge, io, cacheDir, values["escalate-to"] ?? config.judgeEscalateTo);
+  const raw = await runSuite(config, { cwd: dirname(configPath), judge, env, outDir });
+  if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd)));
+  if (deferJudge) {
+    io.stdout(DEFERRED_NOTE);
+    return EXIT_PASS;
+  }
   return run.passed ? EXIT_PASS : EXIT_FAIL;
+}
+
+async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      results: { type: "string", short: "r" },
+      config: { type: "string", short: "c", default: "markscheme.yml" },
+      out: { type: "string", short: "o", default: ".markscheme" },
+      "require-judge": { type: "boolean", default: false },
+      judge: { type: "string" },
+      "judge-cache": { type: "string" },
+      "escalate-to": { type: "string" },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+  if (!values.results) throw new UsageError("rejudge needs --results <results.json>");
+  const { loadResults, rejudgeRun } = await import("./rejudge/index.ts");
+  const { loadCalibrationGate } = await import("./assertions/rubric.ts");
+  const run = loadResults(resolve(io.cwd, values.results), values.results);
+  const configPath = resolve(io.cwd, values.config);
+  const config = await loadSuite(configPath);
+  const outDir = resolve(io.cwd, values.out);
+  const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
+  const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
+  const requireJudge = values["require-judge"] || config.requireJudge === true;
+  const outcome = await rejudgeRun(run, config, { judge, requireJudge, ...(gate === undefined ? {} : { gate }) });
+  const written = await writeResults(outcome.run, outDir, io);
+  const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
+  io.stdout(`markscheme: judged ${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"} again with ${judge.id}${kept}\n`);
+  io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
+  return written.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
 function cmdBadge(args: string[], io: CliIo): number {
@@ -296,6 +400,7 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
       out: { type: "string", short: "o", default: ".markscheme" },
       judge: { type: "string" },
       "require-judge": { type: "boolean", default: false },
+      "escalate-to": { type: "string" },
     },
     strict: true,
     allowPositionals: true,
@@ -303,7 +408,7 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
   if (positionals.length === 0) throw new UsageError("copy needs at least one file");
   const outDir = resolve(io.cwd, values.out);
   // No agent runs in the copy check, so its judge answers are cached under the output folder.
-  const judge = await makeJudge(values.judge ?? copyConfigJudge(values.config, io.cwd), io, join(outDir, "cache"));
+  const judge = await makeJudge(values.judge ?? copyConfigJudge(values.config, io.cwd), io, join(outDir, "cache"), values["escalate-to"]);
   const mod = (await import("./copy/index.ts")) as {
     runCopyCheck: (opts: {
       files: string[];
@@ -354,6 +459,8 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
     switch (command) {
       case "run":
         return await cmdRun(rest, io);
+      case "rejudge":
+        return await cmdRejudge(rest, io);
       case "badge":
         return cmdBadge(rest, io);
       case "weekly":

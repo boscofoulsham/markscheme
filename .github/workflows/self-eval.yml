@@ -2,7 +2,8 @@ name: Self eval
 
 # Runs markscheme's own eval suite (evals/self: the real CLI on bundled example data) and publishes the
 # badge shown in the README. The suite runs commands, so it runs in a read-only job. A second job, which
-# runs no suite code, downloads the score and is the only one allowed to push the badges branch.
+# runs no suite code, downloads the score and is the only one allowed to push the badges branch. It checks
+# out this repository only to use the action in mode publish, which runs scripts/publish-badge.sh and nothing else.
 on:
   push:
     branches: [main]
@@ -32,33 +33,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: markscheme-self-eval
-          path: self-eval
-      - name: Push score.json to the badges branch
-        env:
-          MS_TOKEN: ${{ github.token }}
-          MS_BADGE_BRANCH: badges
-        run: |
-          set -euo pipefail
-          if [ ! -f self-eval/score.json ]; then
-            echo "::warning::No score.json was produced, so the badge was not updated."
-            exit 0
-          fi
-          tmp="$(mktemp -d)"
-          cp self-eval/score.json "$tmp/score.json"
-          cd "$tmp"
-          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-          git init --quiet
-          git switch --quiet --orphan "$MS_BADGE_BRANCH"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add score.json
-          git commit --quiet -m "Update markscheme badge"
-          auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::$auth"
-          # The token reaches git through its environment, never on a command line.
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
-          echo "Badge published to branch $MS_BADGE_BRANCH."
+          path: .markscheme
+      - uses: ./
+        with:
+          mode: publish
+          badge-branch: badges
