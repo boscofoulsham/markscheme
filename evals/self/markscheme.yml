@@ -227,15 +227,20 @@ cases:
 
   # v2.1 synth and axial coding, with mock judges (no key needed)
   - id: synth-mock-fixture
-    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out ../../.markscheme/self/synth/review.yml --force" }
+    vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out ../../.markscheme/self/synth/review.yml --force; echo \"exit=$?\"; grep -E '^(schema|status):' ../../.markscheme/self/synth/review.yml; grep -c '^  - id: synth-' ../../.markscheme/self/synth/review.yml" }
     assert:
+      - type: contains
+        value: "synth-student-repeat-task-ambiguous: same words as synth-student-repeat-task-plain (similarity 1.00)"
+      - type: contains
+        value: "Review them before you copy any into markscheme.yml."
+      - type: regex
+        value: "/exit=0\\nschema: markscheme.synth/v1\\nstatus: needs review\\n24\\n/"
       - type: contains
         value: "24 of 24"
       - type: contains
         value: "2 removed"
       - type: contains
         value: "26 of 26"
-      - type: exit-code
 
   - id: synth-refuses-a-suite-file
     vars: { cmd: "node ../../src/cli.ts synth --dimensions ../../examples/synth/dimensions.yml --judge mock:../../examples/synth/fixture.json --out markscheme.yml 2>&1; echo \"exit=$?\"" }
