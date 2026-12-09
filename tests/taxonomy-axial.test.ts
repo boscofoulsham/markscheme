@@ -131,7 +131,7 @@ describe("renderers", () => {
     expect(text).toContain("not assigned: 3");
     expect(text).toContain("1 failed item was not sent");
     expect(text).toContain("1 unknown id");
-    expect(text).not.toContain("—");
+    expect(text).not.toContain("\u2014");
   });
 });
 
