@@ -163,7 +163,7 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
   results written to .markscheme
 ```
 
-"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`.
+"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`. For the full report, open `.markscheme/report.html` in a browser.
 
 ### 4. See a skipped judge fail on purpose
 
@@ -196,7 +196,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like): 81
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above (plus two lines saying which items became few-shot examples) and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above, plus a few more lines: which items became few-shot examples, and all the warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -205,7 +205,7 @@ node src/cli.ts compare examples/compare/baseline.json examples/compare/candidat
 node src/cli.ts run --config examples/traces/markscheme.yml --out .markscheme/traces-demo
 ```
 
-The first prints the regression report and exits with code 1. The second runs trajectory checks on hand-written traces of a fictional booking agent. It should pass:
+The first prints the regression report and exits with code 1. On your own small suites expect "no significant change" more often: fewer than 5 changed cases are never called significant. The second runs trajectory checks on hand-written traces of a fictional booking agent. It should pass:
 
 ```text
 markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
@@ -310,6 +310,8 @@ CLI exit codes: 0 passed, 1 below threshold, a required judge was skipped, or a 
 
 ## Config reference
 
+Everything below goes in `markscheme.yml`. `run.command` runs in the folder that holds that file (or in `run.cwd`, relative to it), so paths in the command are relative to the suite. Trajectory, retrieval and calibration keys are explained in the sections after the example.
+
 ```yaml
 version: 2                # optional label; 1 and 2 parse the same way
 name: my-agent
@@ -341,7 +343,7 @@ cases:
 
 Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JUDGE` environment variable, if set, overrides both `--judge` and `judge:` in the file.
 
-With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL into the directory in `MARKSCHEME_TRACES_DIR`, that attempt's trajectory checks and usage numbers come from it. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces.
+With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL into the directory in `MARKSCHEME_TRACES_DIR` (any file names ending in `.jsonl`, `.ndjson` or `.json`), that attempt's trajectory checks and usage numbers come from it. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces.
 
 **Trace format.** One JSON object per line, one line per span, in the OTel GenAI shape below (the same frozen shape the sibling repos emit). markscheme reads `gen_ai.operation.name` to tell LLM calls (`chat`) from tool calls (`execute_tool`) and agent spans (`invoke_agent`). For an LLM call it reads `gen_ai.request.model` and `gen_ai.usage.input_tokens` / `output_tokens`. For a tool call it reads `gen_ai.tool.name`, `gen_ai.tool.call.arguments` (a JSON string or an object) and `gen_ai.tool.call.result`. A non-null `error.type` marks an error. Times are Unix nanoseconds and are optional, but latency checks need them. camelCase keys and full OTLP/JSON `resourceSpans` files also work, and so do Claude Code transcripts (`~/.claude/projects/*/*.jsonl`).
 
