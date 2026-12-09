@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { maskPrivacyLeaks } from "./assertions/memory.ts";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
@@ -288,6 +289,11 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     if (gate !== undefined) ctx.calibration = gate;
     checks.push(await evaluateAssertion(a, ctx));
   }
+  // A failed privacy-leak check means the output holds what the check found: mask it before it is stored in
+  // results.json and the report, so the run's own files do not repeat the leak.
+  c.assert.forEach((a, index) => {
+    if (a.type === "privacy-leak" && checks[index]?.status === "fail") output = maskPrivacyLeaks(a.value, output);
+  });
   return { output, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
 }
 

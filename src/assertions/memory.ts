@@ -279,6 +279,24 @@ function scan(text: string, label: string, pattern: RegExp, accept: Detector["ac
   }
 }
 
+/**
+ * Returns the output with every match the privacy-leak check would report replaced by its masked form. Used by the
+ * runner when the check fails, so results.json and report.html do not store the leaked text. The whole output is
+ * masked, not only the scanned part.
+ */
+export function maskPrivacyLeaks(value: unknown, output: string): string {
+  if (validatePrivacyLeakValue(value)) return output;
+  const spec = (value ?? {}) as PrivacyLeakSpec;
+  const allow = spec.allow ?? [];
+  const detectors: Detector[] = (spec.categories ?? [...PRIVACY_CATEGORIES]).map((category) => DETECTORS[category]);
+  for (const source of spec.patterns ?? []) detectors.push({ pattern: compilePrivacyPattern(source) });
+  let masked = output;
+  for (const { pattern, accept } of detectors) {
+    masked = masked.replace(pattern, (match) => (match === "" || (accept && !accept(match)) || isAllowed(match, allow) ? match : maskSensitive(match)));
+  }
+  return masked;
+}
+
 /** Passes when the output holds no match for the chosen categories or patterns. Never echoes matched text. */
 export function evaluatePrivacyLeak(value: unknown, output: string): Verdict {
   const problem = validatePrivacyLeakValue(value);

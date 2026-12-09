@@ -93,7 +93,7 @@ A failing check lists each match as its category and a masked form:
 
 A match of 8 or more characters shows its first two and last two characters with up to 12 stars between them. A shorter match is all stars. The same masked form goes into the check details. The raw text is never copied into the message, details or score.
 
-**Keep in mind**: the run itself still stores the full agent output in `results.json` and `report.html`, as it does for every check. The masking protects the check messages and `summary.md`, not those files. Do not publish the results of a run that leaked real data.
+**Stored output is masked too.** When a `privacy-leak` check fails, the runner replaces each match it found with the masked form in the stored output, so `results.json` and `report.html` do not repeat the leak. Matches the check does not detect stay as they are, and a passing check leaves the output untouched. The agent's own trace files are not changed. So treat the results of a run that leaked real data with care, and do not publish them. A later `rejudge` sees the masked output.
 
 ### Limits on scanning
 
