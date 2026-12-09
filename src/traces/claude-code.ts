@@ -4,7 +4,8 @@
 //
 // - Each distinct assistant message.id becomes one "llm" span. One API response can be split over
 //   several lines that repeat the same usage, so the last line's usage for an id is used, never a sum.
-// - Token counts follow OTel: input tokens include cache creation and cache read tokens.
+// - Token counts follow OTel: input tokens include cache creation and cache read tokens. Those two are also kept
+//   as cacheWriteTokens and cacheReadTokens, so cost estimates can price them at the cache rates.
 // - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id.
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are not model calls and are skipped.
 
@@ -108,11 +109,16 @@ export class TranscriptCollector {
   }
 }
 
+/** Messages API usage: input_tokens is uncached input only, so the cache counts are added to make the OTel total. */
 function setUsage(span: TraceSpan, usage: JsonRecord): void {
   const input = count(usage.input_tokens);
-  const cacheWrite = count(usage.cache_creation_input_tokens) ?? 0;
-  const cacheRead = count(usage.cache_read_input_tokens) ?? 0;
-  if (input !== undefined) span.inputTokens = input + cacheWrite + cacheRead;
+  const cacheWrite = count(usage.cache_creation_input_tokens);
+  const cacheRead = count(usage.cache_read_input_tokens);
+  if (input !== undefined) {
+    span.inputTokens = input + (cacheWrite ?? 0) + (cacheRead ?? 0);
+    if (cacheRead !== undefined) span.cacheReadTokens = cacheRead;
+    if (cacheWrite !== undefined) span.cacheWriteTokens = cacheWrite;
+  }
   const output = count(usage.output_tokens);
   if (output !== undefined) span.outputTokens = output;
 }

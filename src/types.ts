@@ -239,8 +239,13 @@ export interface AttemptResult {
 export interface Usage {
   llmCalls: number;
   toolCalls: number;
+  /** All input tokens, cached ones included. */
   inputTokens: number;
   outputTokens: number;
+  /** Input tokens read from a prompt cache (a part of inputTokens). Set when any LLM span reported it. */
+  cacheReadTokens?: number;
+  /** Input tokens written to a prompt cache (a part of inputTokens). Set when any LLM span reported it. */
+  cacheWriteTokens?: number;
   /** Estimated USD, or null when a model in the trace has no price in the table. */
   costUsd: number | null;
   /** Always true: cost comes from a hand-maintained price table, not a bill. */
@@ -456,8 +461,13 @@ export interface TraceSpan {
   /** gen_ai.request.model or the transcript's message.model. */
   model?: string;
   provider?: string;
+  /** All input tokens, cached ones included (as OTel gen_ai.usage.input_tokens). */
   inputTokens?: number;
   outputTokens?: number;
+  /** Input tokens read from the provider's prompt cache. A part of inputTokens, never added to it. */
+  cacheReadTokens?: number;
+  /** Input tokens written to the provider's prompt cache. A part of inputTokens, never added to it. */
+  cacheWriteTokens?: number;
   tool?: {
     name: string;
     callId?: string;

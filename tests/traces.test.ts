@@ -264,7 +264,7 @@ describe("parseTraceText: Claude Code transcripts", () => {
     expect(trace).toMatchObject({ id: "sess-1", format: "claude-code" });
     const [llm, tool] = trace.spans;
     expect(trace.spans).toHaveLength(2);
-    expect(llm).toEqual({ id: "msg_1", kind: "llm", name: "chat claude-sonnet-5-5", model: "claude-sonnet-5-5", provider: "anthropic", startMs: Date.parse("2026-12-09T10:00:01.000Z"), endMs: Date.parse("2026-12-09T10:00:02.000Z"), inputTokens: 1110, outputTokens: 42 });
+    expect(llm).toEqual({ id: "msg_1", kind: "llm", name: "chat claude-sonnet-5-5", model: "claude-sonnet-5-5", provider: "anthropic", startMs: Date.parse("2026-12-09T10:00:01.000Z"), endMs: Date.parse("2026-12-09T10:00:02.000Z"), inputTokens: 1110, outputTokens: 42, cacheReadTokens: 1000, cacheWriteTokens: 100 });
     expect(tool).toMatchObject({ id: "toolu_1", parentId: "msg_1", kind: "tool", name: "execute_tool search", startMs: Date.parse("2026-12-09T10:00:02.000Z"), endMs: null, tool: { name: "search", callId: "toolu_1", args: { q: "x" } } });
   });
 
