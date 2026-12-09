@@ -10,7 +10,7 @@ import { parse as parseYaml, stringify as toYaml } from "yaml";
 import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
 import { runSuite } from "./runner.ts";
-import { badgeFor, formatPercent } from "./score.ts";
+import { badgeFor, formatPercent, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
@@ -82,6 +82,7 @@ export function renderSummary(run: RunResult): string {
   const judge = run.judge.id ? `${run.judge.id} (${run.judge.available ? "available" : "not available"})` : "none";
   lines.push(`Judge: ${cell(judge)}. Harness ${run.harnessVersion}.`, "");
   if (run.retrieval) lines.push(`Retrieval: ${retrievalLine(run)}.`, "");
+  for (const line of reliabilityLines(run)) lines.push(`${cell(line.charAt(0).toUpperCase() + line.slice(1))}.`, "");
   if (run.failureReasons.length > 0) {
     lines.push("Why it failed:", "");
     for (const r of run.failureReasons) lines.push(`- ${cell(r)}`);
@@ -116,6 +117,7 @@ function shortSummary(run: RunResult, outDir: string): string {
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
   if (run.retrieval) parts.push(`  retrieval: ${retrievalLine(run)}`);
+  for (const line of reliabilityLines(run)) parts.push(`  ${line}`);
   for (const r of run.failureReasons) parts.push(`  - ${r}`);
   parts.push(`  results written to ${outDir}`);
   return `${parts.join("\n")}\n`;

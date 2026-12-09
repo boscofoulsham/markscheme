@@ -214,10 +214,16 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let traceErrors: string[] | undefined;
   let traceFiles: string[] = [];
   if (tracePaths.length > 0) {
-    const loaded = await loadTraces(tracePaths, opts.cwd);
-    traces = loaded.traces;
-    traceFiles = loaded.files;
-    if (loaded.errors.length > 0) traceErrors = loaded.errors;
+    try {
+      const loaded = await loadTraces(tracePaths, opts.cwd);
+      traces = loaded.traces;
+      traceFiles = loaded.files;
+      if (loaded.errors.length > 0) traceErrors = loaded.errors;
+    } catch (err) {
+      // A trace problem must never sink the run: trajectory checks report it as an error instead.
+      traces = [];
+      traceErrors = [`could not read traces: ${(err as Error).message}`];
+    }
   }
 
   const checks: CheckResult[] = [];
