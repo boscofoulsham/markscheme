@@ -1,5 +1,5 @@
 // Compares two runs case by case and applies the statistical tests. Pure functions, no I/O.
-import { mcnemar, pairedBootstrap, seededRng } from "../stats/index.ts";
+import { mcnemar, pairedBootstrap, seededRng, signFlipTest } from "../stats/index.ts";
 import type { ComparableRun } from "./load.ts";
 
 /** A score change smaller than this counts as no change. */
@@ -8,13 +8,16 @@ export const SCORE_EPSILON = 1e-9;
 export const MIN_SHARED_CASES = 10;
 /** With several attempts, a case counts as passed at this pass rate or higher. */
 export const ATTEMPT_PASS_RATE = 0.5;
+/** Fewer cases with a changed score than this are never called a significant change. */
+export const MIN_CHANGED_CASES = 5;
 
-export type Change = "fixed" | "regressed" | "improved" | "worsened" | "same" | "added" | "removed";
+/** "unscored": in both runs, but no check ran in at least one of them, so the case is left out of every test. */
+export type Change = "fixed" | "regressed" | "improved" | "worsened" | "same" | "unscored" | "added" | "removed";
 export type Verdict = "regression" | "improvement" | "no significant change";
 export type FailPolicy = "none" | "significant" | "any";
 
 export interface CaseOutcome {
-  /** Null when no check ran. */
+  /** Null when no check ran (with attempts: when no attempt had a check that ran). */
   score: number | null;
   passed: boolean;
   /** True when the score is the pass rate over several attempts. */
@@ -38,9 +41,13 @@ export interface Comparison {
   cases: CaseComparison[];
   counts: Record<Change, number>;
   shared: number;
+  /** McNemar's test on pass or fail. Shown for information; the verdict does not use it. */
   mcnemar: ReturnType<typeof mcnemar>;
+  /** The test behind the verdict: a paired sign-flip test on case score differences (candidate minus baseline). */
+  signFlip: ReturnType<typeof signFlipTest>;
+  /** Paired bootstrap of the mean score difference. Only its interval is shown, as the size of the change. */
   bootstrap: ReturnType<typeof pairedBootstrap>;
-  /** Cases in both runs that have a score in both, which is what the bootstrap uses. */
+  /** Cases in both runs that have a score in both, which is what McNemar, the sign-flip test and the bootstrap use. */
   scoredPairs: number;
   alpha: number;
   verdict: Verdict;
@@ -55,28 +62,44 @@ export interface Comparison {
 
 type RunCase = ComparableRun["cases"][number];
 
-/** Case score and pass status. Several attempts use the attempt pass rate; otherwise the mean check score. */
+/** Weighted mean check score as in summarise: skipped checks are left out, errors score 0, weights of 0 or less count 0. */
+function weightedCheckScore(checks: RunCase["checks"]): number | null {
+  let total = 0;
+  let weight = 0;
+  for (const k of checks) {
+    const w = k.weight > 0 ? k.weight : 0;
+    total += (k.status === "error" ? 0 : k.score) * w;
+    weight += w;
+  }
+  return weight === 0 ? null : total / weight;
+}
+
+/**
+ * Case score and pass status. Several attempts use the pass rate over attempts where a check ran. Otherwise the score is the mean check
+ * score weighted by check weight, as in the run summary, and the case passes when every check that ran passed.
+ */
 export function caseOutcome(c: RunCase): CaseOutcome {
   if (c.attempts !== undefined && c.attempts.length > 0) {
-    const rate = c.attempts.filter((a) => a.passed).length / c.attempts.length;
+    // An attempt with passed null ran no check; it is left out of the pass rate.
+    const scored = c.attempts.filter((a) => a.passed !== null);
+    if (scored.length === 0) return { score: null, passed: false, fromAttempts: true };
+    const rate = scored.filter((a) => a.passed === true).length / scored.length;
     return { score: rate, passed: rate >= ATTEMPT_PASS_RATE, fromAttempts: true };
   }
   const ran = c.checks.filter((k) => k.status !== "skipped");
   if (ran.length === 0) return { score: null, passed: false, fromAttempts: false };
-  const total = ran.reduce((sum, k) => sum + (k.status === "error" ? 0 : k.score), 0);
-  return { score: total / ran.length, passed: ran.every((k) => k.status === "pass"), fromAttempts: false };
+  return { score: weightedCheckScore(ran), passed: ran.every((k) => k.status === "pass"), fromAttempts: false };
 }
 
 export function classify(baseline: CaseOutcome | null, candidate: CaseOutcome | null): Change {
   if (baseline === null) return "added";
   if (candidate === null) return "removed";
+  if (baseline.score === null || candidate.score === null) return "unscored";
   if (!baseline.passed && candidate.passed) return "fixed";
   if (baseline.passed && !candidate.passed) return "regressed";
-  if (baseline.score !== null && candidate.score !== null) {
-    const diff = candidate.score - baseline.score;
-    if (diff > SCORE_EPSILON) return "improved";
-    if (diff < -SCORE_EPSILON) return "worsened";
-  }
+  const diff = candidate.score - baseline.score;
+  if (diff > SCORE_EPSILON) return "improved";
+  if (diff < -SCORE_EPSILON) return "worsened";
   return "same";
 }
 
@@ -91,25 +114,34 @@ function matchCases(base: ComparableRun, cand: ComparableRun): CaseComparison[] 
   });
 }
 
-function decide(
-  test: ReturnType<typeof mcnemar>,
-  boot: ReturnType<typeof pairedBootstrap>,
-  alpha: number,
-): { verdict: Verdict; reason: string } {
-  const worseByMcnemar = test.pValue < alpha && test.b > test.c;
-  const betterByMcnemar = test.pValue < alpha && test.c > test.b;
-  const worseByBootstrap = boot.iterations > 0 && boot.hi < 0;
-  const betterByBootstrap = boot.iterations > 0 && boot.lo > 0;
-  const worse = worseByMcnemar || worseByBootstrap;
-  const better = betterByMcnemar || betterByBootstrap;
-  if (worse && better) return { verdict: "no significant change", reason: "the two tests point in opposite directions, so neither is trusted on its own" };
-  const triggers = (mc: boolean, bs: boolean, side: "below" | "above"): string =>
-    [mc ? `McNemar's test (p = ${formatP(test.pValue)}, below ${alpha})` : "", bs ? `the paired bootstrap (the ${Math.round((1 - alpha) * 100)}% interval is entirely ${side} zero)` : ""]
-      .filter((t) => t !== "")
-      .join(" and ");
-  if (worse) return { verdict: "regression", reason: `triggered by ${triggers(worseByMcnemar, worseByBootstrap, "below")}` };
-  if (better) return { verdict: "improvement", reason: `triggered by ${triggers(betterByMcnemar, betterByBootstrap, "above")}` };
-  return { verdict: "no significant change", reason: `McNemar's test gave p = ${formatP(test.pValue)} and the bootstrap interval includes zero, at alpha ${alpha}` };
+/** The confidence level for alpha as a percentage with at most one decimal, for example "95%" or "97.5%". */
+export function confidenceLevel(alpha: number): string {
+  return `${Number(((1 - alpha) * 100).toFixed(1))}%`;
+}
+
+/**
+ * The verdict comes from one test, the paired sign-flip test on case scores: a regression when the mean difference
+ * is below 0 and the two-sided p-value is below alpha, an improvement in the mirror case. Fewer than
+ * MIN_CHANGED_CASES changed scores are never called significant.
+ */
+function decide(test: ReturnType<typeof signFlipTest>, scoredPairs: number, alpha: number): { verdict: Verdict; reason: string } {
+  const none: Verdict = "no significant change";
+  if (scoredPairs === 0) return { verdict: none, reason: "no shared case has a score in both runs, so there is nothing to test" };
+  if (test.nonZero === 0) return { verdict: none, reason: "no shared case changed score" };
+  if (test.nonZero < MIN_CHANGED_CASES) {
+    const changed = `only ${test.nonZero} case${test.nonZero === 1 ? "" : "s"} changed score`;
+    return { verdict: none, reason: `${changed}, and at least ${MIN_CHANGED_CASES} must change before a change can be called significant` };
+  }
+  const p = `the paired sign-flip test on case scores gave p = ${formatP(test.pTwoSided)} (two-sided, ${test.nonZero} cases changed score)`;
+  if (test.pTwoSided >= alpha) return { verdict: none, reason: `${p}, not below alpha ${alpha}` };
+  const direction = `mean score difference ${signed(test.meanDiff)}`;
+  if (test.meanDiff < 0) return { verdict: "regression", reason: `${p}, below alpha ${alpha}, with ${direction}` };
+  return { verdict: "improvement", reason: `${p}, below alpha ${alpha}, with ${direction}` };
+}
+
+/** A number with three decimals and an explicit sign. */
+export function signed(x: number): string {
+  return `${x > 0 ? "+" : ""}${x.toFixed(3)}`;
 }
 
 export function formatP(p: number): string {
@@ -126,27 +158,50 @@ function warningsFor(base: ComparableRun, cand: ComparableRun, shared: number): 
   return warnings;
 }
 
+function plural(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
+function unscoredWarning(cases: readonly CaseComparison[], side: "baseline" | "candidate"): string[] {
+  const count = cases.filter((c) => c[side]?.score === null).length;
+  if (count === 0) return [];
+  return [`${count} ${count === 1 ? "case was" : "cases were"} not scored in the ${side} (all checks skipped, for example no judge key); ${count === 1 ? "it is" : "they are"} left out of every test`];
+}
+
+function scoringWarnings(both: readonly CaseComparison[], scored: readonly CaseComparison[]): string[] {
+  const warnings = [...unscoredWarning(both, "baseline"), ...unscoredWarning(both, "candidate")];
+  const mixed = scored.filter((c) => c.baseline?.fromAttempts !== c.candidate?.fromAttempts).map((c) => c.caseId);
+  if (mixed.length > 0) {
+    const shown = mixed.slice(0, 5).map((id) => `"${id}"`).join(", ");
+    const more = mixed.length > 5 ? ` and ${mixed.length - 5} more` : "";
+    warnings.push(
+      `${mixed.length} shared ${plural(mixed.length, "case is", "cases are")} scored by attempt pass rate in one run and by check scores in the other (${shown}${more}), so ${plural(mixed.length, "its", "their")} score differences mix two measures`,
+    );
+  }
+  return warnings;
+}
+
 /** Compares a baseline run with a candidate run. Cases are matched by caseId. */
 export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: CompareOptions): Comparison {
   const cases = matchCases(base, cand);
-  const counts: Record<Change, number> = { fixed: 0, regressed: 0, improved: 0, worsened: 0, same: 0, added: 0, removed: 0 };
+  const counts: Record<Change, number> = { fixed: 0, regressed: 0, improved: 0, worsened: 0, same: 0, unscored: 0, added: 0, removed: 0 };
   for (const c of cases) counts[c.change] += 1;
   const both = cases.filter((c) => c.baseline !== null && c.candidate !== null);
-  const test = mcnemar(counts.regressed, counts.fixed);
-  const scored = both.filter((c) => c.baseline?.score != null && c.candidate?.score != null);
-  const boot = pairedBootstrap(
-    scored.map((c) => c.baseline?.score as number),
-    scored.map((c) => c.candidate?.score as number),
-    { iterations: opts.iterations, alpha: opts.alpha, rng: seededRng(opts.seed) },
+  const scored = both.filter((c) => c.change !== "unscored");
+  const baselineScores = scored.map((c) => c.baseline?.score as number);
+  const candidateScores = scored.map((c) => c.candidate?.score as number);
+  const signFlip = signFlipTest(
+    candidateScores.map((score, i) => score - (baselineScores[i] as number)),
+    { iterations: opts.iterations, rng: seededRng(opts.seed) },
   );
-  const { verdict, reason } = decide(test, boot, opts.alpha);
-  const warnings = warningsFor(base, cand, both.length);
-  if (both.length > scored.length) warnings.push(`${both.length - scored.length} shared case${both.length - scored.length === 1 ? " has" : "s have"} no score in one run and is left out of the bootstrap`);
+  const boot = pairedBootstrap(baselineScores, candidateScores, { iterations: opts.iterations, alpha: opts.alpha, rng: seededRng(opts.seed) });
+  const { verdict, reason } = decide(signFlip, scored.length, opts.alpha);
   return {
     cases,
     counts,
     shared: both.length,
-    mcnemar: test,
+    mcnemar: mcnemar(counts.regressed, counts.fixed),
+    signFlip,
     bootstrap: boot,
     scoredPairs: scored.length,
     alpha: opts.alpha,
@@ -157,7 +212,7 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     candidateOverall: cand.summary.overall,
     baselinePassed: cases.filter((c) => c.baseline?.passed === true).length,
     candidatePassed: cases.filter((c) => c.candidate?.passed === true).length,
-    warnings,
+    warnings: [...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored)],
   };
 }
 
@@ -165,6 +220,7 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
 export function gate(policy: FailPolicy, result: Comparison): { failed: boolean; reason: string } {
   if (policy === "significant" && result.verdict === "regression") return { failed: true, reason: `significant regression, ${result.verdictReason}` };
   if (policy === "any") {
+    // Any shared case from pass to fail, or a lower overall score, fails; no test is involved.
     if (result.counts.regressed > 0) return { failed: true, reason: `${result.counts.regressed} case${result.counts.regressed === 1 ? "" : "s"} went from pass to fail` };
     const { baselineOverall: b, candidateOverall: c } = result;
     if (b !== null && c !== null && c < b - SCORE_EPSILON) return { failed: true, reason: "the overall score dropped" };

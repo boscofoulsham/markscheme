@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { CalibrationGate } from "../assertions/rubric.ts";
 import type { CalibrationReport, CalibrationRequirement } from "../types.ts";
+import { MIN_PER_CLASS } from "./report.ts";
 import { parseCalibrationReport } from "./schema.ts";
 
 /** Largest calibration file the gate reads. Real reports are a few kilobytes. */
@@ -77,14 +78,42 @@ function format(rate: number): string {
   return rate.toFixed(2);
 }
 
+/** Human passes and human fails in a report's test split. */
+interface TestCounts {
+  passes: number;
+  fails: number;
+}
+
+function testCounts(report: CalibrationReport): TestCounts {
+  const t = report.metrics.test;
+  return { passes: t.tp + t.fn, fails: t.tn + t.fp };
+}
+
+function countsText(counts: TestCounts): string {
+  return `test split: ${counts.passes} passes, ${counts.fails} fails`;
+}
+
+/**
+ * Null when each class that has a minimum has at least MIN_PER_CLASS test items, else the reason. A rate measured on a
+ * handful of items says little (TPR 1.00 on 3 items is consistent with a true TPR well under 0.8), so the gate refuses
+ * to compare it with a minimum.
+ */
+function tooFewItems(counts: TestCounts, req: CalibrationRequirement): string | null {
+  const needs: string[] = [];
+  if (req.minTpr !== undefined && counts.passes < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human passes to check the TPR minimum`);
+  if (req.minTnr !== undefined && counts.fails < MIN_PER_CLASS) needs.push(`${MIN_PER_CLASS} human fails to check the TNR minimum`);
+  if (needs.length === 0) return null;
+  return `too few test items to trust: ${counts.passes} passes, ${counts.fails} fails in the test split (needs at least ${needs.join(" and ")})`;
+}
+
 /** Null when the report meets the minimum for one rate, else the reason it does not. */
-function belowMinimum(name: "TPR" | "TNR", rate: number | null, minimum: number | undefined): string | null {
+function belowMinimum(name: "TPR" | "TNR", rate: number | null, minimum: number | undefined, counts: TestCounts): string | null {
   if (minimum === undefined) return null;
   if (rate === null) {
     const missing = name === "TPR" ? "passes" : "fails";
-    return `calibration below threshold: test ${name} is undefined (no human ${missing} in the test split), minimum ${format(minimum)}`;
+    return `calibration below threshold: test ${name} is undefined (no human ${missing} in the test split), minimum ${format(minimum)} (${countsText(counts)})`;
   }
-  return rate < minimum ? `calibration below threshold: test ${name} ${format(rate)} is under ${format(minimum)}` : null;
+  return rate < minimum ? `calibration below threshold: test ${name} ${format(rate)} is under ${format(minimum)} (${countsText(counts)})` : null;
 }
 
 /** The newest report, so a re-run calibration written beside an old one wins. File order breaks ties. */
@@ -94,7 +123,9 @@ function newest(reports: readonly CalibrationReport[]): CalibrationReport {
 
 /**
  * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
- * text), a report for this judge id (exact match), then the test-split TPR and TNR minimums.
+ * text), a report for this judge id (exact match), enough test items for each minimum that is set (at least
+ * MIN_PER_CLASS human passes for min_tpr and human fails for min_tnr), then the test-split TPR and TNR minimums.
+ * The minimums are compared with the point estimates; messages about them give the test-split counts.
  */
 export function checkCalibration(
   reports: readonly CalibrationReport[],
@@ -113,8 +144,11 @@ export function checkCalibration(
     return { ok: false, reason: `stale: calibrated with judge ${newest(sameText).judge.id}, running ${judgeId}` };
   }
   const report = newest(sameJudge);
+  const counts = testCounts(report);
   const reason =
-    belowMinimum("TPR", report.metrics.test.tpr, req.minTpr) ?? belowMinimum("TNR", report.metrics.test.tnr, req.minTnr);
+    tooFewItems(counts, req) ??
+    belowMinimum("TPR", report.metrics.test.tpr, req.minTpr, counts) ??
+    belowMinimum("TNR", report.metrics.test.tnr, req.minTnr, counts);
   return reason === null ? { ok: true, report } : { ok: false, reason };
 }
 

@@ -6,9 +6,11 @@
 export type { Rng } from "./rng.ts";
 export { seededRng } from "./rng.ts";
 export { mean, variance, quantile } from "./descriptive.ts";
-export { wilson, choose, passAtK, passHatK } from "./proportions.ts";
+export type { ClusterCount } from "./proportions.ts";
+export { wilson, choose, passAtK, passHatK, clusteredPassRate } from "./proportions.ts";
 export type { Confusion } from "./agreement.ts";
 export { confusion, classify, cohensKappa, roganGladen, correctedPassRate } from "./agreement.ts";
 export { stratifiedSplit } from "./split.ts";
-export { mcnemar, pairedBootstrap } from "./significance.ts";
+export type { SignFlipResult } from "./significance.ts";
+export { mcnemar, pairedBootstrap, signFlipTest } from "./significance.ts";
 export { erfc } from "./special.ts";

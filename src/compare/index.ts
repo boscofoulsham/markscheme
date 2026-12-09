@@ -1,4 +1,5 @@
-// markscheme compare <baseline.json> <candidate.json>: per-case diff, McNemar and paired bootstrap, optional gate.
+// markscheme compare <baseline.json> <candidate.json>: per-case diff, a sign-flip test on case scores for the verdict,
+// McNemar on pass or fail and a bootstrap interval for information, and an optional gate.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -40,7 +41,7 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
   });
   if (positionals.length !== 2) throw new UsageError("compare needs two files: markscheme compare <baseline.json> <candidate.json>");
   const policy = parsePolicy(values["fail-on-regression"]);
-  const alpha = parseNumber("--alpha", values.alpha, (n) => n > 0 && n < 1, "a number between 0 and 1 (exclusive)");
+  const alpha = parseNumber("--alpha", values.alpha, (n) => n > 0 && n <= 0.5, "a number above 0 and at most 0.5");
   const iterations = parseNumber("--iterations", values.iterations, (n) => Number.isInteger(n) && n >= 100 && n <= MAX_ITERATIONS, `a whole number from 100 to ${MAX_ITERATIONS}`);
   const seed = parseNumber("--seed", values.seed, Number.isInteger, "a whole number");
 

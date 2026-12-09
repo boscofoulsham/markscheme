@@ -46,7 +46,7 @@ describe("reliabilityLines", () => {
   });
   it("describes reliability and estimated cost", () => {
     expect(reliabilityLines(run({ rel: reliability({ k: 10, passAtK: 1, passHatK: 0.4, passRate: 0.78, wilson: { lo: 0.69, hi: 0.85 } }) }))).toEqual([
-      "reliability: 10 attempts per case; pass@10 100%, pass^10 40%; pass rate 78% (95% CI 69% to 85%)",
+      "reliability: k = 10 over 3 cases; pass@10 100%, pass^10 40%; pass rate 78% (95% Wilson interval 69% to 85%, attempts treated as independent)",
       "usage: 10000 tokens (20 LLM calls, 5 tool calls); estimated cost $0.0123",
     ]);
   });

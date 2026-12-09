@@ -1,7 +1,7 @@
 // Markdown for a PR comment, and the structured JSON result.
 import { formatPercent } from "../score.ts";
 import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy } from "./analyse.ts";
-import { ATTEMPT_PASS_RATE, formatP } from "./analyse.ts";
+import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, signed } from "./analyse.ts";
 
 /** Escapes text for a markdown table cell. */
 export function cell(text: string): string {
@@ -41,7 +41,7 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
   );
   const c = result.counts;
   lines.push(
-    `Cases: ${c.regressed} regressed, ${c.fixed} fixed, ${c.worsened} worsened, ${c.improved} improved, ${c.same} unchanged, ${c.added} added, ${c.removed} removed.`,
+    `Cases: ${c.regressed} regressed, ${c.fixed} fixed, ${c.worsened} worsened, ${c.improved} improved, ${c.same} unchanged, ${c.unscored} unscored, ${c.added} added, ${c.removed} removed.`,
     "",
   );
   const changed = result.cases.filter((x) => x.change !== "same");
@@ -52,18 +52,7 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
     for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline))} | ${cell(describe(x.candidate))} | ${cell(changeText(x))} |`);
     lines.push("");
   }
-  const m = result.mcnemar;
-  const b = result.bootstrap;
-  const stat = m.statistic === null ? "" : `, statistic ${m.statistic.toFixed(3)}`;
-  lines.push(
-    "### Tests",
-    "",
-    `- McNemar on pass or fail (${result.shared} shared cases): b = ${m.b} (passed in the baseline, failed in the candidate), c = ${m.c} (failed in the baseline, passed in the candidate), p = ${formatP(m.pValue)}, method ${m.method === "exact" ? "exact binomial" : "chi-square with continuity correction"}${stat}.`,
-    b.iterations === 0
-      ? "- Paired bootstrap on case scores: not run, because no shared case has a score in both runs."
-      : `- Paired bootstrap on case scores (${result.scoredPairs} cases, ${b.iterations} resamples): mean difference ${signed(b.meanDiff)} (candidate minus baseline), ${Math.round((1 - result.alpha) * 100)}% interval ${signed(b.lo)} to ${signed(b.hi)}, p = ${formatP(b.pValue)}.`,
-    "",
-  );
+  lines.push("### Tests", "", signFlipLine(result), intervalLine(result), mcnemarLine(result), "");
   if (result.usesAttempts) {
     lines.push(`Cases that ran several times are scored by their attempt pass rate and count as passed at ${ATTEMPT_PASS_RATE * 100}% or more.`, "");
   }
@@ -75,8 +64,26 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
   return `${lines.join("\n")}\n`.replace(/\n{3,}$/, "\n");
 }
 
-function signed(x: number): string {
-  return `${x > 0 ? "+" : ""}${x.toFixed(3)}`;
+function signFlipLine(result: Comparison): string {
+  const t = result.signFlip;
+  const intro = `- Verdict test, paired sign-flip test on case scores (${result.scoredPairs} ${result.scoredPairs === 1 ? "case" : "cases"} with a score in both runs, ${t.nonZero} changed)`;
+  if (result.scoredPairs === 0) return `${intro}: not run, because no shared case has a score in both runs.`;
+  const how = t.method === "exact" ? `exact over all ${t.patterns} sign patterns` : `Monte Carlo over ${t.patterns} random sign patterns`;
+  const oneSided = t.meanDiff === 0 ? "" : ` (one-sided ${formatP(t.pOneSided)}, in the direction of the change)`;
+  return `${intro}: mean difference ${signed(t.meanDiff)} (candidate minus baseline), p = ${formatP(t.pTwoSided)} two-sided${oneSided}, ${how}.`;
+}
+
+function intervalLine(result: Comparison): string {
+  const b = result.bootstrap;
+  if (b.iterations === 0) return "- Size of the change: no interval, because there are no paired scores for the bootstrap.";
+  return `- Size of the change: ${confidenceLevel(result.alpha)} bootstrap interval for the mean score difference ${signed(b.lo)} to ${signed(b.hi)} (${b.iterations} resamples). It shows how large the change may be. It is not the test.`;
+}
+
+function mcnemarLine(result: Comparison): string {
+  const m = result.mcnemar;
+  const stat = m.statistic === null ? "" : `, statistic ${m.statistic.toFixed(3)}`;
+  const method = m.method === "exact" ? "exact binomial" : "chi-square with continuity correction";
+  return `- McNemar on pass or fail, for information (${result.scoredPairs} shared ${result.scoredPairs === 1 ? "case" : "cases"} with a score in both runs): b = ${m.b} (passed in the baseline, failed in the candidate), c = ${m.c} (failed in the baseline, passed in the candidate), p = ${formatP(m.pValue)}, method ${method}${stat}.`;
 }
 
 /** Structured result for --json. */
@@ -94,7 +101,9 @@ export function toJson(
     counts: result.counts,
     cases: result.cases.map((c) => ({ caseId: c.caseId, change: c.change, baseline: outcome(c.baseline), candidate: outcome(c.candidate) })),
     mcnemar: result.mcnemar,
+    signFlip: { ...result.signFlip, pairs: result.scoredPairs },
     bootstrap: { ...result.bootstrap, pairs: result.scoredPairs },
+    verdictTest: "sign-flip",
     verdict: result.verdict,
     verdictReason: result.verdictReason,
     attemptPassRateThreshold: result.usesAttempts ? ATTEMPT_PASS_RATE : null,
