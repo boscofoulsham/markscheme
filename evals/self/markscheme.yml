@@ -266,3 +266,17 @@ cases:
         value: "skipped the LLM grouping"
       - type: contains
         value: "exit=0"
+
+  # Recorded model runs: the committed prompt files still match what the code sends, and replaying the recorded
+  # Claude Haiku 5.5 answers reproduces the committed review file exactly.
+  - id: recorded-model-runs-replay
+    vars: { cmd: "cd ../.. && node scripts/dump-prompts.ts --check; echo \"check=$?\"; node src/cli.ts synth --dimensions examples/synth/dimensions.yml --count 12 --seed 1 --judge mock:examples/synth/recorded/fixture.json --out .markscheme/self/synth-recorded.yml --force >/dev/null; echo \"synth=$?\"; diff -q .markscheme/self/synth-recorded.yml examples/synth/recorded/review.yml && echo same-review; node src/cli.ts taxonomy --labels examples/review/labels.jsonl --judge mock:examples/review/recorded/fixture.json" }
+    assert:
+      - type: contains
+        value: "All 13 prompt files match the code."
+      - type: regex
+        value: "/check=0\\nsynth=0\\nsame-review\\n/"
+      - type: contains
+        value: "Suggested failure modes from mock:examples/review/recorded/fixture.json (8 notes sent)."
+      - type: contains
+        value: "Wrong menu path: 2 (25%)"

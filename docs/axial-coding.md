@@ -24,7 +24,7 @@ With `--judge none`, with no API key, or when the judge fails, the LLM step is s
 
 ## What has been tested
 
-The model step has only been run against a mock judge (`--judge mock:<fixture.json>`). It has not been tried against a live model. The judge module's preamble says "You are an evaluation judge", which does not quite fit grouping notes, so real output may differ from the mock. Check the first live run closely.
+The model step has not been run against a live API. Its exact prompt for the bundled notes was answered once by Claude Haiku 5.5 in an isolated agent session, and [examples/review/recorded](../examples/review/recorded/README.md) replays that answer with the mock judge: 4 modes, all 8 notes assigned. One answer is an example, not a measurement. The judge module's preamble says "You are an evaluation judge", which does not quite fit grouping notes, so real output may differ from the mock. Check the first live run closely.
 
 ## Why the grouping is a suggestion
 
