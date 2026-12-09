@@ -390,7 +390,7 @@ These need traces for the case, from `traces:` or from the agent. A case with no
 | `tool-order` | a list of tool names | The names appear as a subsequence of the calls, in that order |
 | `tool-args` | `{ name, schema }` | Every call to that tool has arguments that satisfy the JSON schema |
 | `step-budget` | a number of LLM calls, or `{ llm_calls?, tool_calls? }` | The trace stays within the budgets |
-| `token-budget` | a total, or `{ input?, output?, total? }` | Token counts stay within the budgets |
+| `token-budget` | a total, or `{ input?, output?, total?, cached? }` | Token counts stay within the budgets. `cached: "exclude"` leaves tokens read from a prompt cache out of input and total (default `"count"`) |
 | `cost-budget` | a number of US dollars | The estimated cost stays within it (needs a price for the model) |
 | `latency-budget` | milliseconds | The run stays within it |
 | `no-loop` | optional whole number of 2 or more (default 3) | No tool is called with identical arguments that many times or more |
@@ -600,7 +600,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 ## Limits and what is not done
 
 - **No live API judge numbers in this repository yet.** The calibration example uses verdicts recorded in agent sessions, on synthetic data. See [About the example calibration numbers](#about-the-example-calibration-numbers).
-- **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own.
+- **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own. Input tokens read from or written to a prompt cache are priced at their own rates, by default 10% and 125% of the input price. Those are example ratios too: set `cacheReadPerMTok` and `cacheWritePerMTok` in your price file to override them. Token counts follow OTel, so input tokens include cached tokens.
 - **OTel GenAI conventions are still in Development status.** The trace reader is pinned to v0.1.0 of the GenAI conventions (core v1.45.0). Field names may change upstream.
 - **The taxonomy is keyword grouping, not LLM axial coding.** Read the groups before you trust their names. LLM-assisted coding is planned for v2.1.
 - **The review page was tested through its API, not driven in a browser.** The page itself has had less testing than the code behind it.
