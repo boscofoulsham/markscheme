@@ -81,7 +81,11 @@ const assertionSchema = z
     name: z.string({ error: "expected a string" }).optional(),
     // retrieval only (contract with mcp-commonplace): expected ids, cut-off, metrics and minimums.
     // Ids are opaque strings compared exactly, so numbers are refused rather than converted (007 would become 7).
-    expected: z.array(z.string({ error: "ids must be strings; quote numeric ids, e.g. '007'" }), { error: "expected a list of ids" }).optional(),
+    expected: z
+      .array(z.string({ error: (iss) => (typeof iss.input === "number" ? "ids must be strings; quote numeric ids, e.g. '007'" : "ids must be strings") }), {
+        error: "expected a list of ids",
+      })
+      .optional(),
     k: z.number({ error: "expected a whole number" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
     // A list of metrics, or a map of metric to minimum; checked in superRefine so errors stay specific.
     metrics: z.unknown().optional(),
@@ -130,7 +134,7 @@ const assertionSchema = z
     } else if (a.type === "is-json" || a.type === "no-em-dash") {
       if (a.value !== undefined) bad(`"${a.type}" takes no value`);
     } else if (a.type === "retrieval") {
-      if (a.value !== undefined) bad(`"retrieval" takes expected, k and metrics instead of a value`);
+      if (a.value !== undefined) bad(`"retrieval" takes expected, k, metrics and min instead of a value`);
       for (const problem of metricsProblems(a.metrics)) ctx.addIssue({ code: "custom", message: problem, path: ["metrics"] });
       if (a.expected === undefined || a.expected.length === 0) {
         ctx.addIssue({ code: "custom", message: `"retrieval" needs "expected": a non-empty list of relevant ids`, path: ["expected"] });
