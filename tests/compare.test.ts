@@ -176,11 +176,16 @@ describe("gate", () => {
     const { base, cand } = pair(1, 0, 12);
     expect(gate("any", compareRuns(base, cand, opts))).toEqual({ failed: true, reason: "1 case went from pass to fail" });
   });
-  it("any fails when the overall score dropped without a case regressing", () => {
-    const base = runOf({ a: true });
-    const cand = runOf({ a: true });
-    cand.summary.overall = 0.5;
-    expect(gate("any", compareRuns(base, cand, opts)).reason).toBe("the overall score dropped");
+  it("any fails when the overall score over the shared cases dropped without a case scoring lower", () => {
+    // Case a scores 50% in both runs, but its checks weigh twice as much in the candidate: 2 of 3 becomes 3 of 5.
+    const weighted = (weight: number) => theCase("a", ["pass", "fail"]).checks.map((k) => ({ ...k, weight }));
+    const base = runOf({ a: false, b: true });
+    const cand = runOf({ a: false, b: true });
+    (base.cases[0] as CaseResult).checks = weighted(1);
+    (cand.cases[0] as CaseResult).checks = weighted(2);
+    const r = compareRuns(base, cand, opts);
+    expect(r.counts).toMatchObject({ regressed: 0, worsened: 0, same: 2 });
+    expect(gate("any", r).reason).toBe("the overall score over the 2 cases scored in both runs dropped from 66.7% to 60.0%");
   });
   it("any passes when nothing got worse", () => {
     const { base, cand } = pair(0, 2);

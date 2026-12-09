@@ -91,8 +91,10 @@ export interface Comparison {
    */
   skippedJudged: { candidate: SkippedJudged; baseline: SkippedJudged; leftOut: number };
   /**
-   * The overall scores over the checks compared: every check of each run, except the judged checks of cases with a
-   * judging gap. Equal to baselineOverall and candidateOverall when there is no gap. The any gate reads these.
+   * The overall scores over the checks compared: the checks of the shared cases that have a score in both runs (the
+   * scoredPairs cases), without the judged checks of cases with a judging gap. Cases in only one run are left out,
+   * so added cases cannot lift the candidate's score. Equal to baselineOverall and candidateOverall when both runs
+   * have the same cases, all scored, and no gap. The any gate reads these.
    */
   comparedOverall: { baseline: number | null; candidate: number | null };
 }
@@ -181,12 +183,16 @@ function skippedBy(cases: readonly CaseComparison[], side: "baselineSkipped" | "
 }
 
 /**
- * The overall score of a run without the judged checks of the cases in `gapIds`, computed with summarise. With no
- * gap it is the run's own overall score (which loadRun has already recomputed from the checks).
+ * The overall score of a run over the `scored` cases only (shared, with a score in both runs), computed with
+ * summarise. A case with a judging gap counts only its checks that are not judged, as its case score does.
  */
-function comparedOverall(run: ComparableRun, gapIds: ReadonlySet<string>): number | null {
-  if (gapIds.size === 0) return run.summary.overall;
-  const checks = run.cases.flatMap((c) => (gapIds.has(c.caseId) ? deterministicChecks(c.checks) : c.checks));
+function comparedOverall(run: ComparableRun, scored: readonly CaseComparison[]): number | null {
+  const hasGap = new Map(scored.map((c) => [c.caseId, c.judgingGap !== null]));
+  const checks = run.cases.flatMap((c) => {
+    const gap = hasGap.get(c.caseId);
+    if (gap === undefined) return [];
+    return gap ? deterministicChecks(c.checks) : c.checks;
+  });
   return summarise(checks.map(asCheckResult)).overall;
 }
 
@@ -319,7 +325,6 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
   const { verdict, reason } = decide(signFlip, scored.length, opts.alpha);
   const reliability = { baseline: runReliability(base), candidate: runReliability(cand) };
   const gaps = both.filter((c) => c.judgingGap !== null);
-  const gapIds = new Set(gaps.map((c) => c.caseId));
   return {
     cases,
     counts,
@@ -340,7 +345,7 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     warnings: [...mismatchWarnings(base, "baseline"), ...mismatchWarnings(cand, "candidate"), ...warningsFor(base, cand, both.length), ...scoringWarnings(base, cand, both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
     reliability,
     skippedJudged: { candidate: skippedBy(gaps, "candidateSkipped"), baseline: skippedBy(gaps, "baselineSkipped"), leftOut: gaps.filter((c) => c.change === "unscored").length },
-    comparedOverall: { baseline: comparedOverall(base, gapIds), candidate: comparedOverall(cand, gapIds) },
+    comparedOverall: { baseline: comparedOverall(base, scored), candidate: comparedOverall(cand, scored) },
   };
 }
 
@@ -357,16 +362,34 @@ export interface GateOptions {
 /** At most this many missing case ids are named when missing cases fail the gate; the rest are counted. */
 export const MAX_MISSING_LISTED = 10;
 
+/** A score as a percentage with one decimal, so that a small drop still shows two different numbers. */
+function percent(score: number): string {
+  return `${(score * 100).toFixed(1)}%`;
+}
+
+/**
+ * Why the any policy fails, or null. It fails on any shared case that went from pass to fail or kept its pass or
+ * fail with a lower score (a failed retrieval check that scored lower, a lower attempt pass rate). Without such a
+ * case it still fails when the overall score over the shared, scored cases dropped, for example because a check's
+ * weight changed. Cases in only one run never count: added ones cannot lift a drop out of sight, and missing ones
+ * fail the gate on their own (missingReason). No test is involved.
+ */
+function anyReason(result: Comparison): string | null {
+  const { regressed, worsened } = result.counts;
+  const reasons: string[] = [];
+  if (regressed > 0) reasons.push(`${regressed} ${plural(regressed, "case", "cases")} went from pass to fail`);
+  if (worsened > 0) reasons.push(`${worsened} ${plural(worsened, "case", "cases")} kept ${plural(worsened, "its", "their")} pass or fail but scored lower`);
+  if (reasons.length > 0) return reasons.join("; ");
+  // Over the checks compared, so judged checks that only one run judged neither lower nor raise it.
+  const { baseline: b, candidate: c } = result.comparedOverall;
+  if (b === null || c === null || c >= b - SCORE_EPSILON) return null;
+  const shared = `${result.scoredPairs} ${plural(result.scoredPairs, "case", "cases")} scored in both runs`;
+  return `the overall score over the ${shared} dropped from ${percent(b)} to ${percent(c)}`;
+}
+
 function regressionReason(policy: FailPolicy, result: Comparison): string | null {
   if (policy === "significant" && result.verdict === "regression") return `significant regression, ${result.verdictReason}`;
-  if (policy === "any") {
-    // Any shared case from pass to fail, or a lower overall score, fails; no test is involved.
-    if (result.counts.regressed > 0) return `${result.counts.regressed} case${result.counts.regressed === 1 ? "" : "s"} went from pass to fail`;
-    // Over the checks compared, so judged checks that only one run judged neither lower nor raise it.
-    const { baseline: b, candidate: c } = result.comparedOverall;
-    if (b !== null && c !== null && c < b - SCORE_EPSILON) return "the overall score dropped";
-  }
-  return null;
+  return policy === "any" ? anyReason(result) : null;
 }
 
 /** The first MAX_MISSING_LISTED case ids, quoted, with a count of the rest. */
