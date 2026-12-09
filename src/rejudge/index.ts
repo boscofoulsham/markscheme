@@ -6,6 +6,7 @@
 // checks that the results cover the suite exactly (every case, attempt and check), or rejudge stops.
 
 import { evaluateAssertion, type AssertionContext } from "../assertions.ts";
+import { MAX_OUTPUT_BYTES } from "../runner.ts";
 import type { CalibrationGate } from "../assertions/rubric.ts";
 import { DEFAULT_CONCURRENCY } from "../runner.ts";
 import { mapLimit } from "../util/concurrency.ts";
@@ -43,15 +44,19 @@ export function attemptFailed(check: CheckResult): boolean {
 }
 
 /** The output of one attempt: the stored attempt when the case ran more than once (planCase checked it is there), otherwise the case output. */
-function outputOf(c: CaseResult, attempt: number): { output: string; exitCode: number | null } {
+function outputOf(c: CaseResult, attempt: number): { output: string; exitCode: number | null; truncated: boolean } {
   const stored = c.attempts?.[attempt - 1];
-  return stored === undefined ? { output: c.output, exitCode: c.exitCode } : { output: stored.output, exitCode: stored.exitCode };
+  return stored === undefined
+    ? { output: c.output, exitCode: c.exitCode, truncated: c.outputTruncated === true }
+    : { output: stored.output, exitCode: stored.exitCode, truncated: stored.outputTruncated === true };
 }
 
 /** Judges one rubric check again, with the id and attempt details the runner gives repeated checks. */
 async function judgeAgain(slot: Slot, c: CaseResult, input: string, opts: RejudgeOptions): Promise<CheckResult> {
-  const { output, exitCode } = outputOf(c, slot.attempt);
+  const { output, exitCode, truncated } = outputOf(c, slot.attempt);
   const ctx: AssertionContext = { caseId: c.caseId, index: slot.index, output, exitCode, judge: opts.judge, input };
+  // The runner cut this output, so a rubric cannot judge it whole: the check errors again, as it did in the run.
+  if (truncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
   if (opts.gate !== undefined) ctx.calibration = opts.gate;
   const check = await evaluateAssertion(slot.assertion, ctx);
   if (c.attempts === undefined) return check;

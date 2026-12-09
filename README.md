@@ -615,6 +615,8 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **The review page was tested through its API, not driven in a browser.** The page itself has had less testing than the code behind it.
 - **Synthetic data is easier than real data.** A judge that does well on the bundled example may do worse on yours. Calibrate on your own labels.
 - **pass^k uses k equal to the number of attempts run.** It is not an estimate of pass^k for a larger k.
+- **Output over 10 MB is cut.** markscheme keeps the first 10 MB of an agent's output and records `outputTruncated`. A check whose answer could depend on the missing part reports an error, not a pass: for example `not-contains`, `not-regex`, `no-em-dash`, `equals`, and the JSON, retrieval and rubric checks. A found match still counts.
+- **Your own regex patterns are run as given.** markscheme's built-in text checks scan in linear time, but a pattern you write for `regex` or a JSON schema can still be slow on hostile output.
 - Suites are meant for 10 to 30 cases run by shell command, four at a time, not large matrices.
 - One judge sample per check. LLM judges are noisy; the rubric hash, model and harness version are recorded, but a verdict is not ground truth.
 - The spelling list is curated, not exhaustive. Claim extraction is cue-based and will miss claims without a cue. Handback grading regexes catch the obvious overclaims, not subtle ones.
