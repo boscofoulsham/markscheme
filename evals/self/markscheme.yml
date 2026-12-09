@@ -174,3 +174,22 @@ cases:
         value: "no calibration for this rubric"
       - type: contains
         value: "exit=1"
+
+  # The correction earns its keep: a judge with half the facts passes too little; Rogan-Gladen moves the
+  # estimate towards the hidden truth (0.55, examples/calibration/truth-unlabelled.json) and the interval covers it.
+  - id: calibration-corrects-a-biased-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric-partial.md --verdicts ../../examples/calibration/verdicts-partial.jsonl --out ../../.markscheme/self/cal-partial.json --json 2>/dev/null" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [correctedPassRate]
+          properties:
+            correctedPassRate:
+              type: object
+              required: [observed, corrected, lo, hi]
+              properties:
+                observed: { maximum: 0.4 }
+                corrected: { minimum: 0.5, maximum: 0.7 }
+                lo: { maximum: 0.55 }
+                hi: { minimum: 0.55 }

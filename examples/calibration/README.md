@@ -23,6 +23,7 @@ About 45% of the items have a defect. Some defects are obvious and some are smal
 | `facts.md` | The 30 invented Tickly help facts. |
 | `rubric.md` | One criterion (accuracy) with pass and fail definitions. It includes a copy of the facts, so a judge has what it needs. |
 | `rubric-ungrounded.md` | The same criterion with the facts taken out. A judge using it cannot check what the answers say about Tickly. |
+| `rubric-partial.md` | The same criterion with only the odd-numbered facts (15 of 30), like an incomplete knowledge base. |
 | `generate.mjs` | Builds `items.jsonl`, `labels.jsonl` and `truth-unlabelled.json`. Deterministic: the same seed gives byte-identical files. |
 | `items.jsonl` | 160 items with only `id`, `input` and `output`. This is what a blind judge sees. |
 | `labels.jsonl` | The same 160 items in `markscheme.label/v1` format. The first 100 (`tickly-001` to `tickly-100`) have a label. The last 60 have `label: null`. This is the unlabelled pool. |
@@ -31,6 +32,9 @@ About 45% of the items have a defect. Some defects are obvious and some are smal
 | `verdicts-ungrounded.jsonl` | Judge verdicts recorded with `rubric-ungrounded.md`. 145 unknown, 15 fail, no pass. |
 | `calibration.json` | The report for `rubric.md` and `verdicts.jsonl`. |
 | `calibration-ungrounded.json` | The report for `rubric-ungrounded.md` and `verdicts-ungrounded.jsonl`. |
+| `verdicts-partial.jsonl` | Judge verdicts recorded with `rubric-partial.md`. 45 pass, 115 fail. |
+| `calibration-partial.json` | The report for `rubric-partial.md` and `verdicts-partial.jsonl`. |
+| `recording/` | The prompt each judge session received and the list of item ids in each batch. |
 | `gated.yml` | A suite that shows the CI gate refusing both reports. |
 
 ## Where the verdicts came from
@@ -55,7 +59,9 @@ Both reports use seed 1 and the default split: 20 train, 40 dev and 40 test item
 
 - With the facts, the judge agreed with every label: 22 true passes and 18 true fails on the 40 test items, no errors. The report warns that a perfect score needs independent checking, and that the verdicts came from a file and so cannot show they were made with the few-shot prompt that CI sends.
 - Without the facts, `unknown` counts as a judge fail, so TNR is trivially 1.00 and TPR is 0.00. Kappa is 0.00, which is no better than chance. The corrected pass rate is not computed, because TPR 0.00 plus TNR 1.00 is not above 1, so the verdicts carry no information to correct with.
-- The corrected pass rate of 0.55 matches `truePassRate` in `truth-unlabelled.json`, which is 0.55. The judge's observed pass rate on those 60 items is also 0.55, so the correction had nothing to fix here.
+- The corrected pass rate of 0.55 matches `truePassRate` in `truth-unlabelled.json`, which is 0.55. The judge's observed pass rate on those 60 items is also 0.55, so the correction had nothing to fix here, and this run is not evidence that it works.
+
+**With half the facts** (`calibration-partial.json`), the judge fails many correct answers whose facts it lacks, because the rubric treats an unchecked claim as invented. Test TPR is 0.50 and TNR 1.00 (kappa 0.47); dev TPR is 0.36 and TNR 0.94. On the 60 unlabelled items it passes 0.32, against a true rate of 0.55. Rogan-Gladen corrects 0.32 to 0.63, with a 95% interval of 0.36 to 1.00 that contains the truth. This is the run that tests the correction: it moves a biased estimate a long way towards the truth, and its interval is honestly wide for 40 test items. The self-eval suite checks these bounds on every push.
 
 ## What this does and does not show
 
