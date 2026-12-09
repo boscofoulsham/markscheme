@@ -57,7 +57,8 @@ jobs:
           artifact-name: markscheme-eval
 
   # Judges and gates. Holds the judge key, so it must never run agent code: no command from the repository runs
-  # here. Fork pull requests get no secrets, so there the judged checks are skipped and reported as skipped.
+  # here. Fork pull requests get no secrets, so there the judged checks are skipped. The comparison then fails
+  # under "significant", because a judged regression would not show; set allow-skipped: "true" to accept that.
   judge:
     needs: eval
     runs-on: ubuntu-latest
@@ -84,6 +85,8 @@ jobs:
           mode: rejudge
           config: markscheme.yml
           judge: anthropic:claude-haiku-5-5
+          # The same repeat as the eval job: rejudge refuses results from a run with a different one.
+          repeat: "3"
           # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
           require-judge: ${{ github.event_name == 'push' }}
           # Pull requests: read results.json from the badges branch (a read-only fetch) and compare with it.

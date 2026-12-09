@@ -164,6 +164,7 @@ jobs:
           # A fixture judge that passes every rubric stands in for a real one, so this job needs no key.
           judge: mock:../../evals/self/fixtures/rubric-pass.json
           require-judge: "true"
+          repeat: "2"
           artifact-name: markscheme-template-judged
       - name: Check that every trajectory check was read again from the agent's traces and passed
         env:

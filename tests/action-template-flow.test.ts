@@ -85,7 +85,7 @@ function templateFlow(paths: string[], suitePath = "markscheme.yml") {
   const evalRun = runSuiteStep(evalDir, { MS_MODE: "run", MS_CONFIG: suitePath, MS_DEFER_JUDGE: "true", MS_REPEAT: "2" });
   const judgeDir = checkout(parent, "judge", suitePath);
   carryArtefact(evalDir, judgeDir, paths);
-  const rejudge = runSuiteStep(judgeDir, { MS_MODE: "rejudge", MS_CONFIG: suitePath, MS_JUDGE: FIXTURE_JUDGE, MS_REQUIRE_JUDGE: "true" });
+  const rejudge = runSuiteStep(judgeDir, { MS_MODE: "rejudge", MS_CONFIG: suitePath, MS_JUDGE: FIXTURE_JUDGE, MS_REQUIRE_JUDGE: "true", MS_REPEAT: "2" });
   const results = JSON.parse(readFileSync(join(judgeDir, ".markscheme/results.json"), "utf8")) as RunResult;
   const trajectory = results.cases.flatMap((c) => c.checks).filter((ch) => ch.kind.startsWith("tool-"));
   return { evalDir, evalRun, rejudge, results, trajectory };
