@@ -10,11 +10,15 @@
 // is not a tool call (it keeps its kind) on a span that also has gen_ai.tool.name or a tool span name, a
 // gen_ai.tool.name that is set but cannot be read (even when the span name gives a name), and a gen_ai.tool.name that
 // differs from the name in the span name.
+// An OTLP attribute list that gives one key twice with different values is a contradiction too (the last value is used).
+// tool_call parts in gen_ai.input.messages and gen_ai.output.messages are not counted as calls, but each must match a
+// tool span by gen_ai.tool.call.id, or the load reports it (see links.ts).
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { count, describeValue, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { count, describeValue, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, parseToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import type { MessageToolCall } from "./links.ts";
 
 /** A normalised span and the trace it belongs to. */
 export interface ParsedSpan {
@@ -22,7 +26,12 @@ export interface ParsedSpan {
   span: TraceSpan;
   /** True when the source gave the span its id, so a re-sent copy can be recognised by it. */
   idFromSource?: boolean;
+  /** tool_call parts of the span's input and output messages, which must each match a tool span (see links.ts). */
+  messageToolCalls?: MessageToolCall[];
 }
+
+/** The message attributes whose tool_call parts are checked against the tool spans (see links.ts). */
+const MESSAGE_ATTRIBUTES = ["gen_ai.input.messages", "gen_ai.output.messages"] as const;
 
 /** Longest operation or tool name quoted in a problem. */
 const MAX_QUOTED_NAME = 100;
@@ -204,7 +213,7 @@ export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { s
  * `problems`.
  */
 export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string, problems: string[] = []): ParsedSpan {
-  const attrs = readAttributes(raw.attributes);
+  const attrs = readAttributes(raw.attributes, 0, problems);
   const sourceId = nonEmptyString(raw.span_id ?? raw.spanId);
   const id = sourceId ?? fallbackSpanId;
   const spanName = nonEmptyString(raw.name);
@@ -231,7 +240,39 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   if (toolName !== undefined) span.tool = toolFromAttributes(attrs, toolName);
   const error = errorFrom(attrs["error.type"], raw.status);
   if (error !== null) span.error = error;
-  return { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
+  const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
+  const calls = MESSAGE_ATTRIBUTES.flatMap((attribute) => messageToolCalls(attrs[attribute], attribute, problems));
+  if (calls.length > 0) parsed.messageToolCalls = calls;
+  return parsed;
+}
+
+/**
+ * The tool_call parts of a messages attribute: a list of messages, each with a list of parts, as a JSON string or as
+ * a structured value. A value that cannot be read as such a list is skipped, with a problem when its text mentions
+ * "tool_call", because tool calls in it could then not be checked.
+ */
+function messageToolCalls(value: unknown, attribute: string, problems: string[]): MessageToolCall[] {
+  if (value === undefined || value === null) return [];
+  const parsed = typeof value === "string" ? parseJson(value) : { ok: true as const, value };
+  if (!parsed.ok || !Array.isArray(parsed.value)) {
+    const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+    if (text.includes("tool_call")) problems.push(`${attribute} mentions "tool_call" but is not a list of messages, so its tool calls could not be checked`);
+    return [];
+  }
+  const calls: MessageToolCall[] = [];
+  for (const message of parsed.value) {
+    if (!isRecord(message) || !Array.isArray(message.parts)) continue;
+    for (const part of message.parts) {
+      if (!isRecord(part) || part.type !== "tool_call") continue;
+      const call: MessageToolCall = { attribute };
+      const callId = nonEmptyString(part.id);
+      if (callId !== undefined) call.callId = callId;
+      const name = readToolName(part.name);
+      if (name !== undefined) call.name = name;
+      calls.push(call);
+    }
+  }
+  return calls;
 }
 
 /**
@@ -268,24 +309,40 @@ function errorFrom(errorType: unknown, status: unknown): string | null {
   return null;
 }
 
-/** Attributes as a plain object, from either a plain object or OTLP [{key, value: AnyValue}] pairs. */
-export function readAttributes(v: unknown, depth = 0): JsonRecord {
+/**
+ * Attributes as a plain object, from either a plain object or OTLP [{key, value: AnyValue}] pairs. OTLP forbids a key
+ * twice in one list. When a key comes again with a different value, the last value is used and a message goes into
+ * `problems`, since markscheme cannot tell which value is right. A repeat with the same value is harmless and kept once.
+ */
+export function readAttributes(v: unknown, depth = 0, problems?: string[]): JsonRecord {
   if (isRecord(v)) return v;
   const out: JsonRecord = {};
   if (!Array.isArray(v)) return out;
+  const clashes = new Set<string>();
   for (const kv of v) {
-    if (isRecord(kv) && typeof kv.key === "string") out[kv.key] = anyValue(kv.value, depth);
+    if (!isRecord(kv) || typeof kv.key !== "string") continue;
+    const value = anyValue(kv.value, depth, problems);
+    if (Object.hasOwn(out, kv.key) && !sameValue(out[kv.key], value)) clashes.add(kv.key);
+    out[kv.key] = value;
   }
+  for (const key of clashes) problems?.push(`attribute ${quote(key)} is given more than once with different values, so the last one was used`);
   return out;
+}
+
+/** True when two decoded values are equal. Values nested too deep to compare count as different. */
+function sameValue(a: unknown, b: unknown): boolean {
+  const first = jsonFingerprint(a);
+  return first !== null && first === jsonFingerprint(b);
 }
 
 /**
  * Decodes an OTLP AnyValue: {stringValue}, {intValue} (a decimal string in OTLP/JSON), {doubleValue},
  * {boolValue}, {bytesValue} (base64, kept as text), {arrayValue: {values}} and {kvlistValue: {values}}.
  * An empty or unknown value is null. A list or key-value list nested more than MAX_JSON_DEPTH levels deep becomes
- * TOO_DEEP_MARKER, so a hostile value cannot overflow the stack.
+ * TOO_DEEP_MARKER, so a hostile value cannot overflow the stack. A key-value list that gives a key twice with different
+ * values adds a message to `problems` (see readAttributes).
  */
-export function anyValue(v: unknown, depth = 0): unknown {
+export function anyValue(v: unknown, depth = 0, problems?: string[]): unknown {
   if (!isRecord(v)) return null;
   if (typeof v.stringValue === "string") return v.stringValue;
   const numeric = v.intValue ?? v.doubleValue;
@@ -299,8 +356,8 @@ export function anyValue(v: unknown, depth = 0): unknown {
   if (nested && depth >= MAX_JSON_DEPTH) return TOO_DEEP_MARKER;
   if (isRecord(v.arrayValue)) {
     const values = v.arrayValue.values;
-    return Array.isArray(values) ? values.map((x) => anyValue(x, depth + 1)) : [];
+    return Array.isArray(values) ? values.map((x) => anyValue(x, depth + 1, problems)) : [];
   }
-  if (isRecord(v.kvlistValue)) return readAttributes(v.kvlistValue.values, depth + 1);
+  if (isRecord(v.kvlistValue)) return readAttributes(v.kvlistValue.values, depth + 1, problems);
   return null;
 }

@@ -8,6 +8,12 @@
 //   as cacheWriteTokens and cacheReadTokens, so cost estimates can price them at the cache rates.
 // - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id. A block whose
 //   name is missing, blank or not text counts as a call to UNNAMED_TOOL, with a problem, so tool-not-called cannot pass.
+// - server_tool_use and mcp_tool_use blocks (tools the API runs itself, such as web_search, and MCP connector tools)
+//   are tool calls too, named by the block's name. They ran within the same response: their result is a block in the
+//   same message (web_search_tool_result, mcp_tool_result, ...), paired by tool_use_id, and no user line repeats them.
+// - Subagents: lines with an agentId (Claude Code subagent transcripts) or a parent_tool_use_id (Agent SDK) are read
+//   like any other line, so the subagent's calls and tokens count for the run. A tool_result line whose toolUseResult
+//   is a subagent rollup asks the load to read that subagent's lines too (see links.ts).
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are written by Claude Code, not by the model, so they
 //   give no "llm" span and no tokens. They should hold no tool_use block. If one does, the call is still counted (a
 //   ban or a budget sees it) and a problem is recorded, because markscheme cannot tell whether the tool really ran.
@@ -19,7 +25,13 @@
 
 import type { TraceSpan } from "../types.ts";
 import { addTokens, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_TOKEN_COUNT, nonEmptyString, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import type { TraceLinks } from "./links.ts";
 import type { ParsedSpan } from "./otel.ts";
+
+/** Content block types that are tool calls. */
+const TOOL_USE_TYPES = new Set<unknown>(["tool_use", "server_tool_use", "mcp_tool_use"]);
+/** Result blocks of server_tool_use and mcp_tool_use calls, found in the same assistant message. */
+const SERVER_RESULT_TYPE = /_tool_result$/;
 
 /** True when a parsed JSON line looks like a transcript or stream-json line. */
 export function isTranscriptLine(v: JsonRecord): boolean {
@@ -28,6 +40,9 @@ export function isTranscriptLine(v: JsonRecord): boolean {
 
 export class TranscriptCollector {
   readonly #fallbackTraceId: string;
+  /** The file, as shown in messages. */
+  readonly #label: string;
+  readonly #links: TraceLinks;
   readonly #spans: ParsedSpan[] = [];
   readonly #llmById = new Map<string, TraceSpan>();
   readonly #toolById = new Map<string, TraceSpan>();
@@ -35,8 +50,10 @@ export class TranscriptCollector {
   readonly #toolPrints = new Map<string, string | null>();
   #unnamed = 0;
 
-  constructor(fallbackTraceId: string) {
+  constructor(fallbackTraceId: string, label: string, links: TraceLinks) {
     this.#fallbackTraceId = fallbackTraceId;
+    this.#label = label;
+    this.#links = links;
   }
 
   /** Spans in the order they first appeared. */
@@ -46,9 +63,9 @@ export class TranscriptCollector {
 
   /** Reads one line. Returns problems (empty when the line was used or skipped on purpose). */
   add(line: JsonRecord): string[] {
-    if (line.type === "assistant") return this.#addAssistant(line);
-    if (line.type === "user") return this.#addUser(line);
-    return [];
+    if (line.type !== "assistant" && line.type !== "user") return [];
+    this.#links.sawSubagentLine(nonEmptyString(line.agentId), nonEmptyString(line.parent_tool_use_id));
+    return line.type === "assistant" ? this.#addAssistant(line) : this.#addUser(line);
   }
 
   #addAssistant(line: JsonRecord): string[] {
@@ -56,7 +73,8 @@ export class TranscriptCollector {
     const notModel = notModelCall(line);
     if (!isRecord(message)) return notModel === undefined ? ["assistant line has no message object"] : [];
     const ts = isoToMs(line.timestamp);
-    const toolUses = Array.isArray(message.content) ? message.content.filter((b): b is JsonRecord => isRecord(b) && b.type === "tool_use") : [];
+    const blocks = Array.isArray(message.content) ? message.content.filter(isRecord) : [];
+    const toolUses = blocks.filter((b) => TOOL_USE_TYPES.has(b.type));
     if (notModel !== undefined) return this.#addNotModelToolUses(notModel, toolUses, line, ts);
     const problems: string[] = [];
     const sourceId = nonEmptyString(message.id) ?? nonEmptyString(line.uuid);
@@ -64,7 +82,23 @@ export class TranscriptCollector {
     const llm = this.#llmSpan(messageId, sourceId !== undefined, message, line, ts);
     if (isRecord(message.usage)) setUsage(llm, message.usage, problems);
     for (const block of toolUses) this.#addToolUse(block, messageId, line, ts, problems);
+    for (const block of blocks) if (typeof block.type === "string" && SERVER_RESULT_TYPE.test(block.type)) this.#addServerResult(block, ts, problems);
     return problems;
+  }
+
+  /** Pairs a server tool's result block (in the assistant message) with its server_tool_use or mcp_tool_use call. */
+  #addServerResult(block: JsonRecord, ts: number | null, problems: string[]): void {
+    const id = nonEmptyString(block.tool_use_id);
+    const span = id === undefined ? undefined : this.#toolById.get(id);
+    if (span === undefined || span.tool === undefined) {
+      problems.push(`${String(block.type)} for unknown tool_use id ${JSON.stringify(truncateText(id ?? "", 80))} was ignored`);
+      return;
+    }
+    if (ts !== null) span.endMs = ts;
+    const text = contentText(block.content);
+    span.tool.result = resultText(text);
+    const failed = serverToolError(block);
+    if (failed !== undefined) span.error = failed;
   }
 
   /**
@@ -128,6 +162,7 @@ export class TranscriptCollector {
     if (!Array.isArray(content)) return [];
     const ts = isoToMs(line.timestamp);
     const problems: string[] = [];
+    const rollup = subagentRollup(line.toolUseResult ?? line.tool_use_result);
     for (const block of content) {
       if (!isRecord(block) || block.type !== "tool_result") continue;
       const id = nonEmptyString(block.tool_use_id);
@@ -140,6 +175,7 @@ export class TranscriptCollector {
       const text = contentText(block.content);
       span.tool.result = resultText(text);
       if (block.is_error === true) span.error = text === "" ? "tool error" : truncateText(text);
+      if (rollup !== undefined) this.#links.expectSubagent({ file: this.#label, toolUseId: span.tool.callId ?? span.id, toolName: span.tool.name, ...rollup });
     }
     return problems;
   }
@@ -147,6 +183,27 @@ export class TranscriptCollector {
   #traceId(line: JsonRecord): string {
     return nonEmptyString(line.sessionId) ?? nonEmptyString(line.session_id) ?? this.#fallbackTraceId;
   }
+}
+
+/**
+ * The agentId of a subagent rollup (the toolUseResult of a Task or Agent call), or undefined when `v` is not one. A
+ * rollup is an object with an agentId, a totalToolUseCount or a totalTokens. The agentId may be missing.
+ */
+function subagentRollup(v: unknown): { agentId?: string } | undefined {
+  if (!isRecord(v)) return undefined;
+  const agentId = nonEmptyString(v.agentId);
+  if (agentId !== undefined) return { agentId };
+  return typeof v.totalToolUseCount === "number" || typeof v.totalTokens === "number" ? {} : undefined;
+}
+
+/** The error of a server tool's result block: is_error, or a content object whose type ends in "_error". */
+function serverToolError(block: JsonRecord): string | undefined {
+  const content = block.content;
+  const contentType = isRecord(content) ? nonEmptyString(content.type) : undefined;
+  if (isRecord(content) && contentType?.endsWith("_error") === true) return nonEmptyString(content.error_code) ?? contentType;
+  if (block.is_error !== true) return undefined;
+  const text = contentText(content);
+  return text === "" ? "tool error" : truncateText(text);
 }
 
 /** What makes a line not a model call, worded to start a problem, or undefined for a model call. */

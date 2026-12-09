@@ -23,6 +23,16 @@
 //
 // Tool arguments nested more than MAX_JSON_DEPTH levels deep are never compared or validated: a check that would need
 // to (tool-called or tool-not-called with args, tool-args, no-loop) returns an error instead.
+//
+// A tool call can have no recorded arguments (gen_ai.tool.call.arguments is opt-in in OTel). Its arguments are unknown,
+// not empty, so they never decide a verdict either way:
+// - tool-not-called with args fails on a call whose recorded arguments match, and otherwise is an error while any call
+//   of that name has none ("arguments not recorded, so it cannot be ruled out");
+// - tool-called with args counts only the calls whose recorded arguments match, and is an error when the calls without
+//   arguments could change the verdict (too few matches without them, or a max they could push it over);
+// - tool-args fails on a call with invalid recorded arguments, and otherwise is an error while a call has none;
+// - no-loop groups only the calls with recorded arguments. It is an error when the calls of one tool without arguments
+//   could make a loop with its largest group, and otherwise the verdict stands with a note that they were left out.
 
 import type { AssertionContext } from "../assertions.ts";
 import { cacheOf, spanTiming } from "../reliability/index.ts";
@@ -363,30 +373,64 @@ const num = (n: number): string => n.toLocaleString("en-GB");
 
 // --- tool checks -------------------------------------------------------------
 
+/** Calls that match by name, split by whether their arguments were recorded. */
+interface ArgsSplit {
+  recorded: ToolCall[];
+  unrecorded: ToolCall[];
+}
+
+/** Splits calls by whether their arguments were recorded. Without `args` to compare, every call counts as recorded. */
+function splitByArgs(calls: ToolCall[], args: JsonRecord | undefined): ArgsSplit {
+  if (args === undefined) return { recorded: calls, unrecorded: [] };
+  return { recorded: calls.filter((c) => c.tool.args !== undefined), unrecorded: calls.filter((c) => c.tool.args === undefined) };
+}
+
+const callsText = (n: number): string => `${n} ${n === 1 ? "call" : "calls"}`;
+
+/** The part of a message that says how many calls had no recorded arguments. */
+function unrecordedText(n: number, name: NamePattern): string {
+  return `${callsText(n)} to ${name} ${n === 1 ? "has" : "have"} no recorded arguments`;
+}
+
 function toolCalled(spec: Extract<Spec, { type: "tool-called" }>, t: Trajectory): Verdict {
   const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
   const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
   if (deep !== null) return deep;
-  const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
+  const split = splitByArgs(byName, spec.args);
+  const matched = spec.args === undefined ? byName : split.recorded.filter((c) => argsMatch(spec.args, c.tool.args));
   const n = matched.length;
+  const unknown = split.unrecorded.length;
   const needed = spec.max === undefined ? `needed at least ${spec.min}` : spec.min === spec.max ? `needed exactly ${spec.min}` : `needed ${spec.min} to ${spec.max}`;
   const withArgs = spec.args === undefined ? "" : " with matching args";
-  const otherArgs = spec.args !== undefined && byName.length > n ? `; ${byName.length - n} other ${byName.length - n === 1 ? "call" : "calls"} had different args` : "";
+  const others = split.recorded.length - n;
+  const otherArgs = others > 0 ? `; ${others} other ${others === 1 ? "call" : "calls"} had different args` : "";
   const message = `called ${spec.name}${withArgs} ${times(n)} (${needed}${otherArgs})`;
-  const details = { ...callNames(t.tools), matched: n, min: spec.min, ...(spec.max !== undefined ? { max: spec.max } : {}), ...(spec.args ? { args: spec.args } : {}) };
-  return verdict(n >= spec.min && (spec.max === undefined || n <= spec.max), message, message, details);
+  const details = { ...callNames(t.tools), matched: n, min: spec.min, ...(spec.max !== undefined ? { max: spec.max } : {}), ...(spec.args ? { args: spec.args } : {}), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  const tooMany = spec.max !== undefined && n > spec.max;
+  const surelyTooFew = n + unknown < spec.min;
+  const surelyWithin = n >= spec.min && (spec.max === undefined || n + unknown <= spec.max);
+  if (unknown === 0 || tooMany || surelyTooFew || surelyWithin) {
+    const note = unknown > 0 ? `; ${unrecordedText(unknown, spec.name)}, which could not change this` : "";
+    return verdict(!tooMany && !surelyTooFew, message + note, message + note, details);
+  }
+  return error(`${message}, but ${unrecordedText(unknown, spec.name)}, so whether they match cannot be checked`, details);
 }
 
 function toolNotCalled(spec: Extract<Spec, { type: "tool-not-called" }>, t: Trajectory): Verdict {
   const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
   const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
   if (deep !== null) return deep;
-  const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
+  const split = splitByArgs(byName, spec.args);
+  const matched = spec.args === undefined ? byName : split.recorded.filter((c) => argsMatch(spec.args, c.tool.args));
+  const unknown = split.unrecorded.length;
   const withArgs = spec.args === undefined ? "" : " with those args";
-  const details = { ...callNames(t.tools), matched: matched.length, ...(spec.args ? { args: spec.args } : {}) };
-  if (matched.length === 0) return pass(`${spec.name} was not called${withArgs}`, details);
-  const names = spec.name.endsWith("*") ? ` (${[...new Set(matched.map((c) => c.tool.name))].join(", ")})` : "";
-  return fail(`called ${spec.name}${withArgs} ${times(matched.length)}${names}, but it must not be called`, details);
+  const details = { ...callNames(t.tools), matched: matched.length, ...(spec.args ? { args: spec.args } : {}), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  if (matched.length > 0) {
+    const names = spec.name.endsWith("*") ? ` (${[...new Set(matched.map((c) => c.tool.name))].join(", ")})` : "";
+    return fail(`called ${spec.name}${withArgs} ${times(matched.length)}${names}, but it must not be called`, details);
+  }
+  if (unknown > 0) return error(`${unrecordedText(unknown, spec.name)}, so a call with those args cannot be ruled out`, details);
+  return pass(`${spec.name} was not called${withArgs}`, details);
 }
 
 function toolOrder(names: readonly NamePattern[], t: Trajectory): Verdict {
@@ -410,13 +454,19 @@ function toolArgs(name: NamePattern, schema: JsonSchema, t: Trajectory, validate
   const deep = tooDeepArgs(calls, ` to ${name}`, "validated");
   if (deep !== null) return deep;
   const invalid = calls
-    .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, errors: validate(c.tool.args ?? null, schema) }))
+    .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, args: c.tool.args }))
+    .filter((r) => r.args !== undefined)
+    .map(({ index, callId, args }) => ({ index, callId, errors: validate(args, schema) }))
     .filter((r) => r.errors.length > 0);
-  const details = { calls: calls.length, invalidCount: invalid.length, invalid: invalid.slice(0, MAX_DETAIL_CALLS) };
-  if (invalid.length === 0) return pass(`${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}, all with valid args`, details);
-  const first = invalid[0] as (typeof invalid)[number];
-  const subject = `${invalid.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name} ${invalid.length === 1 ? "has" : "have"}`;
-  return fail(`${subject} invalid args: ${first.errors.slice(0, 2).join("; ")}`, details);
+  const unknown = calls.filter((c) => c.tool.args === undefined).length;
+  const details = { calls: calls.length, invalidCount: invalid.length, invalid: invalid.slice(0, MAX_DETAIL_CALLS), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  if (invalid.length > 0) {
+    const first = invalid[0] as (typeof invalid)[number];
+    const subject = `${invalid.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name} ${invalid.length === 1 ? "has" : "have"}`;
+    return fail(`${subject} invalid args: ${first.errors.slice(0, 2).join("; ")}`, details);
+  }
+  if (unknown > 0) return error(`${unrecordedText(unknown, name)}, so ${unknown === 1 ? "it" : "they"} cannot be validated`, details);
+  return pass(`${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}, all with valid args`, details);
 }
 
 // --- budgets -----------------------------------------------------------------
@@ -543,20 +593,35 @@ function noLoop(limit: number, t: Trajectory): Verdict {
   const deep = tooDeepArgs(t.tools, "", "compared");
   if (deep !== null) return deep;
   const counts = new Map<string, { name: string; args: unknown; count: number }>();
+  const unrecorded = new Map<string, number>();
   for (const c of t.tools) {
-    const key = `${c.tool.name}\u0000${canonicalJson(c.tool.args ?? null)}`;
-    const entry = counts.get(key) ?? { name: c.tool.name, args: c.tool.args ?? null, count: 0 };
+    if (c.tool.args === undefined) {
+      unrecorded.set(c.tool.name, (unrecorded.get(c.tool.name) ?? 0) + 1);
+      continue;
+    }
+    const key = `${c.tool.name}\u0000${canonicalJson(c.tool.args)}`;
+    const entry = counts.get(key) ?? { name: c.tool.name, args: c.tool.args, count: 0 };
     entry.count += 1;
     counts.set(key, entry);
   }
   const ranked = [...counts.values()].sort((a, b) => b.count - a.count);
   const loops = ranked.filter((r) => r.count >= limit);
   const most = ranked[0]?.count ?? 0;
-  const details = { limit, loops, mostRepeats: most };
-  if (loops.length === 0) return pass(`no tool called ${limit} or more times with the same args (most: ${most})`, details);
-  const top = loops[0] as (typeof loops)[number];
-  const others = loops.length > 1 ? ` (+${loops.length - 1} more)` : "";
-  return fail(`${top.name} called ${times(top.count)} with the same args (limit: fewer than ${limit})${others}`, details);
+  const leftOut = [...unrecorded.values()].reduce((a, b) => a + b, 0);
+  const details = { limit, loops, mostRepeats: most, ...(leftOut > 0 ? { unrecordedArgs: Object.fromEntries(unrecorded) } : {}) };
+  if (loops.length > 0) {
+    const top = loops[0] as (typeof loops)[number];
+    const others = loops.length > 1 ? ` (+${loops.length - 1} more)` : "";
+    return fail(`${top.name} called ${times(top.count)} with the same args (limit: fewer than ${limit})${others}`, details);
+  }
+  // A tool whose calls without arguments, added to its largest group of equal arguments, reach the limit could loop.
+  const possible = [...unrecorded].filter(([name, n]) => n + Math.max(0, ...ranked.filter((r) => r.name === name).map((r) => r.count)) >= limit);
+  if (possible.length > 0) {
+    const [name, n] = possible[0] as [string, number];
+    return error(`${unrecordedText(n, name)}, so a loop of ${limit} or more calls with the same args cannot be ruled out`, details);
+  }
+  const note = leftOut > 0 ? `; ${callsText(leftOut)} with no recorded arguments left out, too few to make a loop` : "";
+  return pass(`no tool called ${limit} or more times with the same args (most: ${most}${note})`, details);
 }
 
 interface UnhandledError {

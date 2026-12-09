@@ -331,9 +331,11 @@ describe("evaluateTrajectory", () => {
       expect(await run("no-loop", 2, [booking()])).toMatchObject({ status: "pass", message: "no tool called 2 or more times with the same args (most: 1)" });
     });
 
-    it("treats calls without args as the same args", async () => {
+    it("treats calls without recorded args as unknown, never as the same args", async () => {
       const t = trace([tool("ping", 1), tool("ping", 2)]);
-      expect(await run("no-loop", 2, [t])).toMatchObject({ status: "fail", message: "ping called 2 times with the same args (limit: fewer than 2)" });
+      expect(await run("no-loop", 2, [t])).toMatchObject({ status: "error", message: "2 calls to ping have no recorded arguments, so a loop of 2 or more calls with the same args cannot be ruled out" });
+      const recorded = trace([tool("ping", 1, {}), tool("ping", 2, {})]);
+      expect(await run("no-loop", 2, [recorded])).toMatchObject({ status: "fail", message: "ping called 2 times with the same args (limit: fewer than 2)" });
     });
   });
 

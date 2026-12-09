@@ -116,7 +116,7 @@ describe("1. unreadable trace lines never let a hard-rule check pass", () => {
     ["latency-budget from traces, over", "latency-budget", 1, () => [booking()], {}, "fail"],
     ["latency-budget from the command, over", "latency-budget", 1, () => [trace([tool("x", null)])], { durationMs: 500 }, "error"],
     ["no-loop, no loop", "no-loop", undefined, () => [booking()], {}, "error"],
-    ["no-loop, a loop", "no-loop", 2, () => [trace([tool("ping", 1), tool("ping", 2)])], {}, "fail"],
+    ["no-loop, a loop", "no-loop", 2, () => [trace([tool("ping", 1, {}), tool("ping", 2, {})])], {}, "fail"],
     ["no-error-unhandled, no errors", "no-error-unhandled", undefined, () => [booking()], {}, "error"],
     ["no-error-unhandled, an unhandled error", "no-error-unhandled", undefined, () => [trace([llm(0), tool("x", 1, {}, { error: "boom" })])], {}, "error"],
   ];
