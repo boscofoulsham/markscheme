@@ -1,3 +1,4 @@
+/* global console */
 // Builds the synthetic Tickly calibration dataset. Deterministic: same seed, same bytes.
 // Run: node examples/calibration/generate.mjs
 import { writeFileSync, readFileSync } from "node:fs";
