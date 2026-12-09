@@ -46,6 +46,8 @@ export interface AxialCoding {
   unassigned: { count: number; ids: string[]; examples: TaxonomyExample[] };
   /** Ids in the answer that match no note, plus modes and repeat assignments dropped. They are not counted. */
   dropped: { unknownIds: number; repeatIds: number; extraModes: number };
+  /** Modes in the answer with no usable note id (all invented or repeated). They take no `--max-modes` slot. */
+  emptyModes: number;
 }
 
 export type AxialOutcome = { status: "ok"; coding: AxialCoding } | { status: "skipped"; reason: string };
@@ -130,33 +132,58 @@ interface Draft {
   notes: Note[];
 }
 
-/** Maps handles back to notes. Unknown handles and handles already used by an earlier mode are dropped and counted. */
-function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly Note[], maxModes: number): { drafts: Draft[]; used: Set<string>; dropped: AxialCoding["dropped"] } {
+interface Assignment {
+  drafts: Draft[];
+  used: Set<string>;
+  dropped: AxialCoding["dropped"];
+  /** Modes in the answer that had no note id that could be used. They take no slot. */
+  emptyModes: number;
+}
+
+/**
+ * Maps handles back to notes. Unknown handles and handles already used by an earlier mode are dropped and counted.
+ * Only a mode with at least one usable note takes one of the `maxModes` slots, so a mode made of invented or
+ * repeated ids cannot push out a real one. A mode over the limit leaves its notes unassigned.
+ */
+function assign(modes: z.infer<typeof answerSchema>["modes"], notes: readonly Note[], maxModes: number): Assignment {
   const byHandle = new Map(notes.map((n) => [n.handle, n]));
   const used = new Set<string>();
   const drafts = new Map<string, Draft>();
   const dropped = { unknownIds: 0, repeatIds: 0, extraModes: 0 };
+  let emptyModes = 0;
   for (const mode of modes) {
     const name = cleanLine(mode.name, MAX_NAME_CHARS);
     if (name === "") continue;
     const key = name.toLowerCase();
+    const accepted: Note[] = [];
+    let unknown = 0;
+    let repeat = 0;
+    for (const handle of mode.ids) {
+      const note = byHandle.get(bareHandle(handle));
+      if (note === undefined) unknown += 1;
+      else if (used.has(note.handle) || accepted.includes(note)) repeat += 1;
+      else accepted.push(note);
+    }
+    if (accepted.length === 0) {
+      emptyModes += 1;
+      dropped.unknownIds += unknown;
+      dropped.repeatIds += repeat;
+      continue;
+    }
     if (!drafts.has(key) && drafts.size >= maxModes) {
       dropped.extraModes += 1;
       continue;
     }
+    dropped.unknownIds += unknown;
+    dropped.repeatIds += repeat;
     const draft = drafts.get(key) ?? { name, definition: cleanLine(mode.definition, MAX_DEFINITION_CHARS), notes: [] };
-    for (const handle of mode.ids) {
-      const note = byHandle.get(bareHandle(handle));
-      if (note === undefined) dropped.unknownIds += 1;
-      else if (used.has(note.handle)) dropped.repeatIds += 1;
-      else {
-        used.add(note.handle);
-        draft.notes.push(note);
-      }
+    for (const note of accepted) {
+      used.add(note.handle);
+      draft.notes.push(note);
     }
     drafts.set(key, draft);
   }
-  return { drafts: [...drafts.values()].filter((d) => d.notes.length > 0), used, dropped };
+  return { drafts: [...drafts.values()], used, dropped, emptyModes };
 }
 
 /**
@@ -180,7 +207,7 @@ export async function axialCode(records: readonly LabelRecord[], judge: Judge, m
   const parsed = answerSchema.safeParse(response.output);
   if (!parsed.success) return { status: "skipped", reason: `judge ${judge.id} gave an answer that does not match the axial coding schema` };
 
-  const { drafts, used, dropped } = assign(parsed.data.modes, notes, maxModes);
+  const { drafts, used, dropped, emptyModes } = assign(parsed.data.modes, notes, maxModes);
   const modes: AxialMode[] = drafts
     .map((d) => ({
       name: d.name,
@@ -203,6 +230,7 @@ export async function axialCode(records: readonly LabelRecord[], judge: Judge, m
       modes,
       unassigned: { count: left.length, ids: left.map((n) => n.id), examples: left.slice(0, EXAMPLES_PER_MODE).map(exampleOf) },
       dropped,
+      emptyModes,
     },
   };
 }
@@ -226,5 +254,6 @@ export function renderAxial(c: AxialCoding): string {
   if (left > 0) lines.push("", `${left} failed item${left === 1 ? " was" : "s were"} not sent (${c.notSent.noText} without notes, ${c.notSent.overCap} over the cap of ${MAX_NOTES}).`);
   const bad = c.dropped.unknownIds + c.dropped.repeatIds + c.dropped.extraModes;
   if (bad > 0) lines.push(`Ignored from the answer: ${c.dropped.unknownIds} unknown id${c.dropped.unknownIds === 1 ? "" : "s"}, ${c.dropped.repeatIds} repeat, ${c.dropped.extraModes} mode${c.dropped.extraModes === 1 ? "" : "s"} over --max-modes.`);
+  if (c.emptyModes > 0) lines.push(`${c.emptyModes} mode${c.emptyModes === 1 ? "" : "s"} with no valid note ids dropped.`);
   return `${lines.join("\n")}\n`;
 }
