@@ -86,9 +86,9 @@ describe("classify", () => {
     expect(classify(null, o(1, true))).toBe("added");
     expect(classify(o(1, true), null)).toBe("removed");
   });
-  it("ignores score changes below 1e-9 and unscored cases", () => {
+  it("ignores score changes below 1e-9 and marks cases with no score as unscored", () => {
     expect(classify(o(0.5, false), o(0.5 + 1e-12, false))).toBe("same");
-    expect(classify(o(null, false), o(null, false))).toBe("same");
+    expect(classify(o(null, false), o(null, false))).toBe("unscored");
   });
 });
 
@@ -99,7 +99,7 @@ describe("compareRuns", () => {
     expect(r.mcnemar).toMatchObject({ b: 6, c: 0, method: "exact" });
     expect(r.mcnemar.pValue).toBeCloseTo(0.03125, 10);
     expect(r.verdict).toBe("regression");
-    expect(r.verdictReason).toContain("McNemar");
+    expect(r.verdictReason).toContain("sign-flip test on case scores gave p = 0.0313");
   });
   it("gives exact p of about 0.0703 for seven regressions and one fix", () => {
     const base = runOf(Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`c${i}`, i !== 20])));
@@ -123,14 +123,15 @@ describe("compareRuns", () => {
     expect(r.verdict).toBe("improvement");
     expect(r.bootstrap.meanDiff).toBeGreaterThan(0);
   });
-  it("can trigger on the bootstrap alone when scores move but pass status does not", () => {
+  it("can find a regression in scores when pass status does not change", () => {
     const scored = (score: number): CaseResult => ({ ...theCase("x", ["pass"]), checks: [{ ...chk("fail"), score }] });
     const mk = (score: number) => baseRun({ cases: Array.from({ length: 12 }, (_, i) => ({ ...scored(score), caseId: `c${i}` })) });
     const r = compareRuns(mk(0.6), mk(0.3), opts);
     expect(r.mcnemar.b + r.mcnemar.c).toBe(0);
     expect(r.counts.worsened).toBe(12);
     expect(r.verdict).toBe("regression");
-    expect(r.verdictReason).toContain("bootstrap");
+    // Twelve differences of -0.3: exact two-sided sign-flip p = 2 / 2^12.
+    expect(r.signFlip.pTwoSided).toBe(2 / 4096);
   });
   it("says no significant change when nothing differs", () => {
     const { base, cand } = pair(0, 0, 12);
@@ -210,7 +211,8 @@ describe("markdown", () => {
     expect(md).toContain("c = 1");
     expect(md).toContain("method exact binomial");
     expect(md).toContain("mean difference");
-    expect(md).toContain("95% interval");
+    expect(md).toContain("95% bootstrap interval for the mean score difference");
+    expect(md).toContain("It is not the test.");
     expect(md).not.toContain("\u2014");
   });
   it("escapes pipes in case ids and says when nothing changed", () => {

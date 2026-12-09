@@ -122,6 +122,8 @@
   },
   "warnings": [
     "TPR and TNR of 1.00 on 40 test items: check the labels and the verdicts were produced independently",
+    "test TPR is 1.00 (22 of 22 human passes), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TPR and is too narrow",
+    "test TNR is 1.00 (18 of 18 human fails), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TNR and is too narrow",
     "verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends"
   ]
 }

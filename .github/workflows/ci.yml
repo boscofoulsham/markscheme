@@ -111,6 +111,7 @@ jobs:
           export SOURCE_DATE_EPOCH=1796817600
           node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
           node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out examples/calibration/calibration-partial.json
           git diff --exit-code -- examples/
 
   docs-copy:

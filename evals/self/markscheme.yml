@@ -79,7 +79,7 @@ cases:
     vars: { cmd: "node ../../src/cli.ts compare ../../examples/compare/baseline.json ../../examples/compare/candidate.json --fail-on-regression significant; echo \"exit=$?\"" }
     assert:
       - type: contains
-        value: "**Verdict: no significant change.**"
+        value: "**Verdict: no significant change.** The paired sign-flip test on case scores gave p = 0.1826 (two-sided, 11 cases changed score), not below alpha 0.05."
       - type: contains
         value: "exit=0"
 
@@ -89,7 +89,7 @@ cases:
       - type: contains
         value: "**Verdict: regression.**"
       - type: contains
-        value: "c = 0 (failed in the baseline, passed in the candidate), p = 0.002, method exact binomial"
+        value: "The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100."
       - type: contains
         value: "exit=1"
 
@@ -174,3 +174,22 @@ cases:
         value: "no calibration for this rubric"
       - type: contains
         value: "exit=1"
+
+  # The correction earns its keep: a judge with half the facts passes too little; Rogan-Gladen moves the
+  # estimate towards the hidden truth (0.55, examples/calibration/truth-unlabelled.json) and the interval covers it.
+  - id: calibration-corrects-a-biased-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric-partial.md --verdicts ../../examples/calibration/verdicts-partial.jsonl --out ../../.markscheme/self/cal-partial.json --json 2>/dev/null" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [correctedPassRate]
+          properties:
+            correctedPassRate:
+              type: object
+              required: [observed, corrected, lo, hi]
+              properties:
+                observed: { maximum: 0.4 }
+                corrected: { minimum: 0.5, maximum: 0.7 }
+                lo: { maximum: 0.55 }
+                hi: { minimum: 0.55 }

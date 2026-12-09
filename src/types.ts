@@ -268,6 +268,8 @@ export interface CaseReliability {
   meanScore: number | null;
   /** Sample variance of attempt scores (n - 1 denominator); null when n < 2. */
   scoreVariance: number | null;
+  /** Attempts left out because no check ran in them (for example a judge-only case with no key). */
+  skippedAttempts?: number;
 }
 
 export interface SuiteReliability {
@@ -284,6 +286,10 @@ export interface SuiteReliability {
   usage: Usage;
   /** Mean per attempt. */
   perAttempt: { costUsd: number | null; latencyMs: number; inputTokens: number; outputTokens: number };
+  /** Interval for the pass rate that accounts for attempts of one case being alike (resamples whole cases). */
+  passRateInterval?: { lo: number; hi: number; method: "case-bootstrap" };
+  /** Attempts left out because no check ran in them. */
+  skippedAttempts?: number;
 }
 
 export interface RunResult {

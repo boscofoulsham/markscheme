@@ -1,6 +1,8 @@
 // Pass rates: Wilson intervals, binomial coefficients, pass@k and pass^k.
 
-import { requireInteger } from "./validate.ts";
+import type { Rng } from "./rng.ts";
+import { percentileInterval } from "./descriptive.ts";
+import { bootstrapSettings, randomIndex, requireInteger } from "./validate.ts";
 
 /**
  * Wilson score interval for successes out of n. z defaults to 1.959964 (95%). n = 0 gives { p: 0, lo: 0, hi: 1 }.
@@ -68,4 +70,47 @@ export function passHatK(n: number, c: number, k: number): number {
   let allPass = 1;
   for (let i = 0; i < k; i++) allPass *= (c - i) / (n - i);
   return allPass;
+}
+
+/** Pass count and attempt count for one cluster, for example one case with repeated attempts. */
+export interface ClusterCount {
+  passes: number;
+  n: number;
+}
+
+function pooledRate(clusters: readonly ClusterCount[], pick: (i: number) => number): number {
+  let passes = 0;
+  let n = 0;
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[pick(i)] as ClusterCount;
+    passes += c.passes;
+    n += c.n;
+  }
+  return passes / n;
+}
+
+/**
+ * Pooled pass rate (all passes over all attempts) with a percentile bootstrap interval that resamples whole
+ * clusters with replacement. Attempts of one case tend to pass or fail together, so treating them as independent
+ * (as a Wilson interval on all attempts does) gives an interval that is too narrow for the rate on cases like these;
+ * resampling cases keeps that correlation.
+ *
+ * Each of B iterations (default 2000) draws as many clusters as there are, with replacement, and records the pooled
+ * rate of the draw. lo and hi are the alpha / 2 and 1 - alpha / 2 quantiles (default alpha 0.05). rng defaults to
+ * seededRng(1). With few clusters a percentile bootstrap is itself too narrow, and when every cluster has the same
+ * rate the interval has zero width; callers should not show it alone (see suiteReliability).
+ * Needs at least one cluster, each with integers n >= 1 and 0 <= passes <= n (RangeError otherwise).
+ */
+export function clusteredPassRate(
+  clusters: readonly ClusterCount[],
+  opts: { iterations?: number; alpha?: number; rng?: Rng } = {},
+): { p: number; lo: number; hi: number; iterations: number } {
+  if (clusters.length === 0) throw new RangeError("clusteredPassRate needs at least one cluster");
+  for (const c of clusters) {
+    requireInteger("n", c.n, 1);
+    requireInteger("passes", c.passes, 0, c.n);
+  }
+  const { iterations, alpha, rng } = bootstrapSettings(opts, 2000);
+  const rates = Array.from({ length: iterations }, () => pooledRate(clusters, () => randomIndex(rng, clusters.length)));
+  return { p: pooledRate(clusters, (i) => i), ...percentileInterval(rates, alpha), iterations };
 }

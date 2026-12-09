@@ -134,11 +134,16 @@ describe("correctedPassRate", () => {
   });
 
   it("counts dropped iterations and gives a null interval when all are dropped", () => {
-    // An rng stuck at 0 always draws the first pair (a human pass), so every resample has no human fails.
-    const result = correctedPassRate({
-      testPairs: judgyPairs, unlabelledPreds: judgyUnlabelled, iterations: 50, rng: () => 0,
-    });
-    expect(result).toMatchObject({ corrected: expect.closeTo(0.75, 10), lo: null, hi: null, iterations: 50, dropped: 50 });
+    // Resampling is within each human label. An rng stuck at 0 always draws the first human pass (judged fail) and
+    // the first human fail (judged pass), so every resample has TPR 0 and TNR 0 and the correction is undefined.
+    const testPairs = [
+      { truth: true, pred: false }, { truth: false, pred: true },
+      { truth: true, pred: true }, { truth: true, pred: true }, { truth: false, pred: false }, { truth: false, pred: false },
+    ];
+    const result = correctedPassRate({ testPairs, unlabelledPreds: judgyUnlabelled, iterations: 50, rng: () => 0 });
+    expect(result).toMatchObject({ lo: null, hi: null, iterations: 50, dropped: 50 });
+    // Full test split: TPR = TNR = 2/3; p_obs = 5/8, so (5/8 + 2/3 - 1) / (1/3) = 0.875.
+    expect(result.corrected).toBeCloseTo(0.875, 10);
   });
 
   it("rejects empty verdicts and bad settings", () => {

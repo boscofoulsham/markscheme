@@ -85,17 +85,17 @@ describe("loadCalibrationGate", () => {
     const low = dirWith({ "c.json": report({}, { tpr: 0.7142857, tnr: 0.95 }) });
     expect(loadCalibrationGate({ path: "c.json", minTpr: 0.8, minTnr: 0.8 }, low).check({ text: RUBRIC }, HAIKU)).toEqual({
       ok: false,
-      reason: "calibration below threshold: test TPR 0.71 is under 0.80",
+      reason: "calibration below threshold: test TPR 0.71 is under 0.80 (test split: 20 passes, 20 fails)",
     });
     expect(loadCalibrationGate({ path: "c.json", minTnr: 0.96 }, low).check({ text: RUBRIC }, HAIKU)).toEqual({
       ok: false,
-      reason: "calibration below threshold: test TNR 0.95 is under 0.96",
+      reason: "calibration below threshold: test TNR 0.95 is under 0.96 (test split: 20 passes, 20 fails)",
     });
     expect(loadCalibrationGate({ path: "c.json" }, low).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
     const undefinedTnr = dirWith({ "c.json": report({}, { tnr: null }) });
     expect(loadCalibrationGate({ path: "c.json", minTnr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual({
       ok: false,
-      reason: "calibration below threshold: test TNR is undefined (no human fails in the test split), minimum 0.50",
+      reason: "calibration below threshold: test TNR is undefined (no human fails in the test split), minimum 0.50 (test split: 20 passes, 20 fails)",
     });
     expect(loadCalibrationGate({ path: "c.json", minTpr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
   });
@@ -232,7 +232,7 @@ describe("llm-rubric with a calibration gate", () => {
   it("errors without calling the judge when the gate refuses", async () => {
     const refusals: Array<[CalibrationGate, string, string]> = [
       [gate(), "anthropic:claude-sonnet-5-5", "stale: calibrated with judge anthropic:claude-haiku-5-5, running anthropic:claude-sonnet-5-5"],
-      [gate(undefined, report({}, { tnr: 0.5 })), HAIKU, "calibration below threshold: test TNR 0.50 is under 0.80"],
+      [gate(undefined, report({}, { tnr: 0.5 })), HAIKU, "calibration below threshold: test TNR 0.50 is under 0.80 (test split: 20 passes, 20 fails)"],
       [gate(undefined, report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") } })), HAIKU, "no calibration for this rubric"],
       [loadCalibrationGate({ path: "missing.json" }, dirWith({})), HAIKU, "cannot read calibration missing.json (ENOENT)"],
     ];

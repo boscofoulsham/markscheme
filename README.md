@@ -22,13 +22,13 @@ One rule applies everywhere: **a check that did not run is reported as skipped a
 
 All output below is real, copied from runs on the bundled example data (the last "results written to" line is left out to save space).
 
-**A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times.
+**A flaky agent looks fine on average.** The example agent is a fake support assistant that gets some cases wrong some of the time, in a reproducible way. Each case runs 10 times. It also writes a made-up trace per attempt, so the token and cost line shows how usage is reported, not what a real model spent.
 
 ```text
 $ node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 markscheme: flaky-tickly-assistant: 81% (threshold 70%) PASSED
   deterministic 81%, judged n/a; 57 pass, 13 fail, 0 error, 0 skipped
-  reliability: 10 attempts per case; pass@10 100%, pass^10 20%; pass rate 80% (95% CI 67% to 89%)
+  reliability: 10 attempts per case over 5 cases; pass@10 100%, pass^10 20%; pass rate 80% (95% interval 67% to 92%, resampling cases)
   usage: 21786 tokens (50 LLM calls, 0 tool calls); estimated cost $0.0270
 ```
 
@@ -76,12 +76,12 @@ $ node src/cli.ts compare examples/compare/baseline.json examples/compare/candid
 
 Baseline 92% (24 of 30 cases passed). Candidate 82% (14 of 30 cases passed).
 
-**Verdict: regression.** Triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero).
+**Verdict: regression.** The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100.
 
-Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 added, 0 removed.
+Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 unscored, 0 added, 0 removed.
 (abridged: the per-case table and the test details are left out)
 
-markscheme: failing because of --fail-on-regression significant: significant regression, triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero)
+markscheme: failing because of --fail-on-regression significant: significant regression, the paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100
 ```
 
 The exit code is 1, so a pull request fails. A candidate with small, noisy changes gets "no significant change" instead, and passes.
@@ -90,15 +90,15 @@ The exit code is 1, so a pull request fails. A candidate with small, noisy chang
 
 Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. The code and the words here are my own.
 
-**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` turns a judged check into an error in three cases. The rubric has no calibration. Or the calibration is stale (the rubric text or the judge changed). Or the test TPR or TNR is below your minimum. Details are in [docs/judges.md](docs/judges.md).
+**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` turns a judged check into an error in three cases. The rubric has no calibration. Or the calibration is stale (the rubric text or the judge changed). Or the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. Details are in [docs/judges.md](docs/judges.md).
 
-**2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with Wilson 95% intervals. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
+**2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
 **3. Trajectory checks on real traces.** Point a case at an OpenTelemetry GenAI trace (JSONL, pinned to OTel GenAI semantic conventions v0.1.0) or a Claude Code transcript, and assert on what the agent did: `tool-called`, `tool-not-called`, `tool-order`, `tool-args`, `step-budget`, `token-budget`, `cost-budget`, `latency-budget`, `no-loop` and `no-error-unhandled`. Outcome checks stay primary. Path checks are secondary, because a valid but unexpected path should not fail a good result. Use them for hard rules (never call `cancel_*`) and budgets.
 
-**4. An error-analysis loop.** `markscheme review` opens a local page where you mark outputs pass or fail and write a note for each failure. That writes `labels.jsonl`. Then `markscheme taxonomy` groups the notes into failure modes. `markscheme export-cases` turns the failures into regression cases. It writes them to a review file, never straight into your suite. `markscheme calibrate` reads the same labels, so your judge is measured on the failures you actually found.
+**4. An error-analysis loop.** `markscheme review` opens a local page where you mark outputs pass or fail and write a note for each failure. That writes `labels.jsonl`. Then `markscheme taxonomy` groups the notes into failure modes. `markscheme export-cases` turns the failures into regression cases. It writes them to a review file, never straight into your suite. Each exported case gets its own `llm-rubric` built from that failure's critique. Under `require_calibration` such a case stays an error until you act. Replace it with a deterministic check, or merge similar failures into one shared rubric file and calibrate that. `markscheme calibrate` reads the same labels, so your judge is measured on the failures you actually found.
 
-**5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. Pass or fail per case goes through McNemar's test (exact for fewer than 25 discordant pairs). Scores go through a paired bootstrap. `--fail-on-regression significant` fails only when the candidate is worse at p < 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped.
+**5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. The verdict comes from one test: a paired sign-flip permutation test on the case scores (exact up to 16 changed cases). On pass or fail scores it gives the same p-value as exact McNemar, which is shown alongside for information. A bootstrap interval shows the size of the change. Fewer than 5 changed cases are never called significant. With `--fail-on-regression significant` the job fails only when the candidate is worse at p below `--alpha`, which defaults to 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped. Cases where every check was skipped (no judge key, say) are left out, not counted as failures.
 
 Two more things sit alongside. **Retrieval checks** score ranked ids with recall at k, MRR and nDCG at k, against a contract shared with [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace) (see [Retrieval checks](#retrieval-checks)). **The HTML report** (`.markscheme/report.html`, written by every run) is one file with no external assets. It shows scores, cases, reliability, retrieval, usage and calibration status, with a methodology and limitations section.
 
@@ -111,9 +111,10 @@ Read this before you quote any number from the calibration example.
 - **Isolated batches.** I recorded the verdicts in isolated batches with one item per question template. My first attempt judged all items in one context. The judge could compare near-duplicate items, and it scored perfectly even without the facts. That run told me nothing, so I threw it away.
 - **With the facts in the rubric**, the judge agreed with every label: TPR and TNR 1.00 on 40 test items. The report itself warns that a perfect score needs independent checking, and it is right to.
 - **Without the facts**, the judge answered `unknown` on most items: test TPR 0.00 and kappa 0.00. The CI gate refuses it. That is the gate doing its job, and [`examples/calibration/gated.yml`](examples/calibration/gated.yml) shows it.
-- **The corrected pass rate** on the 60 unlabelled items is 0.55 with a 95% interval of 0.42 to 0.67. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55.
+- **With half the facts**, the judge failed many correct answers it could not check: test TPR 0.50, TNR 1.00. On the 60 unlabelled items it passed 0.32. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55. Rogan-Gladen uses the measured error rates to correct 0.32 to 0.63, with a 95% interval of 0.37 to 1.00 that contains the truth. The interval is wide because the test split holds only 40 items, and that is the honest answer.
+- With the facts, the correction changes nothing (a perfect judge needs none), so 0.55 there is not evidence that it works. The half-facts run is the one that tests it.
 
-What this shows: the workflow runs end to end, the numbers are computed correctly, a judge with no way to check the facts is caught, and the gate refuses it. What it does not show: how well any API judge does on real data. Synthetic defects are easier than real ones, and a perfect score on 40 items is weak evidence. To measure your own judge, run one of these on your own labels:
+What this shows: the workflow runs end to end, the numbers are computed correctly, a judge that cannot check the facts is caught, and a biased judge's pass rate is corrected towards the truth. What it does not show: how well any API judge does on real data. Synthetic defects are easier than real ones, and 40 test items give wide intervals. How the verdicts were recorded, including the prompt and the batch list, is in [`examples/calibration/recording`](examples/calibration/recording). To measure your own judge, run one of these on your own labels:
 
 ```sh
 export ANTHROPIC_API_KEY=YOUR-API-KEY
@@ -176,6 +177,7 @@ With no API key this prints `FAILED` and exits with code 1:
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
   - judge required but 1 judged check was skipped (judge anthropic:claude-haiku-5-5 unavailable)
+  results written to .markscheme
 ```
 
 That is the point: a check that did not run is never a pass.
@@ -194,7 +196,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like): 81
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above (plus two lines saying which items became few-shot examples) and writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -208,6 +210,7 @@ The first prints the regression report and exits with code 1. The second runs tr
 ```text
 markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
   deterministic 100%, judged n/a; 25 pass, 0 fail, 0 error, 0 skipped
+  results written to .markscheme/traces-demo
 ```
 
 ### 8. Score agent hand-offs (the weekly report)
@@ -338,6 +341,15 @@ Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JU
 
 With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL into the directory in `MARKSCHEME_TRACES_DIR`, that attempt's trajectory checks and usage numbers come from it. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces.
 
+**Trace format.** One JSON object per line, one line per span, in the OTel GenAI shape below (the same frozen shape the sibling repos emit). markscheme reads `gen_ai.operation.name` to tell LLM calls (`chat`) from tool calls (`execute_tool`) and agent spans (`invoke_agent`). For an LLM call it reads `gen_ai.request.model` and `gen_ai.usage.input_tokens` / `output_tokens`. For a tool call it reads `gen_ai.tool.name`, `gen_ai.tool.call.arguments` (a JSON string or an object) and `gen_ai.tool.call.result`. A non-null `error.type` marks an error. Times are Unix nanoseconds and are optional, but latency checks need them. camelCase keys and full OTLP/JSON `resourceSpans` files also work, and so do Claude Code transcripts (`~/.claude/projects/*/*.jsonl`).
+
+```json
+{"name":"chat claude-haiku-5-5","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","parent_span_id":null,"start_time_unix_nano":1796810400000000000,"end_time_unix_nano":1796810401200000000,"attributes":{"gen_ai.operation.name":"chat","gen_ai.provider.name":"anthropic","gen_ai.request.model":"claude-haiku-5-5","gen_ai.usage.input_tokens":820,"gen_ai.usage.output_tokens":64}}
+{"name":"execute_tool search","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b8","parent_span_id":null,"start_time_unix_nano":1796810401300000000,"end_time_unix_nano":1796810401500000000,"attributes":{"gen_ai.operation.name":"execute_tool","gen_ai.tool.name":"search","gen_ai.tool.call.arguments":"{\"query\":\"table for two\"}","gen_ai.tool.call.result":"3 results","error.type":null}}
+```
+
+Fuller examples are in [`examples/traces`](examples/traces).
+
 Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `claude-cli[:<model>]` (a signed-in Claude Code CLI, for local runs), `mock` for tests, or `none`. See [docs/judges.md](docs/judges.md).
 
 ### Assertions
@@ -428,7 +440,7 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 - **Skipped is excluded from every mean and never counts as a pass.** An `llm-rubric` check with no API key is skipped.
 - Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
 - The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.
-- **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@k, pass^k, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases, so pass^k is the share of cases that passed every attempt.
+- **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@n, pass^n, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases, so pass^k is the share of cases that passed every attempt. If cases ran different numbers of times, k is the smallest count. An attempt in which every check was skipped is left out and counted separately.
 - **The badge** shows the overall score. With `badge: pass_hat_k` and a repeated run it shows pass^k instead, for example `pass^10 20%`.
 
 | Badge | Meaning |
@@ -439,6 +451,16 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 | Red | Failed (also when the judge was skipped under `require_judge`) |
 | Pale blue, "(no judge)" | Passed, but at least one judged check was skipped, so the number is partial |
 | Grey, "no checks" | Nothing ran |
+
+### Labels format (error-analysis loop)
+
+`review` writes `labels.jsonl`, and `taxonomy`, `export-cases` and `calibrate` read it. You can also write it by hand: one JSON object per line.
+
+```json
+{"schema":"markscheme.label/v1","id":"case:add-task@2","input":"How do I add a task?","output":"Open Tools > New task.","label":"fail","critique":"Wrong menu path: tasks are added with the plus button.","notes":"menu path again","ts":"2026-12-09T12:00:00.000Z"}
+```
+
+Five fields are required: `schema`, `id`, `output`, `label` and `ts`. The label is `"pass"`, `"fail"` or `null` for not yet labelled. The `critique` is the one-sentence reason a failure failed: `calibrate` shows it to the judge in few-shot examples and `export-cases` turns it into the regression rubric. `notes` is your free-text open coding, which `taxonomy` groups. `input` is needed for `export-cases`. `failureModes`, `source` and `labeller` are optional. `taxonomy` only forms a group when at least `--min-count` failures (default 2) share a phrase, so a handful of labels may all come out as "unclustered"; read them yourself at that size.
 
 ## Handbacks and copy checks (loops b and c)
 
@@ -501,7 +523,7 @@ The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/p
 
 ## CLI reference
 
-This is the output of `node src/cli.ts --help`.
+These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` also print their own help with `--help`.
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
@@ -525,7 +547,7 @@ markscheme --version | --help
 | `run` | Runs a suite and writes `results.json`, `score.json`, `summary.md` and `report.html` to `--out` |
 | `badge` | Prints a Shields endpoint badge for a `results.json` |
 | `report` | Renders the HTML report for a `results.json` |
-| `compare` | Compares two `results.json` files with McNemar and a paired bootstrap, and can fail on regression |
+| `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
 | `calibrate` | Measures a judge against human labels and writes `calibration.json`. `--judge` calls a judge live, `--verdicts` reads answers recorded elsewhere |
 | `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
 | `taxonomy` | Groups failure notes into failure modes by keyword |
@@ -546,7 +568,7 @@ The CLI is TypeScript run directly by Node 22.18 or newer, which strips types na
 |---|---|
 | `src/cli.ts`, `src/config.ts`, `src/runner.ts`, `src/types.ts` | Command dispatch, suite parsing with zod, the case runner (repeat, traces, attempts), and the shared types |
 | `src/assertions/` | Deterministic checks, `retrieval`, `llm-rubric` with the calibration gate, and the trajectory checks |
-| `src/stats/` | Wilson intervals, pass@k and pass^k, Cohen's kappa, Rogan-Gladen, bootstrap, McNemar, seeded random numbers and the stratified split |
+| `src/stats/` | Wilson and case-bootstrap intervals, pass@k and pass^k, Cohen's kappa, Rogan-Gladen, bootstrap, McNemar, the sign-flip test, seeded random numbers and the stratified split |
 | `src/traces/` | Reads OTel GenAI JSONL and Claude Code transcripts into one `Trace` type |
 | `src/calibrate/` | `markscheme calibrate`, the calibration report format and the CI gate |
 | `src/reliability/` | Per-case and per-run reliability, usage and the example price table |
@@ -588,7 +610,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - The action does not use `pull_request_target`. Note that `markscheme.yml` runs a shell command, so treat changes to it as code review, the same as any CI script. The command inherits the step's environment, including `ANTHROPIC_API_KEY` when you set it.
 - Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax.
 - All action inputs reach shell scripts through environment variables, never interpolated into the script.
-- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. The judge never sees raw traces unless a rubric asks for them.
+- **Traces and agent output are untrusted data.** They are parsed, never executed, with file and line sizes capped and tool results truncated. Traces never reach a judge: trajectory checks are deterministic.
 - **The review server** binds to 127.0.0.1 by default, requires a per-session token on every request, and checks the `Host` header, which blocks DNS rebinding. Binding to another address needs an explicit `--host` and prints a warning.
 - **`claude-cli`** sends the material to judge on standard input, never on the command line, starts with no tools and no saved session, and kills a call after 120 seconds.
 - Judge input (agent output, copy, sources) is framed as untrusted data, the answer must be structured JSON, and quotes are checked deterministically. This reduces prompt-injection risk; it does not remove it. The judge has no tools.
