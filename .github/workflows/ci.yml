@@ -99,6 +99,9 @@ jobs:
         run: |
           node examples/calibration/generate.mjs
           node examples/compare/make-examples.mjs
+          export SOURCE_DATE_EPOCH=1796817600
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
           git diff --exit-code -- examples/
 
   style:

@@ -24,7 +24,7 @@ describe("bundled calibration example", () => {
     it(`regenerates ${committed} byte for byte`, async () => {
       const out = join(mkdtempSync(join(tmpdir(), "ms-example-")), committed);
       const args = ["--labels", `${EXAMPLE}/labels.jsonl`, "--rubric", `${EXAMPLE}/${rubric}`, "--verdicts", `${EXAMPLE}/${verdicts}`, "--out", out];
-      expect(await cmdCalibrate(args, io({ SOURCE_DATE_EPOCH: "1765281600" }))).toBe(0);
+      expect(await cmdCalibrate(args, io({ SOURCE_DATE_EPOCH: "1796817600" }))).toBe(0);
       expect(readFileSync(out, "utf8")).toBe(readFileSync(join(ROOT, EXAMPLE, committed), "utf8"));
     });
   }

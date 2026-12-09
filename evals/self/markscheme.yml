@@ -136,3 +136,41 @@ cases:
         value: "100% (no judge)"
       - type: contains
         value: "1 skipped"
+
+  # M1 judge calibration on the bundled synthetic dataset (labels known by construction)
+  - id: calibration-grounded-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric.md --verdicts ../../examples/calibration/verdicts.jsonl --out ../../.markscheme/self/cal.json --json 2>/dev/null" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [schema, metrics, correctedPassRate, warnings]
+          properties:
+            schema: { const: markscheme.calibration/v1 }
+            metrics:
+              type: object
+              properties:
+                test:
+                  type: object
+                  properties: { n: { const: 40 }, tpr: { const: 1 }, tnr: { const: 1 } }
+            correctedPassRate:
+              type: object
+              properties: { corrected: { const: 0.55 } }
+
+  - id: calibration-catches-ungrounded-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric-ungrounded.md --verdicts ../../examples/calibration/verdicts-ungrounded.jsonl --out ../../.markscheme/self/cal-ungrounded.json 2>&1" }
+    assert:
+      - type: regex
+        value: "/test\\s+40\\s+0\\.00\\s+1\\.00/"
+      - type: contains
+        value: "corrected pass rate not computed"
+
+  - id: calibration-gate-refuses-untrusted-judges
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/calibration/gated.yml --out ../../.markscheme/self/gated; echo \"exit=$?\"; cat ../../.markscheme/self/gated/summary.md" }
+    assert:
+      - type: contains
+        value: "stale: calibrated with judge"
+      - type: contains
+        value: "no calibration for this rubric"
+      - type: contains
+        value: "exit=1"

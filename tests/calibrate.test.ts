@@ -9,7 +9,7 @@ import { rubricSha256 } from "../src/assertions/rubric.ts";
 import { UsageError } from "../src/errors.ts";
 import type { CalibrationReport, CliIo, LabelRecord } from "../src/types.ts";
 
-const EPOCH = "1765281600";
+const EPOCH = "1796817600";
 
 function label(id: string, value: "pass" | "fail" | null, extra: Partial<LabelRecord> = {}): LabelRecord {
   return { schema: "markscheme.label/v1", id, input: `question ${id}`, output: `answer ${id}`, label: value, ts: "2026-12-09T12:00:00.000Z", ...extra };
@@ -102,7 +102,7 @@ describe("calibrate: end to end with recorded verdicts", () => {
     expect(report.fewShot.map((e) => e.label)).toEqual(["pass", "fail"]);
     const fail = report.fewShot[1];
     expect(fail?.critique).toBe(`wrong ${fail?.id}`);
-    expect(report.createdAt).toBe("2025-12-09T12:00:00.000Z");
+    expect(report.createdAt).toBe("2026-12-09T12:00:00.000Z");
   });
 
   it("uses --rubric-id and --out, and prints the report with --json", async () => {
@@ -250,7 +250,7 @@ describe("calibrate helpers", () => {
 
   it("reportTimestamp uses SOURCE_DATE_EPOCH seconds, else now", () => {
     expect(reportTimestamp({ SOURCE_DATE_EPOCH: "0" })).toBe("1970-01-01T00:00:00.000Z");
-    expect(reportTimestamp({ SOURCE_DATE_EPOCH: EPOCH })).toBe("2025-12-09T12:00:00.000Z");
+    expect(reportTimestamp({ SOURCE_DATE_EPOCH: EPOCH })).toBe("2026-12-09T12:00:00.000Z");
     expect(reportTimestamp({}, () => new Date("2026-12-09T08:00:00Z"))).toBe("2026-12-09T08:00:00.000Z");
     expect(() => reportTimestamp({ SOURCE_DATE_EPOCH: "1.5e9" })).toThrow(/whole seconds/);
     expect(() => reportTimestamp({ SOURCE_DATE_EPOCH: "99999999999999999" })).toThrow(/out of range/);
