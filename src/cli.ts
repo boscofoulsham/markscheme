@@ -388,7 +388,8 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
   const rubricChecks = `${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"}`;
   const onHidden = outcome.judgedOnHidden === 0 || judge.id === "none" ? "" : `; ${outcome.judgedOnHidden} of them on outputs that hide text as ***`;
-  io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${kept}\n`);
+  if (outcome.rejudged === 0 && outcome.kept === 0) io.stdout("markscheme: no rubric checks to judge\n");
+  else io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${kept}\n`);
   const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
   const notAgain = outcome.notCheckedAgain === 0 ? "" : `; ${outcome.notCheckedAgain} could not be checked again`;
   io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}${notAgain}\n`);

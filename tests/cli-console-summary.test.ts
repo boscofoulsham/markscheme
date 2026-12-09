@@ -72,3 +72,13 @@ describe("console summary", () => {
     expect(r.stdout.split("\n").length).toBeLessThanOrEqual(2);
   });
 });
+
+describe("rejudge with no rubric checks", () => {
+  it("says there are none to judge", async () => {
+    const t = setup(`name: nr\nthreshold: 0.5\nrun:\n  command: echo hi\ncases:\n  - id: c1\n    assert:\n      - { type: contains, value: hi }\n`);
+    expect(await main(["run", "--defer-judge", "--out", "eval"], t.io)).toBe(0);
+    expect(await main(["rejudge", "--results", "eval/results.json", "--out", "judged"], t.io)).toBe(0);
+    expect(t.out()).toContain("markscheme: no rubric checks to judge\n");
+    expect(t.out()).not.toContain("0 rubric checks");
+  });
+});
