@@ -87,6 +87,24 @@ describe("parseRetrievalOutput", () => {
     expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["a", "b"] });
   });
 
+  it("prefers a pretty-printed result over an earlier one-line debug result", () => {
+    const stdout = `${out("cached")}\n${JSON.stringify({ results: [{ id: "real" }] }, null, 2)}`;
+    expect(parseRetrievalOutput(stdout)).toEqual({ ok: true, ids: ["real"] });
+  });
+
+  it("uses the last of several one-line results (documented)", () => {
+    expect(parseRetrievalOutput(`${out("first")}\n${out("second")}\n`)).toEqual({ ok: true, ids: ["second"] });
+  });
+
+  it("stays fast on hostile output: parsing work is linear, not quadratic", () => {
+    const hostile = [`${'{"a":['.repeat(1)}\n`.repeat(30_000), "{\n".repeat(100_000)];
+    for (const stdout of hostile) {
+      const started = performance.now();
+      expect(parseRetrievalOutput(stdout).ok).toBe(false);
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  });
+
   it("accepts pretty-printed JSON over several lines", () => {
     expect(parseRetrievalOutput(JSON.stringify({ results: [{ id: "a" }] }, null, 2))).toEqual({ ok: true, ids: ["a"] });
   });
@@ -216,6 +234,19 @@ describe("evaluateRetrieval", () => {
   });
 });
 
+describe("details for very long ids", () => {
+  it("shortens listed ids by code point without splitting a surrogate pair, but compares in full", () => {
+    const emoji = "\u{1F600}";
+    const long = emoji.repeat(300);
+    const spec: RetrievalSpec = { expected: [long], k: 5, metrics: ["recall_at_k"], min: { recall_at_k: 0.5, mrr: 0.5, ndcg_at_k: 0.5 } };
+    const v = evaluateRetrieval(spec, out(long));
+    expect(v.status).toBe("pass");
+    const listedId = (v.details?.hits as string[])[0] as string;
+    expect(Array.from(listedId.replace(/\.\.\.$/, ""))).toHaveLength(200);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(listedId)).toBe(false);
+  });
+});
+
 describe("summariseRetrieval", () => {
   const check = (over: Partial<CheckResult> & { metrics?: Record<string, number>; k?: number }): CheckResult => ({
     id: "c",
@@ -305,6 +336,13 @@ describe("retrieval config", () => {
   it("refuses numeric expected ids instead of converting them (007 would silently become 7)", () => {
     expect(issues("      - { type: retrieval, expected: [007, b] }").join("\n")).toMatch(/quote numeric ids/);
     expect(specOf(parse("      - { type: retrieval, expected: ['007'] }")).expected).toEqual(["007"]);
+  });
+
+  it("names the problem for bad metric names and minimums", () => {
+    expect(issues("      - { type: retrieval, expected: [a], metrics: [precision] }").join("\n")).toMatch(/unknown metric "precision"/);
+    expect(issues("      - { type: retrieval, expected: [a], metrics: { precision: 0.5 } }").join("\n")).toMatch(/unknown metric "precision"/);
+    expect(issues("      - { type: retrieval, expected: [a], metrics: { mrr: 2 } }").join("\n")).toMatch(/mrr: expected a minimum between 0 and 1/);
+    expect(issues("      - { type: retrieval, expected: [a], metrics: mrr }").join("\n")).toMatch(/expected a list of metrics or a map/);
   });
 
   it("rejects an empty metrics map", () => {

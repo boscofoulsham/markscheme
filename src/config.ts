@@ -52,6 +52,27 @@ export function compileRegex(value: string): RegExp {
   return m ? new RegExp(m[1] as string, m[2]) : new RegExp(value);
 }
 
+const isMetric = (m: unknown): m is RetrievalMetric => (RETRIEVAL_METRICS as readonly unknown[]).includes(m);
+
+/** Problems with a retrieval `metrics` value: a non-empty list of metric names, or a non-empty map of metric to a minimum in [0, 1]. */
+function metricsProblems(metrics: unknown): string[] {
+  if (metrics === undefined) return [];
+  const names = `use ${RETRIEVAL_METRICS.join(", ")}`;
+  if (Array.isArray(metrics)) {
+    if (metrics.length === 0) return ["must list at least one metric"];
+    return metrics.filter((m) => !isMetric(m)).map((m) => `unknown metric ${JSON.stringify(m)}; ${names}`);
+  }
+  if (typeof metrics !== "object" || metrics === null) return [`expected a list of metrics or a map of metric to minimum; ${names}`];
+  const entries = Object.entries(metrics);
+  if (entries.length === 0) return ["must list at least one metric"];
+  const problems: string[] = [];
+  for (const [m, v] of entries) {
+    if (!isMetric(m)) problems.push(`unknown metric "${m}"; ${names}`);
+    else if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1) problems.push(`${m}: expected a minimum between 0 and 1`);
+  }
+  return problems;
+}
+
 const STRING_VALUE_TYPES = new Set<AssertionType>(["contains", "not-contains", "icontains", "regex", "not-regex", "llm-rubric"]);
 
 /** Largest allowed repeat count, so a typo cannot launch thousands of agent runs. */
@@ -72,17 +93,8 @@ const assertionSchema = z
     // Ids are opaque strings compared exactly, so numbers are refused rather than converted (007 would become 7).
     expected: z.array(z.string({ error: "ids must be strings; quote numeric ids, e.g. '007'" }), { error: "expected a list of ids" }).optional(),
     k: z.number({ error: "expected a whole number" }).int({ error: "must be a whole number" }).positive({ error: "must be more than 0" }).optional(),
-    metrics: z
-      .union([
-        z.array(z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` })).min(1, { error: "must list at least one metric" }),
-        z
-          .partialRecord(
-            z.enum(RETRIEVAL_METRICS, { error: `expected one of: ${RETRIEVAL_METRICS.join(", ")}` }),
-            z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }),
-          )
-          .refine((m) => Object.keys(m).length > 0, { error: "must list at least one metric" }),
-      ], { error: `expected a list of metrics or a map of metric to minimum (${RETRIEVAL_METRICS.join(", ")})` })
-      .optional(),
+    // A list of metrics, or a map of metric to minimum; checked in superRefine so errors stay specific.
+    metrics: z.unknown().optional(),
     min: z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }).optional(),
     // llm-rubric only: read the rubric text from a file (relative to the suite file) instead of value.
     rubric_file: z.string({ error: "expected a path to a rubric file" }).min(1, { error: "must not be empty" }).optional(),
@@ -143,12 +155,13 @@ const assertionSchema = z
       if (a.value !== undefined) bad(`"${a.type}" takes no value`);
     } else if (a.type === "retrieval") {
       if (a.value !== undefined) bad(`"retrieval" takes expected, k and metrics instead of a value`);
+      for (const problem of metricsProblems(a.metrics)) ctx.addIssue({ code: "custom", message: problem, path: ["metrics"] });
       if (a.expected === undefined || a.expected.length === 0) {
         ctx.addIssue({ code: "custom", message: `"retrieval" needs "expected": a non-empty list of relevant ids`, path: ["expected"] });
       } else if (a.expected.some((id) => id === "")) {
         ctx.addIssue({ code: "custom", message: "ids must not be empty", path: ["expected"] });
       }
-      if (a.min !== undefined && a.metrics !== undefined && !Array.isArray(a.metrics)) {
+      if (a.min !== undefined && a.metrics !== undefined && a.metrics !== null && !Array.isArray(a.metrics)) {
         ctx.addIssue({ code: "custom", message: `give minimums either in the "metrics" map or as "min", not both`, path: ["min"] });
       }
     }
@@ -228,12 +241,13 @@ function issuesOf(error: z.ZodError, prefix: string): string[] {
 }
 
 function toRetrievalSpec(a: RawCase["assert"][number]): RetrievalSpec {
-  const metrics: RetrievalMetric[] =
-    a.metrics === undefined ? [...RETRIEVAL_METRICS] : Array.isArray(a.metrics) ? [...new Set(a.metrics)] : (Object.keys(a.metrics) as RetrievalMetric[]);
+  // Shapes were validated in superRefine.
+  const raw = a.metrics as RetrievalMetric[] | Partial<Record<RetrievalMetric, number>> | undefined;
+  const metrics: RetrievalMetric[] = raw === undefined ? [...RETRIEVAL_METRICS] : Array.isArray(raw) ? [...new Set(raw)] : (Object.keys(raw) as RetrievalMetric[]);
   const base = a.min ?? DEFAULT_RETRIEVAL_MIN;
   const min = { recall_at_k: base, mrr: base, ndcg_at_k: base };
-  if (a.metrics !== undefined && !Array.isArray(a.metrics)) {
-    for (const [m, v] of Object.entries(a.metrics) as Array<[RetrievalMetric, number | undefined]>) if (v !== undefined) min[m] = v;
+  if (raw !== undefined && !Array.isArray(raw)) {
+    for (const [m, v] of Object.entries(raw) as Array<[RetrievalMetric, number | undefined]>) if (v !== undefined) min[m] = v;
   }
   return { expected: [...new Set(a.expected ?? [])], k: a.k ?? DEFAULT_RETRIEVAL_K, metrics, min };
 }

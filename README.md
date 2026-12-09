@@ -243,7 +243,7 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 
 Use `type: retrieval` to score a search or memory agent that returns ranked ids. List the ids that should come back in `expected`. Ids are strings: quote anything that looks like a number (`'007'`), because a bare number is refused rather than silently changed.
 
-As with any suite, the agent is your `run.command`. It runs in the folder that holds `markscheme.yml` and gets the query (the case `input`) on stdin and in the `MARKSCHEME_INPUT` environment variable.
+As with any suite, the agent is your `run.command`. It runs in the folder that holds `markscheme.yml` (or `run.cwd`, if you set it) and gets the query (the case `input`) on stdin and in the `MARKSCHEME_INPUT` environment variable.
 
 ```yaml
 - type: retrieval
@@ -261,7 +261,7 @@ The agent prints JSON on stdout, best result first:
 {"results":[{"id":"docs/snoozly.md#L7","score":3},{"id":"docs/snoozly.md#L3"}]}
 ```
 
-Extra fields such as `score` or `text` are ignored. Ids are compared exactly, with no trimming and no case folding. Log lines before or after a one-line JSON result are ignored, and so are log lines before a pretty-printed one; nothing may follow a pretty-printed result. Output with no JSON object holding a `results` array, or a result whose `id` is not a string, fails the check with a score of 0.
+Extra fields such as `score` or `text` are ignored. Ids are compared exactly, with no trimming and no case folding. Log lines before or after a one-line JSON result are ignored, and so are log lines before a pretty-printed one (which must start with a line holding only `{` and run to the end of the output). If more than one result object appears, a pretty-printed one wins, then the last one-line one. The safest habit is to print the result once, on the last line. Output with no JSON object holding a `results` array, or a result whose `id` is not a string, fails the check with a score of 0.
 
 Relevance is binary: an id is either in `expected` or not.
 
@@ -269,7 +269,7 @@ Relevance is binary: an id is either in `expected` or not.
 - **MRR:** 1 divided by the rank of the first expected id. It looks at the whole list, not just the top `k`. It is 0 if none appear.
 - **nDCG at k:** rewards expected ids that appear early in the top `k`. A hit at rank 1 counts fully, and later hits count less. The score is divided by the best possible score, so 1 means a perfect order.
 
-Duplicate ids in the results are dropped, keeping the first. The check scores the mean of the listed metrics, so partial credit counts towards the suite score. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). In `.markscheme/results.json` each retrieval check's `details` records all three metrics, the hits and the rank of the first hit. The run's `retrieval` block holds the mean of each metric over every retrieval check that ran. A check that errored, for example because the agent timed out, counts as 0 there and is listed as `errored`, so a flaky agent cannot improve its averages by timing out on hard queries.
+Duplicate ids in the results are dropped, keeping the first. The check scores the mean of the listed metrics, whether it passes or fails, so partial credit counts towards the suite score. That means a suite can meet its threshold while some retrieval checks fail their minimums; set the threshold with that in mind. It passes only if every listed metric meets its minimum (a value equal to the minimum passes). In `.markscheme/results.json` each retrieval check's `details` records all three metrics, the hits and the rank of the first hit. The run's `retrieval` block holds the mean of each metric over every retrieval check that was not skipped. A check that errored, for example because the agent timed out, counts as 0 there and is counted in `errored`, so a flaky agent cannot improve its averages by timing out on hard queries.
 
 A runnable example is in [`examples/retrieval`](examples/retrieval):
 
@@ -283,7 +283,7 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 
 ## How scores work
 
-- Each check is `pass`, `fail`, `error` or `skipped`. Pass scores 1, fail 0, error counts as 0 (a broken check is not a free pass). This includes `llm-rubric`: the judge's own 0 to 1 score is recorded in the results but does not change the check's score.
+- Each check is `pass`, `fail`, `error` or `skipped`. Most checks score 1 for a pass and 0 for a fail. The exception is `retrieval`, which scores the mean of its listed metrics whether it passes or fails. Error counts as 0 (a broken check is not a free pass). This includes `llm-rubric`: the judge's own 0 to 1 score is recorded in the results but does not change the check's score.
 - **Skipped is excluded from every mean and never counts as a pass.** An `llm-rubric` check with no API key is skipped.
 - Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
 - The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.

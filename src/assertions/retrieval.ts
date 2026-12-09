@@ -40,33 +40,41 @@ function dedupe(ids: string[]): string[] {
 const hasResults = (v: unknown): v is { results: unknown[] } =>
   typeof v === "object" && v !== null && !Array.isArray(v) && Array.isArray((v as { results?: unknown }).results);
 
+/** How many pretty-printed blocks to try, so parsing stays linear in the output size whatever the agent prints. */
+const MAX_BLOCK_ATTEMPTS = 3;
+
 /**
- * Finds the results object in the agent's stdout, so log lines around it do no harm. In order: the whole
- * output; the last single line that is an object with a "results" array (logs before or after it); the
- * first multi-line JSON block that runs to the end of the output (logs before pretty-printed JSON).
+ * Finds the results object in the agent's stdout. In order:
+ * 1. the whole output as JSON;
+ * 2. a pretty-printed block: a line that is exactly "{" through to the end of the output (the last three
+ *    such lines are tried, so logs before the block are ignored);
+ * 3. the LAST single line that parses as an object with a "results" array (logs before or after it are ignored).
+ * Work is bounded: at most 1 + MAX_BLOCK_ATTEMPTS parses of the whole text plus one parse per line.
  */
 function findResultsObject(text: string): { ok: true; value: { results: unknown[] } } | { ok: false; reason: string } {
   const whole = parseJson(text);
   if (whole.ok) return hasResults(whole.value) ? { ok: true, value: whole.value } : { ok: false, reason: 'output JSON has no "results" array' };
   const lines = text.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = (lines[i] as string).trim();
-    if (!line.startsWith("{")) continue;
-    const p = parseJson(line);
+  let attempts = 0;
+  for (let i = lines.length - 1; i >= 0 && attempts < MAX_BLOCK_ATTEMPTS; i--) {
+    if ((lines[i] as string).trim() !== "{") continue;
+    attempts += 1;
+    const p = parseJson(lines.slice(i).join("\n"));
     if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
   }
-  for (let i = 0; i < lines.length; i++) {
-    if (!(lines[i] as string).trimStart().startsWith("{")) continue;
-    const p = parseJson(lines.slice(i).join("\n"));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = (lines[i] as string).trim();
+    if (!line.startsWith("{") || !line.endsWith("}")) continue;
+    const p = parseJson(line);
     if (p.ok && hasResults(p.value)) return { ok: true, value: p.value };
   }
   return { ok: false, reason: 'no JSON object with a "results" array found in the output' };
 }
 
 /**
- * Parses the agent's stdout: {"results":[{"id":"..."},...]}. Log lines before or after a one-line JSON
- * result are ignored, as are logs before a pretty-printed one. Extra fields on results are ignored.
- * Duplicates are kept here; scoring drops them.
+ * Parses the agent's stdout: {"results":[{"id":"..."},...]}. Log lines around the result are ignored as
+ * described in findResultsObject; if several one-line result objects appear, the last one is used.
+ * Extra fields on results are ignored. Duplicates are kept here; scoring drops them.
  */
 export function parseRetrievalOutput(stdout: string): { ok: true; ids: string[] } | { ok: false; reason: string } {
   const text = stdout.trim();
@@ -83,15 +91,20 @@ export function parseRetrievalOutput(stdout: string): { ok: true; ids: string[] 
   return { ok: true, ids };
 }
 
-/** Shortens very long ids for details; comparison always uses the full id. */
+/** Shortens very long ids for details, by code point so no surrogate pair is split. Comparison uses the full id. */
 function listed(ids: string[]): string[] {
-  return ids.map((id) => (id.length > MAX_ID_LISTED_CHARS ? `${id.slice(0, MAX_ID_LISTED_CHARS)}...` : id));
+  return ids.map((id) => {
+    if (id.length <= MAX_ID_LISTED_CHARS) return id;
+    const points = Array.from(id);
+    return points.length <= MAX_ID_LISTED_CHARS ? id : `${points.slice(0, MAX_ID_LISTED_CHARS).join("")}...`;
+  });
 }
 
 /** Standard IR metrics with binary relevance. The ranked list is deduplicated (first occurrence wins) first. */
 export function retrievalScores(ranked: string[], relevant: string[], k: number): RetrievalScores {
   const list = dedupe(ranked);
   const rel = new Set(relevant);
+  // Defensive for programmatic callers; config already guarantees a non-empty expected list and k >= 1.
   if (rel.size === 0 || k < 1) return { recall_at_k: 0, mrr: 0, ndcg_at_k: 0 };
   const top = list.slice(0, k);
   let hits = 0;
