@@ -44,3 +44,6 @@ jobs:
         with:
           mode: publish
           badge-branch: badges
+          # markscheme's own report, served by GitHub Pages from the badges branch. Safe: the suite runs only
+          # markscheme's own examples, so the report holds no private data.
+          publish-report: "true"
