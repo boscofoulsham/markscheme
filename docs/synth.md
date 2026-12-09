@@ -61,7 +61,7 @@ markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>
 | `--judge <spec>` | The model that writes the inputs, as a judge spec (default `anthropic:claude-haiku-5-5`). `MARKSCHEME_JUDGE` in the environment overrides it, as for every command. |
 | `--dedupe <t>` | Similarity at or above which a later input is removed, above 0 and at most 1 (default 0.8). |
 | `--out <file>` | The review file (default `synth-review.yml`). A missing parent folder is created before any model call. Any file named `markscheme.yml` or `markscheme.yaml`, in any case, is refused, and so is the dimensions file. |
-| `--force` | Replace `--out` if it exists. It refuses: a symbolic link; anything that is not a regular file; a file over 8 MB (too large to check); a YAML file with a top-level `cases:` key, unless it is an earlier synth review file (`schema: markscheme.synth/v1`); a YAML file that is a top-level list with at least one item that is a map with an `id` and an `input` or `assert`; and a `.jsonl` file whose first line that parses as JSON is a map with an `id` and an `input` or `assert`. Any other file is replaced, including one that cannot be parsed. The checks look at the shape only, so a suite kept in another format or layout is not recognised. |
+| `--force` | Replace `--out` if it exists. It refuses a symbolic link, anything that is not a regular file, and a file over 8 MB (too large to check). It also refuses a file of cases. That is a YAML file with a top-level `cases:` key (unless it is an earlier synth review file, `schema: markscheme.synth/v1`), or a YAML list with at least one map that has an `id` and an `input` or `assert`. It is also a `.jsonl` file whose first JSON line is such a map. Any other file is replaced, including one that cannot be parsed. The checks look at the shape only, so a suite kept in another format or layout is not recognised. |
 | `--json` | Print the report as JSON (`markscheme.synth-report/v1`) instead of text. |
 
 Exit codes: 0 when the review file is written, 1 when it is written but some generation calls failed, 2 for a usage or file error. Skipped generation (no judge) is not a failure: it exits 0.
@@ -140,7 +140,7 @@ Removed inputs are listed under `removed:` in the review file, so you can check 
 
 Measured on the inputs that were kept:
 
-- **Mean pairwise distance**: the mean over all pairs of 1 minus the Jaccard similarity of the two inputs' word sets (an input with no words has an empty set, so two such inputs count as identical here). 0 means every input uses the same words; 1 means no two inputs share a word.
+- **Mean pairwise distance**: the mean over all pairs of 1 minus the Jaccard similarity of the two inputs' word sets. An input with no words has an empty set, so two such inputs count as identical here. 0 means every input uses the same words; 1 means no two inputs share a word.
 - **distinct-1 and distinct-2**: distinct words, and distinct pairs of adjacent words, divided by all of them across the inputs (Li et al., 2016). Low values mean the inputs repeat the same phrasing.
 - **Mean length** in words, and the value and value-pair coverage left after near-duplicate removal.
 
