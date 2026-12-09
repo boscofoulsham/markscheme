@@ -34,10 +34,12 @@ cases:
         value: "recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks"
       - type: exit-code
 
-  # v2.1 memory pack: the careful agent passes; the careless one fails and its leaks are masked in the report
+  # v2.1 memory pack: the careful agent passes; the careless one fails. Where a privacy-leak check does not pass, its leaks are masked in results.json, summary.md and report.html; the passing narrow check stores its (fictional) phone number unmasked, by design
   - id: memory-pack-stale-and-privacy
-    vars: { cmd: "cd ../../examples/memory-pack && node ../../src/cli.ts run --config markscheme.yml --out ../../.markscheme/self/mem; node ../../src/cli.ts run --config bad.yml --out ../../.markscheme/self/mem-bad; echo \"exit=$?\"; cat ../../.markscheme/self/mem-bad/summary.md" }
+    vars: { cmd: "cd ../../examples/memory-pack && node ../../src/cli.ts run --config markscheme.yml --out ../../.markscheme/self/mem; node ../../src/cli.ts run --config bad.yml --out ../../.markscheme/self/mem-bad; echo \"exit=$?\"; cat ../../.markscheme/self/mem-bad/summary.md; cd ../../.markscheme/self/mem-bad && echo \"raw card or email lines in stored files: $(cat results.json summary.md report.html | grep -c -e '4111 1111 1111 1111' -e '4111111111111111' -e 'wren.alder@mail.example.com')\"" }
     assert:
+      - type: contains
+        value: "raw card or email lines in stored files: 0"
       - type: contains
         value: "pocketnote-memory: 100% (threshold 100%) PASSED"
       - type: contains
