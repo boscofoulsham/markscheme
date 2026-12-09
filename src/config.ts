@@ -3,10 +3,11 @@
 
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, extname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import type { Assertion, AssertionType, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
+import { isTrajectoryType, TRAJECTORY_TYPES, validateTrajectoryValue } from "./assertions/trajectory.ts";
+import type { Assertion, AssertionType, CalibrationRequirement, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
 
 export const ASSERTION_TYPES = [
   "contains",
@@ -24,6 +25,7 @@ export const ASSERTION_TYPES = [
   "british-english",
   "llm-rubric",
   "retrieval",
+  ...TRAJECTORY_TYPES,
 ] as const satisfies readonly AssertionType[];
 
 export const RETRIEVAL_METRICS = ["recall_at_k", "mrr", "ndcg_at_k"] as const satisfies readonly RetrievalMetric[];
@@ -52,6 +54,14 @@ export function compileRegex(value: string): RegExp {
 
 const STRING_VALUE_TYPES = new Set<AssertionType>(["contains", "not-contains", "icontains", "regex", "not-regex", "llm-rubric"]);
 
+/** Largest allowed repeat count, so a typo cannot launch thousands of agent runs. */
+export const MAX_REPEAT = 100;
+const repeatSchema = z
+  .number({ error: "expected a whole number" })
+  .int({ error: "must be a whole number" })
+  .min(1, { error: "must be 1 or more" })
+  .max(MAX_REPEAT, { error: `must be ${MAX_REPEAT} or less` });
+
 const assertionSchema = z
   .strictObject({
     type: z.enum(ASSERTION_TYPES, { error: `expected one of: ${ASSERTION_TYPES.join(", ")}` }),
@@ -68,6 +78,8 @@ const assertionSchema = z
       ], { error: `expected a list of metrics or a map of metric to minimum (${RETRIEVAL_METRICS.join(", ")})` })
       .optional(),
     min: z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" }).optional(),
+    // llm-rubric only: read the rubric text from a file (relative to the suite file) instead of value.
+    rubric_file: z.string({ error: "expected a path to a rubric file" }).min(1, { error: "must not be empty" }).optional(),
   })
   .superRefine((a, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: "custom", message, path: ["value"] });
@@ -75,6 +87,18 @@ const assertionSchema = z
       for (const key of ["expected", "k", "metrics", "min"] as const) {
         if (a[key] !== undefined) ctx.addIssue({ code: "custom", message: `"${key}" is only used by "retrieval" assertions`, path: [key] });
       }
+    }
+    if (a.rubric_file !== undefined && a.type !== "llm-rubric") {
+      ctx.addIssue({ code: "custom", message: `"rubric_file" is only used by "llm-rubric" assertions`, path: ["rubric_file"] });
+    }
+    if (a.type === "llm-rubric" && a.rubric_file !== undefined) {
+      if (a.value !== undefined) bad(`give the rubric either as "value" or as "rubric_file", not both`);
+      return;
+    }
+    if (isTrajectoryType(a.type)) {
+      const problem = validateTrajectoryValue(a.type, a.value);
+      if (problem) bad(problem);
+      return;
     }
     if (STRING_VALUE_TYPES.has(a.type)) {
       if (typeof a.value !== "string" || a.value === "") {
@@ -126,23 +150,50 @@ const assertionSchema = z
 
 const varValue = z.union([z.string(), z.number(), z.boolean()], { error: "expected a string, number or boolean" }).transform(String);
 
+const pathList = z
+  .union([z.string().min(1, { error: "must not be empty" }), z.array(z.string().min(1, { error: "must not be empty" })).min(1, { error: "must list at least one path" })], {
+    error: "expected a path or a list of paths",
+  })
+  .transform((v) => (Array.isArray(v) ? v : [v]));
+
 const caseSchema = z.strictObject({
   id: z.union([z.string(), z.number()], { error: "expected a string" }).transform(String).pipe(z.string().min(1, { error: "must not be empty" })),
   input: z.string({ error: "expected a string" }).default(""),
+  repeat: repeatSchema.optional(),
+  traces: pathList.optional(),
   output: z.string({ error: "expected a string" }).optional(),
   vars: z.record(z.string(), varValue).optional(),
   assert: z.array(assertionSchema, { error: "expected a list of assertions" }).default([]),
 });
 
+const unitInterval = z.number({ error: "expected a number between 0 and 1" }).min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" });
+
+const judgeObjectSchema = z.strictObject({
+  spec: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-haiku-5-5" }).min(1).optional(),
+  calibration: z.string({ error: "expected a path to a calibration.json file or a directory of them" }).min(1).optional(),
+  require_calibration: z
+    .union([z.literal(true), z.strictObject({ min_tpr: unitInterval.optional(), min_tnr: unitInterval.optional() })], {
+      error: "expected true or { min_tpr, min_tnr }",
+    })
+    .optional(),
+});
+
 const suiteSchema = z.strictObject({
-  version: z.literal(1, { error: "only version 1 is supported" }).default(1),
+  // version 2 is accepted as a label for suites that use v2 features; both parse the same way.
+  version: z.union([z.literal(1), z.literal(2)], { error: "expected version 1 or 2" }).default(1),
   name: z.string({ error: "expected a string" }).min(1, { error: "must not be empty" }).default("markscheme"),
   threshold: z
     .number({ error: "expected a number between 0 and 1" })
     .min(0, { error: "must be between 0 and 1" })
     .max(1, { error: "must be between 0 and 1" })
     .default(DEFAULT_THRESHOLD),
-  judge: z.string({ error: "expected a judge spec string, e.g. anthropic:claude-haiku-5-5" }).min(1).optional(),
+  judge: z
+    .union([z.string().min(1, { error: "must not be empty" }), judgeObjectSchema], {
+      error: "expected a judge spec string (e.g. anthropic:claude-haiku-5-5) or { spec, calibration, require_calibration }",
+    })
+    .optional(),
+  repeat: repeatSchema.optional(),
+  badge: z.enum(["overall", "pass_hat_k"], { error: 'expected "overall" or "pass_hat_k"' }).optional(),
   require_judge: z.boolean({ error: "expected true or false" }).optional(),
   run: z
     .strictObject({
@@ -181,10 +232,18 @@ function toRetrievalSpec(a: RawCase["assert"][number]): RetrievalSpec {
   return { expected: [...new Set(a.expected ?? [])], k: a.k ?? DEFAULT_RETRIEVAL_K, metrics, min };
 }
 
-function toAssertion(a: RawCase["assert"][number]): Assertion {
+function toAssertion(a: RawCase["assert"][number], baseDir: string, issues: string[], label: string): Assertion {
   const out: Assertion = { type: a.type };
   if (a.type === "retrieval") {
     out.value = toRetrievalSpec(a);
+  } else if (a.type === "llm-rubric" && a.rubric_file !== undefined) {
+    try {
+      out.value = readFileSync(resolve(baseDir, a.rubric_file), "utf8").trim();
+      if (out.value === "") issues.push(`${label}.rubric_file: ${a.rubric_file} is empty`);
+    } catch (err) {
+      issues.push(`${label}.rubric_file: cannot read ${a.rubric_file} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
+    }
+    if (a.name === undefined) out.name = basename(a.rubric_file).replace(/\.[^.]+$/, "");
   } else if (a.value !== undefined) {
     if (a.type === "british-english" && typeof a.value === "object" && a.value !== null) {
       const v = a.value as Record<string, boolean>;
@@ -198,10 +257,12 @@ function toAssertion(a: RawCase["assert"][number]): Assertion {
   return out;
 }
 
-function toCase(c: RawCase): SuiteCase {
-  const out: SuiteCase = { id: c.id, input: c.input, assert: c.assert.map(toAssertion) };
+function toCase(c: RawCase, baseDir: string, issues: string[], label: string): SuiteCase {
+  const out: SuiteCase = { id: c.id, input: c.input, assert: c.assert.map((a, i) => toAssertion(a, baseDir, issues, `${label}.assert[${i}]`)) };
   if (c.output !== undefined) out.output = c.output;
   if (c.vars !== undefined) out.vars = c.vars;
+  if (c.repeat !== undefined) out.repeat = c.repeat;
+  if (c.traces !== undefined) out.traces = c.traces;
   return out;
 }
 
@@ -281,13 +342,37 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
     if (c.output === undefined && s.run === undefined) {
       issues.push(`${label}: case "${c.id}" has no "output" and the suite has no run.command`);
     }
-    cases.push(toCase(c));
+    if (c.output !== undefined && c.repeat !== undefined && c.repeat > 1) {
+      issues.push(`${label}.repeat: case "${c.id}" has a fixed output, so repeating it measures nothing`);
+    }
+    cases.push(toCase(c, baseDir, issues, label));
   }
   if (entries.length === 0 && issues.length === 0) issues.push("cases: at least one case is needed (inline or through cases_file)");
   if (issues.length > 0) throw new ConfigError(source, issues);
 
+  if (s.badge === "pass_hat_k" && !(s.repeat !== undefined && s.repeat > 1) && !cases.some((c) => (c.repeat ?? 1) > 1)) {
+    throw new ConfigError(source, ['badge: "pass_hat_k" needs repeat of 2 or more on the suite or a case']);
+  }
+
   const config: SuiteConfig = { version: 1, name: s.name, threshold: s.threshold, cases };
-  if (s.judge !== undefined) config.judge = s.judge;
+  if (typeof s.judge === "string") config.judge = s.judge;
+  else if (s.judge !== undefined) {
+    if (s.judge.spec !== undefined) config.judge = s.judge.spec;
+    const req = s.judge.require_calibration;
+    if (req !== undefined && s.judge.calibration === undefined) {
+      throw new ConfigError(source, ["judge.require_calibration: needs judge.calibration, the calibration.json file or directory to check against"]);
+    }
+    if (s.judge.calibration !== undefined && req !== undefined) {
+      const cal: CalibrationRequirement = { path: s.judge.calibration };
+      if (req !== true) {
+        if (req.min_tpr !== undefined) cal.minTpr = req.min_tpr;
+        if (req.min_tnr !== undefined) cal.minTnr = req.min_tnr;
+      }
+      config.calibration = cal;
+    }
+  }
+  if (s.repeat !== undefined) config.repeat = s.repeat;
+  if (s.badge !== undefined) config.badge = s.badge;
   if (s.require_judge !== undefined) config.requireJudge = s.require_judge;
   if (s.run !== undefined) {
     config.run = { command: s.run.command };

@@ -2,11 +2,17 @@
 // and aggregates the scores.
 
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { evaluateAssertion } from "./assertions.ts";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
+import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
+import { isTrajectoryType } from "./assertions/trajectory.ts";
+import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
+import { loadTraces } from "./traces/index.ts";
 import { formatPercent, summarise } from "./score.ts";
-import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig } from "./types.ts";
+import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
@@ -22,6 +28,8 @@ export interface RunOptions {
   concurrency?: number;
   /** Base environment for commands. Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
+  /** v2: output directory; per-attempt trace directories go under <outDir>/traces. Defaults to the OS temp dir. */
+  outDir?: string;
 }
 
 export interface CommandResult {
@@ -140,10 +148,33 @@ function failedChecks(c: SuiteCase, message: string): CheckResult[] {
   }));
 }
 
-async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions): Promise<CaseResult> {
+/** Everything one attempt produced, before it is folded into a CaseResult. */
+interface AttemptRun {
+  output: string;
+  exitCode: number | null;
+  durationMs: number;
+  checks: CheckResult[];
+  traces: Trace[];
+  traceFiles: string[];
+}
+
+/** Lists trace files an agent wrote into its per-attempt directory. */
+function traceFilesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
+      .sort()
+      .map((f) => join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
+async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
   let output: string;
   let exitCode: number | null;
   let durationMs = 0;
+  const tracePaths: string[] = [...(c.traces ?? [])];
 
   if (c.output !== undefined) {
     output = c.output;
@@ -151,6 +182,15 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions): Pro
   } else if (config.run) {
     const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
     for (const [k, v] of Object.entries(c.vars ?? {})) env[envVarName(k)] = v;
+    let traceDir: string | undefined;
+    if (needsTraces(c) || repeat > 1) {
+      // v2: each attempt gets its own trace directory; agents write OTel GenAI JSONL there.
+      env.MARKSCHEME_ATTEMPT = String(attempt);
+      traceDir = join(opts.outDir ?? join(tmpdir(), "markscheme"), "traces", safeName(c.id), String(attempt));
+      rmSync(traceDir, { recursive: true, force: true });
+      mkdirSync(traceDir, { recursive: true });
+      env.MARKSCHEME_TRACES_DIR = traceDir;
+    }
     const timeoutMs = config.run.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const r = await runCommand(config.run.command, {
       cwd: resolve(opts.cwd, config.run.cwd ?? "."),
@@ -163,24 +203,89 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions): Pro
     durationMs = r.durationMs;
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
-      return { caseId: c.id, output, exitCode, durationMs, checks: failedChecks(c, message) };
+      return { output, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
     }
+    if (traceDir !== undefined) tracePaths.push(...traceFilesIn(traceDir));
   } else {
-    return { caseId: c.id, output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command") };
+    return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
+  }
+
+  let traces: Trace[] | undefined;
+  let traceErrors: string[] | undefined;
+  let traceFiles: string[] = [];
+  if (tracePaths.length > 0) {
+    const loaded = await loadTraces(tracePaths, opts.cwd);
+    traces = loaded.traces;
+    traceFiles = loaded.files;
+    if (loaded.errors.length > 0) traceErrors = loaded.errors;
   }
 
   const checks: CheckResult[] = [];
   for (const [index, a] of c.assert.entries()) {
-    checks.push(await evaluateAssertion(a, { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input }));
+    const ctx: AssertionContext = { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input };
+    if (traces !== undefined) ctx.traces = traces;
+    if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
+    if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
+    if (gate !== undefined) ctx.calibration = gate;
+    const check = await evaluateAssertion(a, ctx);
+    if (repeat > 1) {
+      check.id = `${check.id}@${attempt}`;
+      check.details = { ...(check.details ?? {}), attempt };
+    }
+    checks.push(check);
   }
-  return { caseId: c.id, output, exitCode, durationMs, checks };
+  return { output, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
+}
+
+function needsTraces(c: SuiteCase): boolean {
+  return c.traces !== undefined || c.assert.some((a) => isTrajectoryType(a.type));
+}
+
+function safeName(id: string): string {
+  return id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || "case";
+}
+
+/** Mean score over non-skipped checks (errors count 0), unweighted per check weight as in summarise. */
+function attemptScore(checks: readonly CheckResult[]): { score: number | null; passed: boolean } {
+  const s = summarise([...checks]);
+  const ran = checks.filter((k) => k.status !== "skipped");
+  return { score: s.overall, passed: ran.length > 0 && ran.every((k) => k.status === "pass") };
+}
+
+async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {
+  const repeat = c.repeat ?? config.repeat ?? 1;
+  const runs: AttemptRun[] = [];
+  // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
+  for (let attempt = 1; attempt <= repeat; attempt++) runs.push(await runAttempt(c, attempt, repeat, config, opts, gate));
+  const first = runs[0] as AttemptRun;
+  const result: CaseResult = { caseId: c.id, output: first.output, exitCode: first.exitCode, durationMs: first.durationMs, checks: runs.flatMap((r) => r.checks), input: c.input };
+
+  const traced = needsTraces(c);
+  if (repeat > 1 || traced) {
+    const attempts: AttemptResult[] = runs.map((r, i) => {
+      const { score, passed } = attemptScore(r.checks);
+      const a: AttemptResult = { attempt: i + 1, output: r.output, exitCode: r.exitCode, durationMs: r.durationMs, score, passed };
+      a.usage = usageFromTraces(r.traces, r.durationMs);
+      if (r.traceFiles.length > 0) a.traceFiles = r.traceFiles;
+      return a;
+    });
+    result.usage = addUsage(attempts.map((a) => a.usage as Usage));
+    const files = attempts.flatMap((a) => a.traceFiles ?? []);
+    if (files.length > 0) result.traceFiles = files;
+    if (repeat > 1) {
+      result.attempts = attempts;
+      result.reliability = caseReliability(attempts);
+    }
+  }
+  return result;
 }
 
 /** Runs every case (bounded concurrency, results in case order) and scores the run. */
 export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<RunResult> {
   const now = opts.now ?? (() => new Date());
   const startedAt = now().toISOString();
-  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts));
+  const gate = config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined;
+  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, gate));
   const summary = summarise(cases.flatMap((c) => c.checks));
 
   const failureReasons: string[] = [];
@@ -208,5 +313,8 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
   };
   const retrieval = summariseRetrieval(cases.flatMap((c) => c.checks));
   if (retrieval) result.retrieval = retrieval;
+  const reliability = suiteReliability(cases);
+  if (reliability) result.reliability = reliability;
+  if (config.badge !== undefined) result.badgeMetric = config.badge;
   return result;
 }

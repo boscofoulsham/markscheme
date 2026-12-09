@@ -181,3 +181,100 @@ Shared contracts (`src/types.ts` in markscheme, `src/core/types.ts` in mcp-commo
 - KV free: 100,000 reads and 1,000 writes a day. KV holds only OAuth state: about 6 writes per sign-in and 2 per token refresh, so 8-hour access tokens keep four clients well under 50 writes a day. Memory itself never touches KV.
 - GitHub API: 5,000 requests an hour per token.
 - Judge: one Haiku-class call per claim or rubric check, cached on disk, so repeat runs on unchanged text cost nothing. Check current API pricing before relying on a cost estimate.
+
+## 7. v2: from eval harness to eval platform (9 Dec 2026)
+
+The one-line story: most eval tools score outputs; markscheme v2 also tells you whether to trust the score. It does that with calibrated judges, reliability over repeated runs, trajectory checks on real traces, and an error-analysis loop that turns failures into tests. The practice comes from Hamel Husain and Shreya Shankar's evals work (error analysis first, judges validated against human labels) and Anthropic's "Demystifying evals for AI agents" (outcome before path, pass^k for reliability).
+
+### 7.1 Compatibility rules
+
+- Every v1 config, CLI command and output keeps working unchanged, and so does the `boscofoulsham/markscheme@v1` action. All new config keys and result fields are optional and additive. `results.json` keeps `schema: "markscheme.run/v1"`, because v1 readers ignore keys they do not know.
+- A v1 run (no repeat, no traces, no calibration) writes the same `results.json` keys as before, plus `cases[].input`. It writes the same GitHub outputs as before. New outputs appear only when the run uses v2 features.
+- Runtime dependencies stay `yaml` and `zod`. Statistics, trace parsing, the review server and the HTML report use only the Node standard library.
+
+### 7.2 Config additions (`markscheme.yml`)
+
+```yaml
+version: 2                 # optional label; 1 and 2 parse the same way
+repeat: 5                  # run every case 5 times (cases can override; CLI --repeat wins)
+badge: pass_hat_k          # badge shows pass^k instead of the overall score
+judge:                     # a plain string still works, as in v1
+  spec: anthropic:claude-haiku-5-5
+  calibration: calibration/            # calibration.json or a directory of them
+  require_calibration: { min_tpr: 0.8, min_tnr: 0.8 }
+cases:
+  - id: books-a-table
+    input: ...
+    repeat: 10
+    traces: traces/books-a-table.jsonl # existing trace files or directories (optional)
+    assert:
+      - type: retrieval                # 7.5
+        expected: [docs/a.md#L3]
+      - type: tool-called              # 7.6
+        value: { name: search, args: { query: table } }
+      - type: llm-rubric
+        rubric_file: rubrics/polite.md # or value: "...", as in v1
+```
+
+### 7.3 Judges you can trust (calibration)
+
+- `markscheme calibrate --labels labels.jsonl --rubric rubric.md (--judge <spec> | --verdicts verdicts.jsonl)` measures a judge against human pass/fail labels.
+- Labels (`markscheme.label/v1`, one JSON object per line) come from the review UI or from hand-written files. Items whose `label` is null are unlabelled. They feed the corrected pass rate.
+- The split is deterministic and stratified by label: train 20%, dev 40%, test 40%, seed 1 by default. Train items become few-shot examples in the judge prompt. Dev is for iterating on the rubric. Test is reported once and is what gates CI.
+- The positive class is "pass". TPR is P(judge pass | human pass) and TNR is P(judge fail | human fail). The report also gives accuracy, Cohen's kappa, the confusion matrix and an `unknown` count. The judge can answer `unknown`, which counts as a fail but is reported separately.
+- The corrected pass rate on unlabelled items uses the Rogan-Gladen estimator, (p_obs + TNR - 1) / (TPR + TNR - 1), clipped to [0, 1], with a percentile bootstrap 95% interval. Each iteration resamples the labelled test pairs and the unlabelled verdicts. Resampling the unlabelled verdicts as well is an extension of judgy, which holds p_obs fixed.
+- `calibration.json` (`markscheme.calibration/v1`) records the rubric id and SHA-256 hash, the judge id, the labels file hash, the split seed and counts, the few-shot examples, dev and test metrics, the corrected pass rate and warnings.
+- `--verdicts` takes judge answers recorded elsewhere (`{id, verdict, reason?, judge?}` per line). The report then says `source: "verdicts-file"`. This is how the bundled example was made without an API key.
+- Gate: with `judge.require_calibration`, a judged check reports `error` with a plain message in three cases: the rubric has no calibration, the calibration is stale (the rubric hash or judge id differs), or the test TPR or TNR is below the minimum. A calibrated rubric's few-shot examples go into the CI judge prompt, so CI runs exactly the prompt that was measured.
+- One dimension per call. A rubric file holds one criterion. Several criteria means several `llm-rubric` assertions, each calibrated on its own.
+
+### 7.4 Reliability (repeat, pass@k, pass^k, cost)
+
+- `repeat: k` runs each case k times, one attempt after another. The agent sees `MARKSCHEME_ATTEMPT` (1-based). Check ids get an `@<attempt>` suffix, so the run score is the mean over all attempts.
+- An attempt passes when every non-skipped check passed. Per case, the report gives n, passes, the pass rate with a Wilson 95% interval, pass@k (Chen et al. 2021, unbiased estimator), pass^k (tau-bench, C(c,k)/C(n,k)), and the mean and sample variance of attempt scores. Per suite, it gives the means of pass@k and pass^k, the pooled pass rate with a Wilson interval, and usage.
+- Usage per attempt (tokens, LLM calls, tool calls, latency) comes from the attempt's traces. Without traces it falls back to command duration. Cost is an estimate from an editable price table (`src/reliability/prices.ts`). It is marked as an estimate everywhere, and is null when a model has no price.
+
+### 7.5 Retrieval checks
+
+These are standard IR metrics with binary relevance, against the `{"results":[{"id":...}]}` contract shared with mcp-commonplace. Ids are compared exactly and duplicates are dropped, keeping the first. The metrics are recall@k, MRR over the whole list, and nDCG@k. The score is the mean of the listed metrics, and the check passes when each metric meets its minimum (default 0.5). Defaults: k = 10, all three metrics.
+
+### 7.6 Trajectory checks on traces
+
+- Ingest: OTel GenAI JSONL, pinned to OTel GenAI semantic conventions v0.1.0 (core semconv v1.45.0, status Development). Both flat lines and OTLP/JSON `resourceSpans` envelopes are read. Spans are classified by `gen_ai.operation.name`, and `gen_ai.system` is accepted as an alias for `gen_ai.provider.name`. Claude Code and Agent SDK transcripts are read too. All formats normalise to one `Trace` type of LLM spans and tool spans, each with name, arguments, result, error, timing and tokens.
+- Where traces come from: a case's `traces:` paths, or the agent writing JSONL into `$MARKSCHEME_TRACES_DIR`. The runner creates a fresh directory per attempt under `.markscheme/traces/`.
+- Assertions: `tool-called`, `tool-not-called`, `tool-order` (subsequence), `tool-args` (JSON schema), `step-budget`, `token-budget`, `cost-budget`, `latency-budget`, `no-loop` (the same tool with the same arguments n times) and `no-error-unhandled`.
+- Outcome checks stay primary. Path checks are secondary, because a valid but unexpected path should not fail a good outcome. Use them for hard rules (never call `delete_*`) and budgets.
+- Trace content is untrusted data. It is parsed and never executed. Tool results are truncated, and the judge never sees raw traces unless a rubric asks for them.
+
+### 7.7 Error analysis loop
+
+1. `markscheme review <results.json | traces | labels.jsonl>` starts a local server on 127.0.0.1. The page is a single self-contained HTML file with no framework and no external assets. It steps through items so you can mark pass or fail and write notes (open coding), and it saves to `labels.jsonl`.
+2. `markscheme taxonomy --labels labels.jsonl` groups failure notes into failure modes by deterministic keyword clustering (axial coding, roughly). It prints counts and examples.
+3. `markscheme export-cases --labels labels.jsonl` turns labelled failures into regression cases in `markscheme.yml` format, written to a review file and never straight into a suite.
+4. `markscheme calibrate` reads the same labels file, so the judge is measured on the failures you found.
+
+### 7.8 Comparison and gating
+
+`markscheme compare base.json candidate.json` diffs results per case. For pass/fail per case it uses McNemar's test: exact binomial when there are fewer than 25 discordant pairs, otherwise chi-square with continuity correction. For per-case scores it uses a paired bootstrap of the mean difference. It writes markdown for a PR comment. `--fail-on-regression significant` fails only when the candidate is worse with p < 0.05. `any` fails on any case that went from pass to fail. The action exposes the same option.
+
+### 7.9 Reports
+
+Every run writes `.markscheme/report.html`, a single self-contained file that is accessible and works offline. It covers scores, cases, reliability, retrieval, usage and calibration status, plus a methodology and limitations section. The action uploads it with the other results.
+
+### 7.10 Build plan (v2)
+
+The lead wrote the contracts first: `src/types.ts`, `src/config.ts`, `src/cli.ts` dispatch, `src/runner.ts` hooks and the stub signatures in `src/stats`. Builders own disjoint files and work in separate git worktrees.
+
+| Builder | Owns | Model |
+|---|---|---|
+| stats | `src/stats/*` | Opus |
+| traces | `src/traces/*`, `src/assertions/trajectory.ts`, `examples/traces/` | Opus |
+| calibration | `src/calibrate/*`, `src/assertions/rubric.ts` | Opus |
+| reliability | `src/reliability/*`, `src/score.ts`, `examples/flaky-agent/` | Sonnet |
+| review | `src/review/*`, `examples/review/` | Sonnet |
+| compare | `src/compare/*`, `action.yml`, `examples/compare/` | Sonnet |
+| report | `src/report/*` | Sonnet |
+| claude-cli judge | `src/judge/claude-cli.ts`, judge factory entry | Sonnet |
+| example data | `examples/calibration/` (synthetic dataset, labels by construction) | Sonnet, plus a blind judge |
+
+After integration, fresh reviewers run in this order: rubric review (Opus), a statistics correctness review (Opus) and a quick-start dry run (Sonnet).

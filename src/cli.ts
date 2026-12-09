@@ -11,15 +11,12 @@ import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
 import { runSuite } from "./runner.ts";
 import { badgeFor, formatPercent } from "./score.ts";
-import type { Judge, RunResult, WeeklyReport } from "./types.ts";
+import { UsageError } from "./errors.ts";
+import { MAX_REPEAT } from "./config.ts";
+import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
-export interface CliIo {
-  stdout: (text: string) => void;
-  stderr: (text: string) => void;
-  env: Record<string, string | undefined>;
-  cwd: string;
-}
+export type { CliIo } from "./types.ts";
 
 /** Exit codes: 0 passed, 1 failed the threshold or a required judge, 2 usage or config error. */
 export const EXIT_PASS = 0;
@@ -29,20 +26,25 @@ export const EXIT_CONFIG = 2;
 const HELP = `markscheme ${HARNESS_VERSION}: small, honest eval loops for AI agents
 
 Usage:
-  markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>]
+  markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
   markscheme badge --results <results.json> [--label markscheme]
+  markscheme report --results <results.json> [--out report.html]
+  markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any] [--markdown <file>]
+  markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json] [--seed 1]
+  markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
+  markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
+  markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
   markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
   markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
   markscheme export-promptfoo [--config markscheme.yml]
   markscheme --version | --help
 
-Judge specs: anthropic:<model>, openai-compatible:<model>, mock[:<fixture.json>], none.
+Judge specs: anthropic:<model>, openai-compatible:<model>, claude-cli[:<model>], mock[:<fixture.json>], none.
 MARKSCHEME_JUDGE in the environment overrides --judge and any judge in a config file.
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped, 2 usage or config error.
 `;
 
-class UsageError extends Error {}
 
 const defaultIo = (): CliIo => ({
   stdout: (t) => process.stdout.write(t),
@@ -118,19 +120,24 @@ function shortSummary(run: RunResult, outDir: string): string {
   return `${parts.join("\n")}\n`;
 }
 
-/** Writes results.json, score.json and summary.md, plus GitHub step summary and outputs when available. */
-export function writeResults(run: RunResult, outDir: string, io: CliIo): void {
+/** Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available. */
+export async function writeResults(run: RunResult, outDir: string, io: CliIo): Promise<void> {
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "results.json"), `${JSON.stringify(run, null, 2)}\n`);
   writeFileSync(join(outDir, "score.json"), `${JSON.stringify(badgeFor(run), null, 2)}\n`);
   const md = renderSummary(run);
   writeFileSync(join(outDir, "summary.md"), md);
+  const { renderHtmlReport } = (await import("./report/index.ts")) as { renderHtmlReport: (r: RunResult) => string };
+  const html = renderHtmlReport(run);
+  if (html !== "") writeFileSync(join(outDir, "report.html"), html);
   const stepSummary = io.env.GITHUB_STEP_SUMMARY;
   if (stepSummary) appendFileSync(stepSummary, `${md}\n`);
   const ghOutput = io.env.GITHUB_OUTPUT;
   if (ghOutput) {
     const score = run.summary.overall === null ? "" : String(Math.round(run.summary.overall * 10000) / 10000);
     appendFileSync(ghOutput, `score=${score}\npassed=${run.passed}\njudge-skipped=${run.summary.judgeSkipped}\n`);
+    // v2 outputs only appear for v2 runs, so v1 workflows see exactly the outputs they did before.
+    if (run.reliability) appendFileSync(ghOutput, `pass-hat-k=${Math.round(run.reliability.passHatK * 10000) / 10000}\nrepeat=${run.reliability.k}\n`);
   }
 }
 
@@ -150,6 +157,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
       out: { type: "string", short: "o", default: ".markscheme" },
       "require-judge": { type: "boolean", default: false },
       judge: { type: "string" },
+      repeat: { type: "string" },
     },
     strict: true,
     allowPositionals: false,
@@ -158,9 +166,16 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   const outDir = resolve(io.cwd, values.out);
   const config = await loadSuite(configPath);
   if (values["require-judge"]) config.requireJudge = true;
+  if (values.repeat !== undefined) {
+    const k = Number(values.repeat);
+    if (!Number.isInteger(k) || k < 1 || k > MAX_REPEAT) throw new UsageError(`--repeat must be a whole number from 1 to ${MAX_REPEAT}, got "${values.repeat}"`);
+    config.repeat = k;
+    // A case's own repeat wins over the suite's in the config, but the command line wins over both.
+    for (const c of config.cases) if (c.output === undefined) delete c.repeat;
+  }
   const judge = await makeJudge(values.judge ?? config.judge, io, outDir);
-  const run = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env } });
-  writeResults(run, outDir, io);
+  const run = await runSuite(config, { cwd: dirname(configPath), judge, env: { ...process.env, ...io.env }, outDir });
+  await writeResults(run, outDir, io);
   io.stdout(shortSummary(run, outDir));
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
@@ -251,7 +266,7 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
   const requireJudge = values["require-judge"];
   const run = await mod.runCopyCheck({ files: positionals, sourcesFile: values.sources, configFile: values.config, judge, cwd: io.cwd, requireJudge });
   if (values["require-judge"]) applyRequireJudge(run);
-  writeResults(run, outDir, io);
+  await writeResults(run, outDir, io);
   io.stdout(shortSummary(run, outDir));
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
@@ -270,6 +285,16 @@ async function cmdExportPromptfoo(args: string[], io: CliIo): Promise<number> {
   return EXIT_PASS;
 }
 
+/** v2 commands live in their own modules and are loaded only when used. */
+const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
+  report: async () => (await import("./report/cli.ts")).cmdReport,
+  compare: async () => (await import("./compare/index.ts")).cmdCompare,
+  calibrate: async () => (await import("./calibrate/index.ts")).cmdCalibrate,
+  review: async () => (await import("./review/index.ts")).cmdReview,
+  taxonomy: async () => (await import("./review/index.ts")).cmdTaxonomy,
+  "export-cases": async () => (await import("./review/index.ts")).cmdExportCases,
+};
+
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
 export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Promise<number> {
   const io: CliIo = { ...defaultIo(), ...ioOverrides };
@@ -286,6 +311,13 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
         return await cmdCopy(rest, io);
       case "export-promptfoo":
         return await cmdExportPromptfoo(rest, io);
+      case "report":
+      case "compare":
+      case "calibrate":
+      case "review":
+      case "taxonomy":
+      case "export-cases":
+        return await (await (V2_COMMANDS[command] as () => Promise<CommandHandler>)())(rest, io);
       case "--version":
       case "-v":
       case "version":
