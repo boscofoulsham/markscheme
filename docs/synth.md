@@ -38,7 +38,7 @@ Diversity of the 22 kept inputs
 Wrote 22 candidates to synth-review.yml. Review them before you copy any into markscheme.yml.
 ```
 
-The two removed inputs show a common problem: the model wrote the "ambiguous" message almost word for word like the "plain" one, so the difficulty dimension made no difference there. To see sampling instead of the full cross product, run it again with a smaller count and a different output file:
+The two removed inputs show a common problem. The fixture's canned answers make the "ambiguous" message almost word for word like the "plain" one, as a model can, so the difficulty dimension made no difference there. To see sampling instead of the full cross product, run it again with a smaller count and a different output file:
 
 ```text
 $ node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --count 12 --out synth-review-12.yml

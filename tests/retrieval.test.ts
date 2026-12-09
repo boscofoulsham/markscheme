@@ -97,7 +97,7 @@ describe("parseRetrievalOutput", () => {
       // Generous budget so slow or busy CI machines do not flake (a run took 2.6 s); quadratic parsing took tens of seconds.
       expect(performance.now() - started).toBeLessThan(10_000);
     }
-  }, 30_000);
+  }, 60_000);
 
   it("accepts pretty-printed JSON over several lines", () => {
     expect(parseRetrievalOutput(JSON.stringify({ results: [{ id: "a" }] }, null, 2))).toEqual({ ok: true, ids: ["a"] });

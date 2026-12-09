@@ -26,11 +26,11 @@ jobs:
   calibrate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - id: key
         name: Check for a key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           if [ -n "$ANTHROPIC_API_KEY" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -47,9 +47,12 @@ jobs:
         with:
           node-version: 22
       - if: steps.key.outputs.present == 'true'
-        run: npm ci
+        # No install scripts, and the key is not in this step's environment.
+        run: npm ci --ignore-scripts
       - if: steps.key.outputs.present == 'true'
         name: Calibrate Claude Haiku 5.5 on the bundled labels
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -o pipefail
           mkdir -p .markscheme

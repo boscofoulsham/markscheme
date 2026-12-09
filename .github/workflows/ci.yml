@@ -19,6 +19,8 @@ jobs:
         node: ["22.x", "24.x"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
@@ -136,6 +138,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -156,12 +160,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
-      # DESIGN.md is left out: its v1 sections quote product menu labels with American spelling.
       - run: node src/cli.ts copy README.md docs/DESIGN.md docs/loops.md docs/judges.md docs/synth.md docs/memory-pack.md docs/pages.md docs/axial-coding.md examples/calibration/README.md examples/synth/recorded/README.md examples/review/recorded/README.md examples/review/recorded-coded/README.md --config docs/copy.yml --out .markscheme/copy
 
   style:
@@ -169,6 +174,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Fail on U+2014 in tracked files
         run: |
           # git ls-files never lists node_modules (it is ignored). The byte escape avoids the character itself.
