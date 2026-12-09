@@ -4,7 +4,8 @@
 # Three jobs, so that no secret is ever in a job that runs agent code. The agent runs as the same user as
 # markscheme, so it can read any secret in its job, even one markscheme hides from its environment.
 #   eval     runs the agent, every case 3 times, with a read-only token and no judge key. With defer-judge,
-#            markscheme builds no judge, so judged checks wait for the next job. It uploads results.json.
+#            markscheme builds no judge, so judged checks wait for the next job. It uploads results.json and the
+#            trace files the agent wrote to .markscheme/traces/.
 #   judge    holds the judge key and runs no agent code. It checks out the repository only to read markscheme.yml
 #            and the rubric files, downloads the eval results and judges the stored outputs (mode rejudge never
 #            runs the suite's command). Then it applies the gates: the threshold, require-judge on main and, on
@@ -70,6 +71,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Download to .markscheme in the same folder as in the eval job (the action's working-directory), so rejudge
+      # finds results.json and reads the trace files again where results.json says they are. The trace files were
+      # written by the agent: rejudge reads only those inside the suite folder or .markscheme.
       - uses: actions/download-artifact@v7
         with:
           name: markscheme-eval

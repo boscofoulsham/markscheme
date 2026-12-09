@@ -3,7 +3,8 @@ description: Run a markscheme eval suite in CI, write a score badge, and fail th
 # Three modes, so an agent you do not trust never runs in a job that holds a secret (see examples/workflows/agent-repo-v2.yml):
 #   run      runs the suite (and the agent). With defer-judge it builds no judge, so the job needs no judge key.
 #   rejudge  judges the llm-rubric checks of .markscheme/results.json from an earlier run, then applies the gates.
-#            It runs no agent code: the suite file is only read, for the rubric text and the threshold.
+#            It runs no agent code. It reads the suite file, checks every other check again on the stored outputs,
+#            and reads the trace files in .markscheme/traces/ and any calibration file the suite names.
 #   publish  pushes .markscheme/score.json (and results.json with publish-results) to the badge branch. With
 #            publish-report it also renders the report again from results.json and pushes that. It runs no suite.
 author: Bosco Foulsham
@@ -13,7 +14,7 @@ branding:
 
 inputs:
   mode:
-    description: '"run" (the default) runs the suite. "rejudge" judges the results of an earlier run, read from .markscheme/results.json under working-directory, and runs no agent code. "publish" pushes .markscheme/score.json (and results.json with publish-results) under working-directory to the badge branch, only on a push to the default branch. It runs no suite: with publish-report it only renders the report from results.json.'
+    description: '"run" (the default) runs the suite. "rejudge" judges the results of an earlier run, read from .markscheme/results.json under working-directory, and runs no agent code. It checks every other check again on the stored outputs, and reads the trace files in .markscheme/traces/ and any calibration file the suite names. "publish" pushes .markscheme/score.json (and results.json with publish-results) under working-directory to the badge branch, only on a push to the default branch. It runs no suite: with publish-report it only renders the report from results.json.'
     default: run
   defer-judge:
     description: 'Set to "true" in mode run to build no judge, so the job that runs the agent needs no judge key. Judged checks are skipped and the step passes once results are written. Run mode rejudge in a later job, which holds the key and runs no agent code, to judge them and apply the threshold.'
@@ -52,10 +53,10 @@ inputs:
     description: Token used to push the badge branch, and to read it when compare-to is badge-branch. The default is the job token.
     default: ${{ github.token }}
   repeat:
-    description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file.'
+    description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file. In mode rejudge it is passed to markscheme rejudge, which refuses results from a run with a different repeat.'
     default: ""
   compare-to:
-    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped. Compare judged results only: with defer-judge, set compare-to on the rejudge step, not on the run step.'
+    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped. An invalid badge-branch name is a warning too. Under fail-on-regression "significant" or "any", a badge branch that exists but cannot be read, or an invalid name, fails the step instead. Compare judged results only: with defer-judge, set compare-to on the rejudge step, not on the run step. For an agent you do not trust, set compare-to only in mode rejudge: in mode run the agent ran earlier in the same job and could change what the fetch runs.'
     default: ""
   fail-on-regression:
     description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped. Under "significant" or "any", baseline cases missing from this run also fail it, unless allow-missing is "true".'
@@ -75,7 +76,7 @@ outputs:
     description: Number of judged checks that were skipped.
     value: ${{ steps.run.outputs.judge-skipped }}
   pass-hat-k:
-    description: Share of cases that passed on every attempt, from 0 to 1. Empty unless the run used repeat.
+    description: Share of cases that passed on every attempt, from 0 to 1, when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used repeat.
     value: ${{ steps.run.outputs.pass-hat-k }}
   comparison-verdict:
     description: '"regression", "improvement" or "no significant change". Empty when compare-to is not set or no baseline was found.'
@@ -145,7 +146,8 @@ runs:
         if [ "$MS_MODE" = "rejudge" ]; then
           # Reads the suite file and results.json, calls the judge, and never runs the suite's command.
           args=(rejudge --results .markscheme/results.json --config "$MS_CONFIG" --out .markscheme)
-          if [ -n "$MS_REPEAT" ]; then echo "::warning::repeat is ignored in mode rejudge: it judges the attempts the run made."; fi
+          # rejudge refuses results from a run with a different repeat, so the attempts it judges are the ones asked for.
+          if [ -n "$MS_REPEAT" ]; then args+=(--repeat "$MS_REPEAT"); fi
         else
           args=(run --config "$MS_CONFIG" --out .markscheme)
           if [ -n "$MS_REPEAT" ]; then args+=(--repeat "$MS_REPEAT"); fi
@@ -189,23 +191,48 @@ runs:
           echo "::warning::No results.json was produced, so the comparison was skipped."
           exit 0
         fi
+        # A baseline that is not there yet skips the comparison with a warning. A badge branch that should be readable
+        # but is not also does so under fail-on-regression none; under a gate policy it fails the step, so the gate is
+        # never skipped without notice.
+        skip_comparison() {
+          echo "::warning::$1 The comparison was skipped."
+          exit 0
+        }
+        baseline_unreadable() {
+          if [ "$MS_FAIL_POLICY" = "none" ]; then skip_comparison "$1"; fi
+          echo "::error::$1 fail-on-regression is $MS_FAIL_POLICY, so the step fails rather than skip the gate."
+          exit 1
+        }
         baseline="$MS_COMPARE_TO"
         if [ "$MS_COMPARE_TO" = "badge-branch" ]; then
           baseline="$(mktemp -d)/results.json"
-          git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null || exit 0
+          if ! git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null 2>&1; then
+            baseline_unreadable "badge-branch \"$MS_BADGE_BRANCH\" is not a valid branch name, so no baseline could be read."
+          fi
           tmp="$(mktemp -d)"
           auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::$auth"
           # The token goes to git through its environment (GIT_CONFIG_*), never on a command line, and git
           # ignores global and system config, so nothing the agent wrote there can redirect or hook the fetch.
           export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-          # Read-only: fetch one commit into a throwaway repository and read one file from it.
-          if ! ( cd "$tmp" && git init --quiet \
-              && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-                   git fetch --quiet --depth 1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/heads/$MS_BADGE_BRANCH" \
-              && git show FETCH_HEAD:results.json > "$baseline" ) 2> /dev/null; then
-            echo "::warning::No results.json found on the $MS_BADGE_BRANCH branch (expected on the first run, and whenever the default branch does not set publish-results: \"true\"), so the comparison was skipped."
-            exit 0
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git_with_token() {
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git "$@"
+          }
+          # Read-only. ls-remote exits 2 when the branch does not exist (the first run) and another code when the
+          # repository cannot be read (network or token).
+          git_with_token ls-remote --exit-code "$remote" "refs/heads/$MS_BADGE_BRANCH" > /dev/null 2>&1
+          case $? in
+            0) ;;
+            2) skip_comparison "The $MS_BADGE_BRANCH branch does not exist yet (expected until a push to the default branch publishes it)." ;;
+            *) baseline_unreadable "The $MS_BADGE_BRANCH branch could not be read (a network or token problem)." ;;
+          esac
+          # Fetch one commit into a throwaway repository and read one file from it.
+          if ! ( cd "$tmp" && git init --quiet && git_with_token fetch --quiet --depth 1 "$remote" "refs/heads/$MS_BADGE_BRANCH" ) > /dev/null 2>&1; then
+            baseline_unreadable "The $MS_BADGE_BRANCH branch exists but could not be fetched."
+          fi
+          if ! git -C "$tmp" show FETCH_HEAD:results.json > "$baseline" 2> /dev/null; then
+            skip_comparison "No results.json on the $MS_BADGE_BRANCH branch (expected until the default branch sets publish-results: \"true\")."
           fi
         elif [ ! -f "$baseline" ]; then
           echo "::warning::Baseline file $MS_COMPARE_TO was not found, so the comparison was skipped."
@@ -222,6 +249,10 @@ runs:
           node -e 'const r = JSON.parse(require("node:fs").readFileSync(".markscheme/comparison.json", "utf8")); console.log("verdict=" + r.verdict);' >> "$GITHUB_OUTPUT" || true
         fi
 
+    # Every path is under .markscheme, so the artefact keeps that layout: download it to .markscheme under the same
+    # working-directory and mode rejudge finds results.json and the trace files where results.json says they are.
+    # The trace files were written by the agent, so they are untrusted: rejudge reads only trace files that
+    # results.json lists and that lie inside the suite folder or the results folder.
     - name: Upload results
       if: always() && inputs.mode != 'publish'
       uses: actions/upload-artifact@v7
@@ -234,6 +265,7 @@ runs:
           ${{ inputs.working-directory }}/.markscheme/report.html
           ${{ inputs.working-directory }}/.markscheme/comparison.md
           ${{ inputs.working-directory }}/.markscheme/comparison.json
+          ${{ inputs.working-directory }}/.markscheme/traces/
         include-hidden-files: true
         if-no-files-found: ignore
 
@@ -287,12 +319,16 @@ runs:
       if: always() && steps.run.outcome != 'skipped'
       shell: bash
       env:
+        MS_MODE: ${{ inputs.mode }}
         MS_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
         MS_COMPARE_EXIT: ${{ steps.compare.outputs.compare-exit-code }}
         MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
       run: |
         status=0
-        if [ "${MS_EXIT_CODE:-1}" != "0" ]; then
+        if [ "$MS_MODE" = "rejudge" ] && [ "${MS_EXIT_CODE:-}" = "2" ]; then
+          echo "::error::markscheme rejudge refused the results (exit code 2). results.json did not match the suite file or was refused, or a setting is wrong. No judged results were written: the Run suite step log says why."
+          status=1
+        elif [ "${MS_EXIT_CODE:-1}" != "0" ]; then
           echo "::error::markscheme did not pass (exit code ${MS_EXIT_CODE:-unknown}). See the job summary."
           status=1
         fi
