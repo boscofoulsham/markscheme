@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { maskLeakedAttempt } from "./assertions/memory.ts";
@@ -12,7 +12,7 @@ import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
 import { isTrajectoryType } from "./assertions/trajectory.ts";
 import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
-import { loadTraces } from "./traces/index.ts";
+import { loadTraces, type TraceSource } from "./traces/index.ts";
 import { formatPercent, summarise } from "./score.ts";
 import { agentEnvironment } from "./secrets.ts";
 import { mapLimit } from "./util/concurrency.ts";
@@ -204,16 +204,12 @@ interface AttemptRun {
   traceFiles: string[];
 }
 
-/** Lists trace files an agent wrote into its per-attempt directory, as absolute paths. */
-function traceFilesIn(dir: string): string[] {
-  try {
-    return readdirSync(dir)
-      .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
-      .sort()
-      .map((f) => join(dir, f));
-  } catch {
-    return [];
-  }
+/**
+ * The agent's per-attempt trace directory as a trace source, read with every subfolder (see loadTraces), or nothing
+ * when the agent removed the directory.
+ */
+function traceFilesIn(dir: string): TraceSource[] {
+  return existsSync(dir) ? [{ path: dir, allSubfolders: true }] : [];
 }
 
 /** Marks a trace path that lies outside both folders, so only its file name is stored. */
@@ -273,7 +269,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
-  const tracePaths: string[] = [...(c.traces ?? [])];
+  const tracePaths: TraceSource[] = [...(c.traces ?? [])];
 
   if (c.output !== undefined) {
     output = c.output;
