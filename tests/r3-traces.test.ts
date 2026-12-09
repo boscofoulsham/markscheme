@@ -292,7 +292,8 @@ describe("3. token counts are safe whole numbers and sums stay finite", () => {
     expect(budget?.status).toBe("fail");
     expect(budget?.details?.traceErrors).toHaveLength(2);
     expect(await cmdReport(["--results", join(outDir, "results.json"), "--out", join(dir, "report.html")], c.io)).toBe(0);
-    expect(c.err()).toBe("");
+    // The only line allowed is the notice of variables hidden from the agent, which depends on the test's environment.
+    expect(c.err().replace(/^markscheme: hidden from the agent .*\n/, "")).toBe("");
   });
 });
 
