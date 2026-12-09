@@ -44,6 +44,20 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // CLI session key (BW_SESSION) and the 1Password CLI session token (OP_SESSION_<account>).
   /^(SSHPASS|BW_SESSION)$/i,
   /^OP_SESSION_/i,
+  // Headers that the OpenTelemetry OTLP exporter sends with every request (OTEL_EXPORTER_OTLP_HEADERS and its
+  // _TRACES_, _METRICS_ and _LOGS_ forms, from the OpenTelemetry specification). They carry the tracing service's API
+  // key or Authorization header.
+  /^OTEL_EXPORTER_OTLP_(TRACES_|METRICS_|LOGS_)?HEADERS$/i,
+  // Registry logins as JSON: DOCKER_AUTH_CONFIG (GitLab CI and the Docker credential format) and
+  // VSS_NUGET_EXTERNAL_FEED_ENDPOINTS (the Azure Artifacts credential provider).
+  /^(DOCKER_AUTH_CONFIG|VSS_NUGET_EXTERNAL_FEED_ENDPOINTS)$/i,
+  // Bundler's login for a gem source: BUNDLE_ and the host, with each "." written "__" (BUNDLE_GITHUB__COM,
+  // BUNDLE_GEMS__EXAMPLE__COM). Bundler also writes build flags, local overrides and `bundle gem` settings this way
+  // (BUNDLE_BUILD__NOKOGIRI, BUNDLE_LOCAL__RACK, BUNDLE_GEM__TEST). Those have one "__" and stay visible; a host has
+  // at least one "." of its own, so BUNDLE_GEM__FURY__IO (gem.fury.io) still matches.
+  /^BUNDLE_(?!(BUILD|LOCAL|GEM)__((?!__).)*$).+__./i,
+  // Ends in AUTH_IDENT: Yarn's npmAuthIdent setting (YARN_NPM_AUTH_IDENT), a "user:password" login.
+  /(^|_)AUTH_IDENT$/i,
 ];
 
 /**
@@ -82,6 +96,48 @@ const HIDDEN_SETTING_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS
 const KEY_AGENT_NAMES: ReadonlySet<string> = new Set(["SSH_AUTH_SOCK", "GPG_AGENT_INFO"]);
 
 /**
+ * Token formats that start the same way every time (a service's prefix, or "eyJ" for a JSON Web Token), so a token
+ * can be told apart from an ordinary word. The privacy-leak check (src/assertions/memory.ts, category api-key) knows most of the same shapes.
+ * Each needs a minimum length (and `sk-` a digit) so that words such as sk-learn, npm_config_cache and hf_hub_download
+ * do not match.
+ */
+const TOKEN_SHAPES: readonly RegExp[] = [
+  // GitHub: ghp_ (personal), gho_ (OAuth), ghu_ (user to server), ghs_ (server to server), ghr_ (refresh), and the
+  // fine-grained github_pat_.
+  /gh[pousr]_[A-Za-z0-9]{36,}/,
+  /github_pat_\w{22,}/,
+  // Anthropic (sk-ant-), OpenAI (sk-proj-, sk-svcacct-, sk-) and others that start sk-.
+  /sk-(?=[\w-]*\d)[\w-]{20,}/,
+  // Stripe secret and restricted keys.
+  /[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/,
+  // Slack: xoxb- (bot), xoxp- (user), xoxa- and xoxs- (older app and session tokens), xoxr- and xoxe- (refresh).
+  /xox[abeprs]-[A-Za-z0-9-]{10,}/,
+  // GitLab personal, deploy, runner and pipeline trigger tokens.
+  /gl(?:pat|dt|rt|ptt)-[\w-]{20,}/,
+  // AWS access key ids: AKIA (long-term) and ASIA (temporary). Exactly 20 characters.
+  /(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/,
+  // Hugging Face, npm and Google API keys, and PyPI upload tokens (every one starts pypi-AgE).
+  /hf_[A-Za-z0-9]{30,}/,
+  /npm_[A-Za-z0-9]{36,}/,
+  /AIza[\w-]{35}/,
+  /pypi-AgE[\w-]{20,}/,
+  // A JSON Web Token: three base64url parts joined by ".", the first a JSON header ("eyJ" is base64 for '{"').
+  /eyJ[\w-]{5,}\.[\w-]{10,}\.[\w-]{10,}/,
+];
+
+/**
+ * Header names whose value is a credential, as an HTTP header ("x-api-key: ...") or as an item of a header list
+ * ("api-key=...,x-dataset=..." in OTEL_EXPORTER_OTLP_HEADERS). Any words joined by "-" may come before the
+ * last ones, so x-api-key, dd-api-key (Datadog) and x-goog-api-key (Google) match through api-key, and
+ * lightstep-access-token through access-token. The others: x-auth-token (OpenStack), x-amz-security-token (AWS),
+ * signoz-ingestion-key (SigNoz), ocp-apim-subscription-key (Azure API Management), x-sf-token (Splunk),
+ * private-token and job-token (GitLab), x-honeycomb-team (Honeycomb), uptrace-dsn (Uptrace) and the signature of a
+ * presigned AWS or Google Cloud Storage URL.
+ */
+const CREDENTIAL_HEADER_NAMES =
+  /(?:[a-z0-9]+-)*(?:api-?key|auth-token|access-token|security-token|ingestion-key|subscription-key|sf-token)|private-token|job-token|x-honeycomb-team|uptrace-dsn|x-amz-signature|x-goog-signature/;
+
+/**
  * The one rule set for secret values. A variable whose value matches any of these is kept from the agent, whatever its
  * name. In every value and every string markscheme writes, the secret part of each match (group 2) becomes "***" and
  * the context before it (group 1) is kept.
@@ -94,17 +150,33 @@ const SECRET_VALUE_RULES: readonly RegExp[] = [
   // CI. The user name must be 20 or more letters, digits or "_.~%-", with at least one digit, so an ordinary login
   // (git@host, deploy-user@host) is kept.
   /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi,
-  // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=... The
-  // name must start the text or follow "?", "&", ";", a space or a quote. The secret stops at "&", "#", ";", a space
-  // or a quote. Names match in lower case only, as query strings and form bodies write them, so the PWD=/home/...
-  // line that `env` prints is kept.
-  /((?:^|[?&;\s'"])(?:password|passwd|pwd|secret|client_secret|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)([^\s&#;'"<>]+)/g,
-  // An HTTP Authorization or Proxy-Authorization header. The scheme (Bearer, Basic, token, Bot, Digest) is kept.
-  /(\b(?:proxy-)?authorization\s*:\s*(?:(?:bearer|basic|token|bot|digest)\s+)?)([^\s'"]+)/gi,
+  // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=..., and sig=
+  // (the signature of an Azure shared access signature). The name must start the text or follow "?", "&", ";", ",",
+  // a space or a quote. The secret stops at "&", "#", ";", a space or a quote. Names match in lower case only, as
+  // query strings and form bodies write them, so the PWD=/home/... line that `env` prints is kept.
+  /((?:^|[?&;,\s'"])(?:password|passwd|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)([^\s&#;'"<>]+)/g,
+  // An HTTP Authorization or Proxy-Authorization header, written "name: value" (HTTP), "name=value" (a header list
+  // such as OTEL_EXPORTER_OTLP_HEADERS, where a space may be written %20) or as a quoted key and value (JSON). The
+  // scheme (Bearer, Basic, token, Bot, Digest, Api-Token, ApiKey, sso-key) is kept. The credential stops at a space,
+  // a quote or ",", which separates the items of a header list.
+  /((?<![a-z0-9])(?:proxy-)?authorization['"]?\s*[:=]\s*['"]?(?:(?:bearer|basic|token|bot|digest|api-token|apikey|sso-key)(?:\s+|%20))?)([^\s'",]+)/gi,
+  // A header that carries a credential (CREDENTIAL_HEADER_NAMES), in any letter case, written as the Authorization
+  // header is. The name must start the text or follow a space, ",", ";", "?", "&", "=" (as in the NAME=value lines
+  // that `env` prints), a quote, "{" or "(". The value stops at a space, ",", ";", "&", "#", a quote, "<" or ">".
+  new RegExp(`((?:^|[\\s,;?&='"{(])(?:${CREDENTIAL_HEADER_NAMES.source})['"]?\\s*[:=]\\s*['"]?)([^\\s,;&#'"<>]+)`, "gi"),
+  // A bare Bearer or Basic credential, such as a variable set to "Bearer eyJ...". So that prose ("Bearer of bad news",
+  // "Basic information") is kept, the credential must have a digit, "+", "/" or "=", and be 16 or more token
+  // characters after Bearer or 12 or more base64 characters after Basic.
+  /((?<![a-z0-9])bearer(?:\s+|%20))((?=[\w.~+/-]*[\d+/=])[\w.~+/-]{16,}=*)/gi,
+  /((?<![a-z0-9])basic(?:\s+|%20))((?=[a-z0-9+/]*[\d+/=])[a-z0-9+/]{12,}=*)/gi,
+  // A token in a known format (TOKEN_SHAPES). It must start a run of letters, digits, "_" and "-". The whole token
+  // is the secret.
+  new RegExp(`(?<![\\w-])()(${TOKEN_SHAPES.map((shape) => shape.source).join("|")})`, "g"),
   // A PEM private key ("-----BEGIN RSA PRIVATE KEY-----" and the like). The secret is everything up to the next "-----".
   /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)((?:[^-]|-(?!----))+)/gi,
-  // A JSON string field named private_key, as in a cloud service account file.
-  /("private_key"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+  // A JSON string field that holds a secret: private_key (a cloud service account file), password, client_secret,
+  // and auth and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG).
+  /("(?:private_key|password|client_secret|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
   // A Slack or Discord webhook URL, whose path is the secret.
   /(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))([^\s"'<>]+)/gi,
 ];
@@ -158,7 +230,8 @@ export function hasUrlPassword(value: string): boolean {
 
 /**
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
- * query or form parameter, an Authorization header, a private key or a webhook URL.
+ * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a token in
+ * a known format, a private key, a secret JSON field or a webhook URL.
  */
 export function hasSecretValue(value: string): boolean {
   return SECRET_VALUE_RULES.some((rule) => value.search(rule) !== -1);
@@ -259,9 +332,9 @@ function decodePercent(text: string): string {
 /**
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
  * whole. Then replaces the secret part of every value rule match, whoever wrote it: the password or token user name
- * of a URL, the value of a secret parameter, the credential of an Authorization header, the body of a PEM private
- * key, a JSON private_key field and the path of a webhook URL. So a short secret, or one that came from somewhere
- * other than the environment, is hidden too.
+ * of a URL, the value of a secret parameter, the credential of an Authorization or other credential header, a bare
+ * Bearer or Basic credential, a token in a known format, the body of a PEM private key, a secret JSON field and the
+ * path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
@@ -270,13 +343,35 @@ export function redactText(text: string, secrets: readonly string[]): string {
   return out;
 }
 
-/** A copy of `value` with every string redacted, at any depth. Numbers, booleans and null are kept as they are. */
+/**
+ * A copy of `value` with every string redacted, at any depth, object keys included (a key can come from the agent,
+ * such as a tool name). Numbers, booleans and null are kept as they are. A key with no secret in it is kept as it is,
+ * so field names never change. If a redacted key is the same as another key of the object, " (2)", " (3)" and so on
+ * is added to it, so no entry is lost.
+ */
 export function redactDeep<T>(value: T, secrets: readonly string[]): T {
   const walk = (v: unknown): unknown => {
     if (typeof v === "string") return redactText(v, secrets);
     if (Array.isArray(v)) return v.map(walk);
-    if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, inner]) => [k, walk(inner)]));
+    if (v !== null && typeof v === "object") {
+      const entries = Object.entries(v);
+      const keys = redactKeys(entries.map(([key]) => key), secrets);
+      return Object.fromEntries(entries.map(([, inner], i) => [keys[i] as string, walk(inner)]));
+    }
     return v;
   };
   return walk(value) as T;
+}
+
+/** The keys of one object, redacted. Unchanged keys keep their names; a redacted key that clashes gets a number. */
+function redactKeys(keys: readonly string[], secrets: readonly string[]): string[] {
+  const redacted = keys.map((key) => redactText(key, secrets));
+  const taken = new Set(redacted.filter((key, i) => key === keys[i]));
+  return redacted.map((key, i) => {
+    if (key === keys[i]) return key;
+    let unique = key;
+    for (let n = 2; taken.has(unique); n++) unique = `${key} (${n})`;
+    taken.add(unique);
+    return unique;
+  });
 }
