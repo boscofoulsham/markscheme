@@ -249,7 +249,7 @@ The key is read from the environment only. It is never written to results.
 - Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`, then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c).
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
-- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite. See [docs/synth.md](docs/synth.md).
+- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite, and `--force` never replaces a suite file. See [docs/synth.md](docs/synth.md).
 - Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
 
 In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
@@ -571,7 +571,7 @@ markscheme --version | --help
 | `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
 | `calibrate` | Measures a judge against human labels and writes `calibration.json`. `--judge` calls a judge live, `--verdicts` reads answers recorded elsewhere |
 | `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
-| `taxonomy` | Groups failure notes into failure modes by keyword |
+| `taxonomy` | Groups failure notes into failure modes by keyword. With `--judge <spec>`, also asks a model for suggested failure modes, which you check against the traces. Without a key that step is skipped with a note. See [docs/axial-coding.md](docs/axial-coding.md) |
 | `export-cases` | Writes regression cases from labelled failures to a file for you to review |
 | `synth` | Writes candidate inputs for combinations of dimensions (persona x scenario x difficulty, say) to a review file, with coverage, near-duplicate removal and diversity reports. See [docs/synth.md](docs/synth.md) |
 | `weekly` | Scores agent handbacks against outcomes and writes the weekly report and lessons |
