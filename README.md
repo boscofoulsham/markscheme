@@ -185,7 +185,7 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
   results written to .markscheme
 ```
 
-"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`. For the full report, open `.markscheme/report.html` in a browser.
+"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`. For the full report, open `.markscheme/report.html` in a browser. If your shell has variables that look like secrets, an extra line on stderr names the ones kept from the agent (never their values). That is expected.
 
 ### 4. See a skipped judge fail on purpose
 
@@ -301,6 +301,8 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 | `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 9 to switch the judge on |
 | `FAILED` with `judge required but 1 judged check was skipped` | You used `--require-judge` without a working key | Set `ANTHROPIC_API_KEY` (step 9), or drop `--require-judge` |
 | `first error: ... HTTP 401` or `invalid x-api-key` | The API key is wrong or a placeholder. The judged check is an error, and the run can still pass on the other checks | Set a real key, and add `--require-judge` so a judge that does not answer fails the run |
+| `Cannot find module '.../src/cli.ts'` | You are not in the clone | Run `cd markscheme`, then try again |
+| `markscheme: hidden from the agent because they look like secrets ...` on stderr | Your shell has variables whose names or values look like secrets. The line names them, never their values | Expected. To pass one to the agent, list it in `run.env_passthrough` (see [Security notes](#security-notes)) |
 | `markscheme: command not found` | There is no global command | Use `node src/cli.ts ...`, or run `npm link` in the clone |
 
 ## Use it in your own repo

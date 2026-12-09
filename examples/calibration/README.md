@@ -72,7 +72,7 @@ It does not show how well a live API judge would do. A perfect score on 40 items
 ## See the gate refuse a judge
 
 ```sh
-node src/cli.ts run --config examples/calibration/gated.yml
+node src/cli.ts run --config examples/calibration/gated.yml --out .markscheme/gated
 ```
 
 Exit code 1 is expected. The suite has two cases with a judged check each, and `judge.require_calibration` asks for a TPR and TNR of at least 0.8:
@@ -96,15 +96,18 @@ From the repository root, with the recorded verdicts:
 ```sh
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out .markscheme/calibration-ungrounded.json
+node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out .markscheme/calibration-partial.json
 ```
 
-To regenerate the committed files byte for byte, as the `reproducible-examples` job in `.github/workflows/ci.yml` does, run these from the repository root. `SOURCE_DATE_EPOCH` fixes the `createdAt` time in the reports (1796817600 is 2026-12-09 12:00:00 UTC):
+The third is the run that tests the correction: the judge passes 0.32, corrected to 0.63 (0.37 to 1.00).
+
+To regenerate the committed files byte for byte, as the `reproducible-examples` job in `.github/workflows/ci.yml` does, run these from the repository root. `SOURCE_DATE_EPOCH`, set for each command only, fixes the `createdAt` time in the reports (1796817600 is 2026-12-09 12:00:00 UTC):
 
 ```sh
 node examples/calibration/generate.mjs
-export SOURCE_DATE_EPOCH=1796817600
-node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
-node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out examples/calibration/calibration-partial.json
 git diff --exit-code -- examples/
 ```
 

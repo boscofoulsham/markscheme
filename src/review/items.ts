@@ -175,7 +175,8 @@ export async function loadItems(path: string, cwd: string): Promise<LoadedItems>
   const loaded = await loadTraces([path], cwd);
   if (loaded.traces.length === 0) {
     const why = loaded.errors.length > 0 ? ` (${loaded.errors[0]})` : "";
-    throw new UsageError(`no items found in ${basename(full)}: it is not a results file, a labels file or readable traces${why}`);
+    const where = info.isDirectory() ? ". A folder gives only the trace files directly in it and in its subagents folders, so point at the folder that holds them" : "";
+    throw new UsageError(`no items found in ${basename(full)}: it is not a results file, a labels file or readable traces${why}${where}`);
   }
   return { kind: "traces", items: itemsFromTraces(loaded.traces), warnings: loaded.errors, ownLabelsPath: null };
 }
