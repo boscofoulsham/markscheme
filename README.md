@@ -170,16 +170,16 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
 ### 4. See a skipped judge fail on purpose
 
 ```sh
-node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge --out .markscheme/require-judge
 ```
 
-With no API key this prints `FAILED` and exits with code 1:
+With no API key this prints `FAILED` and exits with code 1. It writes to its own folder, so step 3's files stay as they were:
 
 ```text
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
   deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
   - judge required but 1 judged check was skipped (judge anthropic:claude-haiku-5-5 unavailable)
-  results written to .markscheme
+  results written to .markscheme/require-judge
 ```
 
 That is the point: a check that did not run is never a pass.
