@@ -21,6 +21,8 @@ const runSchema = z.object({
   judge: z.object({ id: z.string().nullable() }),
   summary: z.object({ overall: z.number().nullable(), judgeSkipped: z.number() }),
   cases: z.array(caseSchema),
+  // Present when the run used repeat; compare shows pass^k from it, for information.
+  reliability: z.object({ k: z.number().int().positive(), passHatK: z.number().min(0).max(1) }).optional(),
 });
 
 /** The parts of a markscheme.run/v1 file that the comparison reads. */

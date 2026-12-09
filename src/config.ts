@@ -228,6 +228,7 @@ const suiteSchema = z.strictObject({
           error: "expected a list of environment variable names",
         })
         .optional(),
+      env: z.enum(["inherit", "minimal"], { error: 'expected "inherit" or "minimal"' }).optional(),
     })
     .optional(),
   cases: z.array(z.unknown(), { error: "expected a list of cases" }).default([]),
@@ -408,6 +409,7 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
     if (s.run.timeout_ms !== undefined) config.run.timeoutMs = s.run.timeout_ms;
     if (s.run.cwd !== undefined) config.run.cwd = s.run.cwd;
     if (s.run.env_passthrough !== undefined) config.run.envPassthrough = [...new Set(s.run.env_passthrough)];
+    if (s.run.env !== undefined) config.run.env = s.run.env;
   }
   return config;
 }

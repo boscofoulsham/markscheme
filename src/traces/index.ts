@@ -149,10 +149,19 @@ function tooLong(line: string): boolean {
 }
 
 interface TraceFile {
-  /** As shown in results and errors: the configured path, or that directory joined with the file name. */
+  /** As shown in results and errors: see TracePathDisplay. */
   display: string;
   absolute: string;
 }
+
+/**
+ * How a trace path is shown in `files` and in error messages, given its absolute form and the path as configured.
+ * The default shows the configured path (a directory's files as that directory joined with the file name).
+ * The runner passes one that never shows an absolute path, because results.json can be published.
+ */
+export type TracePathDisplay = (absolute: string, configured: string) => string;
+
+const showConfigured: TracePathDisplay = (_absolute, configured) => configured;
 
 /**
  * Reads trace files. Each path is a file (.jsonl, .json, .ndjson) or a directory (its files with those
@@ -160,9 +169,9 @@ interface TraceFile {
  * is reported in errors. Traces with the same format and id in several files are merged. Never throws:
  * every problem, including an unreadable directory, is reported in errors.
  */
-export async function loadTraces(paths: readonly string[], baseDir: string): Promise<LoadedTraces> {
+export async function loadTraces(paths: readonly string[], baseDir: string, show: TracePathDisplay = showConfigured): Promise<LoadedTraces> {
   const errors: string[] = [];
-  const { files, problems } = await listTraceFiles(paths, baseDir);
+  const { files, problems } = await listTraceFiles(paths, baseDir, show);
   for (const p of problems) errors.push(p);
   const traces: Trace[] = [];
   const read: string[] = [];
@@ -184,7 +193,7 @@ export async function loadTraces(paths: readonly string[], baseDir: string): Pro
   return { traces: merged, files: read, errors };
 }
 
-async function listTraceFiles(paths: readonly string[], baseDir: string): Promise<{ files: TraceFile[]; problems: string[] }> {
+async function listTraceFiles(paths: readonly string[], baseDir: string, show: TracePathDisplay): Promise<{ files: TraceFile[]; problems: string[] }> {
   const files: TraceFile[] = [];
   const problems: string[] = [];
   const seen = new Set<string>();
@@ -195,23 +204,24 @@ async function listTraceFiles(paths: readonly string[], baseDir: string): Promis
   };
   for (const path of paths) {
     const absolute = resolve(baseDir, path);
+    const shown = show(absolute, path);
     const info = await stat(absolute).catch(() => null);
     if (info === null) {
-      problems.push(`${path}: trace path not found`);
+      problems.push(`${shown}: trace path not found`);
     } else if (info.isDirectory()) {
       const entries = await readdir(absolute, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
-        problems.push(`${path}: directory could not be read (${err.code ?? err.message})`);
+        problems.push(`${shown}: directory could not be read (${err.code ?? err.message})`);
         return [];
       });
       const names = entries
         .filter((e) => !e.isDirectory() && TRACE_EXTENSIONS.test(e.name))
         .map((e) => e.name)
         .sort();
-      for (const name of names) add({ display: join(path, name), absolute: join(absolute, name) });
+      for (const name of names) add({ display: show(join(absolute, name), join(path, name)), absolute: join(absolute, name) });
     } else if (info.isFile()) {
-      add({ display: path, absolute });
+      add({ display: shown, absolute });
     } else {
-      problems.push(`${path}: not a file or directory`);
+      problems.push(`${shown}: not a file or directory`);
     }
   }
   return { files, problems };

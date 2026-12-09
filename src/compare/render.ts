@@ -1,12 +1,11 @@
 // Markdown for a PR comment, and the structured JSON result.
 import { formatPercent } from "../score.ts";
+import { markdownCell } from "../util/markdown.ts";
 import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy } from "./analyse.ts";
 import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, signed } from "./analyse.ts";
 
-/** Escapes text for a markdown table cell. */
-export function cell(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n|\r/g, " ");
-}
+/** Escapes untrusted text (case ids, suite names, warnings) for the comparison markdown. */
+export const cell = markdownCell;
 
 function describe(o: CaseOutcome | null): string {
   if (o === null) return "absent";
@@ -52,16 +51,28 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
     for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline))} | ${cell(describe(x.candidate))} | ${cell(changeText(x))} |`);
     lines.push("");
   }
+  if (result.usesAttempts) lines.push(attemptRuleLine(), "");
+  const reliability = reliabilityLine(result);
+  if (reliability !== null) lines.push(reliability, "");
   lines.push("### Tests", "", signFlipLine(result), intervalLine(result), mcnemarLine(result), "");
-  if (result.usesAttempts) {
-    lines.push(`Cases that ran several times are scored by their attempt pass rate and count as passed at ${ATTEMPT_PASS_RATE * 100}% or more.`, "");
-  }
   if (result.warnings.length > 0) {
     lines.push("### Warnings", "");
     for (const w of result.warnings) lines.push(`- ${cell(w.charAt(0).toUpperCase() + w.slice(1))}.`);
     lines.push("");
   }
   return `${lines.join("\n")}\n`.replace(/\n{3,}$/, "\n");
+}
+
+/** How a case that ran several times is called passed, so a lower pass rate that is not a regression is explained. */
+function attemptRuleLine(): string {
+  return `Cases that ran several times are scored by their attempt pass rate and count as passed at ${ATTEMPT_PASS_RATE * 100}% or more, so a case that ran several times counts as passed when at least half its attempts passed. A lower pass rate that stays at or above half shows as worsened, not regressed.`;
+}
+
+/** pass^k of both runs, shown whenever both used repeat, so a reliability drop shows even when no case verdict changed. */
+function reliabilityLine(result: Comparison): string | null {
+  const { baseline, candidate } = result.reliability;
+  if (baseline === null || candidate === null) return null;
+  return `Reliability (for information, not part of the verdict): pass^k baseline ${formatPercent(baseline.passHatK)} (k = ${baseline.k}) vs candidate ${formatPercent(candidate.passHatK)} (k = ${candidate.k}).`;
 }
 
 function signFlipLine(result: Comparison): string {
@@ -107,6 +118,7 @@ export function toJson(
     verdict: result.verdict,
     verdictReason: result.verdictReason,
     attemptPassRateThreshold: result.usesAttempts ? ATTEMPT_PASS_RATE : null,
+    reliability: result.reliability,
     warnings: result.warnings,
     gate: { policy: ctx.policy, failed: ctx.gate.failed, reason: ctx.gate.reason },
   };

@@ -175,8 +175,11 @@ export interface SuiteConfig {
   /**
    * envPassthrough (suite key run.env_passthrough): names of variables the agent may see even though they
    * look like secrets (API keys, tokens, judge settings), which are otherwise removed from its environment.
+   * env (suite key run.env): "inherit" (the default, as in v1) passes markscheme's environment without
+   * secret-looking variables; "minimal" passes only a short list (PATH, HOME, locale, temp folders and the like,
+   * see src/secrets.ts) plus MARKSCHEME_* and envPassthrough.
    */
-  run?: { command: string; timeoutMs?: number; cwd?: string; envPassthrough?: string[] };
+  run?: { command: string; timeoutMs?: number; cwd?: string; envPassthrough?: string[]; env?: "inherit" | "minimal" };
   cases: SuiteCase[];
   /** v2: run every case k times (default 1) for reliability metrics. */
   repeat?: number;

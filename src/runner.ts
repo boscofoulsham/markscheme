@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
@@ -14,6 +14,7 @@ import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./
 import { loadTraces } from "./traces/index.ts";
 import { formatPercent, summarise } from "./score.ts";
 import { agentEnvironment } from "./secrets.ts";
+import { mapLimit } from "./util/concurrency.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -30,7 +31,8 @@ export interface RunOptions {
   concurrency?: number;
   /**
    * Base environment for commands. Defaults to process.env. Secret-looking variables (API keys, tokens,
-   * judge settings, ACTIONS_*) are removed before the agent sees it, unless run.env_passthrough names them.
+   * credentials, judge settings, ACTIONS_*, AWS_*, AZURE_*, URLs with a password) are removed before the agent
+   * sees it, unless run.env_passthrough names them. With run.env: minimal only a short list is kept.
    */
   env?: NodeJS.ProcessEnv;
   /** v2: output directory; per-attempt trace directories go under <outDir>/traces. Defaults to the OS temp dir. */
@@ -128,19 +130,6 @@ export function runCommand(
   });
 }
 
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i] as T, i);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 function failedChecks(c: SuiteCase, message: string): CheckResult[] {
   return c.assert.map((a, index) => ({
     id: `case:${c.id}/${a.type}#${index}`,
@@ -163,17 +152,30 @@ interface AttemptRun {
   traceFiles: string[];
 }
 
-/** Lists trace files an agent wrote into its per-attempt directory, as paths relative to `cwd` when inside it. */
-function traceFilesIn(dir: string, cwd: string): string[] {
-  const shown = isInside(cwd, dir) ? relative(cwd, dir) || "." : dir;
+/** Lists trace files an agent wrote into its per-attempt directory, as absolute paths. */
+function traceFilesIn(dir: string): string[] {
   try {
     return readdirSync(dir)
       .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
       .sort()
-      .map((f) => join(shown, f));
+      .map((f) => join(dir, f));
   } catch {
     return [];
   }
+}
+
+/** Marks a trace path that lies outside both folders, so only its file name is stored. */
+export const OUTSIDE_FOLDERS_NOTE = "(outside the suite and results folders, so only the file name is kept)";
+
+/**
+ * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
+ * otherwise relative to the results folder (outDir) when inside that, otherwise only the file name with a note.
+ * Never an absolute path, so a home folder or user name does not leak.
+ */
+export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined): string {
+  if (isInside(suiteDir, absolute)) return relative(resolve(suiteDir), resolve(absolute)) || ".";
+  if (outDir !== undefined && isInside(outDir, absolute)) return relative(resolve(outDir), resolve(absolute)) || ".";
+  return `${basename(absolute)} ${OUTSIDE_FOLDERS_NOTE}`;
 }
 
 /** True when `path` is `root` or lies under it, compared as resolved paths. */
@@ -224,7 +226,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     output = c.output;
     exitCode = null;
   } else if (config.run) {
-    const env: NodeJS.ProcessEnv = { ...agentEnvironment(opts.env ?? process.env, config.run.envPassthrough), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
+    const env: NodeJS.ProcessEnv = { ...agentEnvironment(opts.env ?? process.env, config.run.envPassthrough, config.run.env), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
     for (const [k, v] of Object.entries(c.vars ?? {})) env[envVarName(k)] = v;
     let traceDir: string | undefined;
     if (needsTraces(c) || repeat > 1) {
@@ -251,7 +253,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
     }
-    if (traceDir !== undefined) for (const f of traceFilesIn(traceDir, opts.cwd)) tracePaths.push(f);
+    if (traceDir !== undefined) for (const f of traceFilesIn(traceDir)) tracePaths.push(f);
   } else {
     return { output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
   }
@@ -261,7 +263,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let traceFiles: string[] = [];
   if (tracePaths.length > 0) {
     try {
-      const loaded = await loadTraces(tracePaths, opts.cwd);
+      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir));
       traces = loaded.traces;
       traceFiles = loaded.files;
       if (loaded.errors.length > 0) traceErrors = loaded.errors;
@@ -294,7 +296,7 @@ function needsTraces(c: SuiteCase): boolean {
 }
 
 /**
- * Mean score over non-skipped checks (errors count 0), unweighted per check weight as in summarise. passed is
+ * Mean score over non-skipped checks (errors count 0), weighted by check weight as in summarise. passed is
  * null when no check ran (every check was skipped), so a skipped attempt counts as neither a pass nor a fail.
  */
 export function attemptScore(checks: readonly CheckResult[]): { score: number | null; passed: boolean | null } {

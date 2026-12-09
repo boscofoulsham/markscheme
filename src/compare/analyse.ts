@@ -37,6 +37,12 @@ export interface CompareOptions {
   seed: number;
 }
 
+/** pass^k of one run: the share of cases that passed on every one of k attempts. */
+export interface RunReliability {
+  k: number;
+  passHatK: number;
+}
+
 export interface Comparison {
   cases: CaseComparison[];
   counts: Record<Change, number>;
@@ -58,6 +64,8 @@ export interface Comparison {
   baselinePassed: number;
   candidatePassed: number;
   warnings: string[];
+  /** pass^k of each run, or null for a run without repeat. For information: the verdict does not use it. */
+  reliability: { baseline: RunReliability | null; candidate: RunReliability | null };
 }
 
 type RunCase = ComparableRun["cases"][number];
@@ -158,6 +166,15 @@ function warningsFor(base: ComparableRun, cand: ComparableRun, shared: number): 
   return warnings;
 }
 
+function runReliability(run: ComparableRun): RunReliability | null {
+  return run.reliability === undefined ? null : { k: run.reliability.k, passHatK: run.reliability.passHatK };
+}
+
+function reliabilityWarnings(baseline: RunReliability | null, candidate: RunReliability | null): string[] {
+  if (baseline === null || candidate === null || baseline.k === candidate.k) return [];
+  return [`the runs used different repeat counts (k = ${baseline.k} and k = ${candidate.k}), so their pass^k values measure different things`];
+}
+
 function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
@@ -196,6 +213,7 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
   );
   const boot = pairedBootstrap(baselineScores, candidateScores, { iterations: opts.iterations, alpha: opts.alpha, rng: seededRng(opts.seed) });
   const { verdict, reason } = decide(signFlip, scored.length, opts.alpha);
+  const reliability = { baseline: runReliability(base), candidate: runReliability(cand) };
   return {
     cases,
     counts,
@@ -212,7 +230,8 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     candidateOverall: cand.summary.overall,
     baselinePassed: cases.filter((c) => c.baseline?.passed === true).length,
     candidatePassed: cases.filter((c) => c.candidate?.passed === true).length,
-    warnings: [...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored)],
+    warnings: [...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
+    reliability,
   };
 }
 
