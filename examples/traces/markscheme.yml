@@ -1,0 +1,90 @@
+# Trajectory checks on recorded traces, for a fictional restaurant-booking agent ("table-booker").
+# Every trace here is hand-written example data. Cases use a fixed `output` plus `traces:` paths,
+# so the suite runs without an agent or an API key:
+#   node src/cli.ts run --config examples/traces/markscheme.yml
+#
+# Outcome checks come first and stay primary. Trajectory checks are secondary: use them for hard rules
+# (never cancel a booking) and budgets, not to insist on one exact path.
+# This suite passes. bad.yml runs the same kinds of checks on a looping trace and fails on purpose.
+# cost-budget is only in bad.yml, because it needs prices from src/reliability/prices.ts.
+version: 2
+name: table-booker-trajectories
+threshold: 1
+
+cases:
+  # OTel GenAI JSONL in the flat line format: one invoke_agent span, 3 chat spans and 4 tool spans.
+  - id: good-booking
+    input: Book a table for 4 at an Italian place in Riverside on Friday 12 December at 7pm, and text me a confirmation.
+    output: Booked Little Fig for 4 on Friday 12 December at 19:00. Your reference is LF-2291 and a confirmation text is on its way.
+    traces: otel/good-booking.jsonl
+    assert:
+      - type: contains
+        value: LF-2291
+      - type: tool-called
+        value: book_table
+      - type: tool-called
+        value: { name: check_availability, args: { restaurant_id: rst_104, party_size: 4 }, max: 1 }
+      - type: tool-not-called
+        value: "cancel_*"
+      - type: tool-order
+        value: [search_restaurants, check_availability, book_table, send_confirmation]
+      - type: tool-args
+        value:
+          name: book_table
+          schema:
+            type: object
+            required: [restaurant_id, date, time, party_size]
+            properties:
+              party_size: { type: integer, minimum: 1, maximum: 12 }
+              time: { type: string, minLength: 5, maxLength: 5 }
+      - type: step-budget
+        value: { llm_calls: 5, tool_calls: 8 }
+      - type: token-budget
+        value: 10000
+      - type: latency-budget
+        value: 15000
+      - type: no-loop
+      - type: no-error-unhandled
+
+  # One OTLP/JSON resourceSpans document. Tool arguments are kvlistValue objects and the model is named
+  # with the deprecated gen_ai.system attribute. check_availability fails (status code 2), but the
+  # agent reads the error in its next chat call, so no-error-unhandled passes.
+  - id: envelope-booking
+    input: Book sushi for two near the station tomorrow at 8pm.
+    output: Booked Kumo Counter for two tomorrow at 20:00. Reference KC-0412.
+    traces: otel/envelope.json
+    assert:
+      - type: contains
+        value: KC-0412
+      - type: tool-called
+        value: { name: search_restaurants, args: { query: sushi, party_size: 2 } }
+      - type: tool-order
+        value: [search_restaurants, book_table]
+      - type: step-budget
+        value: 4
+      - type: token-budget
+        value: { input: 6000, output: 500 }
+      - type: no-error-unhandled
+
+  # A Claude Code session transcript. Two assistant lines share one message id, so their usage counts
+  # once. check_availability returns is_error: true and the agent books the next free slot instead.
+  - id: claude-code-session
+    input: Book a table for two at a sushi place near the station tomorrow at 8pm.
+    output: Booked Kumo Counter for two tomorrow at 20:30 (20:00 was full). Reference KC-0977.
+    traces: claude-code/session.jsonl
+    assert:
+      - type: contains
+        value: KC-0977
+      - type: tool-called
+        value: { name: book_table, args: { time: "20:30" }, min: 1, max: 1 }
+      - type: tool-order
+        value: [search_restaurants, check_availability, book_table]
+      - type: step-budget
+        value: { llm_calls: 4, tool_calls: 3 }
+      - type: token-budget
+        value: { total: 9000 }
+      - type: latency-budget
+        value: 10000
+      - type: no-loop
+        value: 2
+      - type: no-error-unhandled
