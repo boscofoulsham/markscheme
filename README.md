@@ -51,7 +51,7 @@ Warnings:
 - TPR and TNR of 1.00 on 40 test items: check the labels and the verdicts were produced independently
 ```
 
-(abridged: one line about few-shot examples, one warning and the file name line are left out.) The same judge with the facts taken out of the rubric:
+(abridged: a note about ignored train verdicts, the few-shot line, the second warning and the "Wrote" line are left out.) The same judge with the facts taken out of the rubric:
 
 ```text
 $ node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out .markscheme/calibration-ungrounded.json
@@ -66,7 +66,7 @@ Warnings:
 - the judge answered unknown on 127 items (dev 34, test 36, unlabelled 57); unknown counts as a judge fail
 ```
 
-(abridged: the header lines and the last two warnings are left out.) A judge that cannot check the facts says `unknown` instead of guessing, and the report refuses to correct anything with it.
+(abridged: the header lines, the ignored-verdicts note and the last two warnings are left out.) A judge that cannot check the facts says `unknown` instead of guessing, and the report refuses to correct anything with it.
 
 **Comparing two runs.** A candidate that broke ten cases the baseline passed:
 
