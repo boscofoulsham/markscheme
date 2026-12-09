@@ -77,8 +77,13 @@ interface Doc {
   surfaces: string[];
 }
 
+/** The reviewer's words for one label: critique and notes joined, empty when there are none. */
+export function noteText(record: LabelRecord): string {
+  return [record.critique, record.notes].filter((t): t is string => typeof t === "string" && t.trim() !== "").join(" ");
+}
+
 function toDoc(record: LabelRecord): Doc {
-  const text = [record.critique, record.notes].filter((t): t is string => typeof t === "string" && t.trim() !== "").join(" ");
+  const text = noteText(record);
   const surfaces = tokenise(text);
   return { id: record.id, text, stems: surfaces.map(stem), surfaces };
 }
@@ -94,7 +99,8 @@ function candidates(doc: Doc): Set<string> {
   return keys;
 }
 
-function excerpt(text: string): string {
+/** One line of at most 100 characters, for terminal examples. */
+export function excerpt(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS - 3)}...` : flat;
 }

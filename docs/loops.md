@@ -61,7 +61,7 @@ These two loops make loop (a) trustworthy. Neither needs an API key to try. The 
 **Failure to lesson flow.**
 
 1. `markscheme review .markscheme/results.json` opens a local page. You mark each output pass or fail and note what went wrong. Labels save to `labels.jsonl`.
-2. `markscheme taxonomy --labels labels.jsonl` groups the notes into failure modes by keyword, with counts and examples. Read the groups before you trust their names.
+2. `markscheme taxonomy --labels labels.jsonl` groups the notes into failure modes by keyword, with counts and examples. Read the groups before you trust their names. With `--judge` you can also ask a model for suggested groups: see [axial-coding.md](axial-coding.md).
 3. `markscheme export-cases --labels labels.jsonl` writes the failures as regression cases. You review the file and copy the ones you want into `markscheme.yml`, preferably as deterministic checks.
 4. `markscheme calibrate --labels labels.jsonl --rubric rubric.md --judge <spec>` measures the judge on the same labels and writes `calibration.json`. Items you left unlabelled feed a corrected pass rate with a bootstrap interval.
 5. CI then runs the rubric only when its calibration is fresh and good enough. The calibrated prompt, including its few-shot examples, is the one that CI sends.
