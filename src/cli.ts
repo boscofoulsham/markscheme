@@ -336,14 +336,16 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
   const requireJudge = values["require-judge"] || config.requireJudge === true;
   // Trace files are read again from the suite folder and the folder that holds results.json, so trajectory checks
-  // are re-evaluated too (the lower of the stored and recomputed result counts).
+  // are re-evaluated too (the lower of the stored and recomputed result counts). A trace file it cannot find there, or a
+  // privacy-leak check on a masked output, cannot be checked again and becomes an error unless it already failed.
   const traceDirs = { suite: dirname(configPath), results: dirname(resolve(io.cwd, values.results)) };
   const outcome = await rejudgeRun(run, config, { judge, requireJudge, traceDirs, ...(gate === undefined ? {} : { gate }) });
   const written = await writeResults(outcome.run, outDir, io);
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
   io.stdout(`markscheme: judged ${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"} again with ${judge.id}${kept}\n`);
   const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
-  io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}\n`);
+  const notAgain = outcome.notCheckedAgain === 0 ? "" : `; ${outcome.notCheckedAgain} could not be checked again`;
+  io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}${notAgain}\n`);
   io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
   return written.passed ? EXIT_PASS : EXIT_FAIL;
 }

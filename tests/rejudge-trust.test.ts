@@ -116,6 +116,7 @@ describe("rejudge with a stored trace file it cannot find", () => {
     });
     expect(run.summary.counts).toEqual({ pass: 1, fail: 0, skipped: 0, error: 1 });
     expect(out).not.toContain("taken from results.json");
+    expect(out).toContain("; 1 could not be checked again");
   });
 
   it("reviewer repro: a forged pass with traceFiles set to ../../../etc/passwd becomes an error", async () => {
