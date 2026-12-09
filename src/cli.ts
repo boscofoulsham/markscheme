@@ -449,6 +449,7 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   review: async () => (await import("./review/index.ts")).cmdReview,
   taxonomy: async () => (await import("./review/index.ts")).cmdTaxonomy,
   "export-cases": async () => (await import("./review/index.ts")).cmdExportCases,
+  synth: async () => (await import("./synth/index.ts")).cmdSynth,
 };
 
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
@@ -475,6 +476,7 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
       case "review":
       case "taxonomy":
       case "export-cases":
+      case "synth":
         return await (await (V2_COMMANDS[command] as () => Promise<CommandHandler>)())(rest, io);
       case "--version":
       case "-v":
