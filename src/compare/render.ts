@@ -1,26 +1,79 @@
 // Markdown for a PR comment, and the structured JSON result.
 import { formatPercent } from "../score.ts";
 import { markdownCell } from "../util/markdown.ts";
-import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy } from "./analyse.ts";
+import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy, SkippedJudged } from "./analyse.ts";
 import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, signed } from "./analyse.ts";
+import type { JudgingGap } from "./skipped.ts";
 
 /** Escapes untrusted text (case ids, suite names, warnings) for the comparison markdown. */
 export const cell = markdownCell;
 
-function describe(o: CaseOutcome | null): string {
+/** A case outcome for the table. With a judging gap it is the outcome on the checks that are not judged. */
+function describe(o: CaseOutcome | null, gap: JudgingGap | null): string {
   if (o === null) return "absent";
+  if (gap !== null) return o.score === null ? "no deterministic checks" : `${o.passed ? "pass" : "fail"}, ${formatPercent(o.score)} (deterministic only)`;
   const score = o.score === null ? "no checks ran" : formatPercent(o.score);
   return `${o.passed ? "pass" : "fail"}, ${score}`;
+}
+
+/** Which run skipped judged checks that the other judged, for the change column. */
+function gapText(gap: JudgingGap): string {
+  if (gap.candidateSkipped > 0 && gap.baselineSkipped > 0) return "judged checks skipped in both runs, not compared";
+  return `judged checks skipped in the ${gap.candidateSkipped > 0 ? "candidate" : "baseline"}, not compared`;
 }
 
 function changeText(c: CaseComparison): string {
   const base = c.baseline?.score;
   const cand = c.candidate?.score;
+  let text: string = c.change;
   if (c.baseline !== null && c.candidate !== null && base != null && cand != null) {
     const points = Math.round((cand - base) * 100);
-    return `${c.change} (${points > 0 ? "+" : ""}${points} points)`;
+    text = `${c.change} (${points > 0 ? "+" : ""}${points} points)`;
   }
-  return c.change;
+  return c.judgingGap === null ? text : `${text}; ${gapText(c.judgingGap)}`;
+}
+
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "the candidate skipped 3 judged checks in 2 cases that the baseline judged", or null when it skipped none. */
+function skippedSentence(skipped: SkippedJudged, side: "baseline" | "candidate"): string | null {
+  if (skipped.cases.length === 0) return null;
+  const other = side === "baseline" ? "candidate" : "baseline";
+  return `the ${side} skipped ${counted(skipped.checks, "judged check", "judged checks")} in ${counted(skipped.cases.length, "case", "cases")} that the ${other} judged`;
+}
+
+/**
+ * Lines for stderr about judged checks one run skipped and the other judged. The candidate's skips are left out when
+ * they already fail the gate, as the failure message names them.
+ */
+export function skippedWarnings(result: Comparison, candidateFailsGate: boolean): string[] {
+  const sentences = [candidateFailsGate ? null : skippedSentence(result.skippedJudged.candidate, "candidate"), skippedSentence(result.skippedJudged.baseline, "baseline")];
+  return sentences.filter((s) => s !== null).map((s) => `${s}; those cases were compared on their deterministic checks only`);
+}
+
+function capitalised(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** The paragraph on judged checks that only one run judged, shown under the verdict, or nothing when there are none. */
+function skippedParagraph(result: Comparison): string[] {
+  const { candidate, baseline, leftOut } = result.skippedJudged;
+  const parts: string[] = [];
+  const cand = skippedSentence(candidate, "candidate");
+  if (cand !== null) {
+    parts.push(
+      `${capitalised(cand)}, for example because no judge was available. A judged regression in ${candidate.cases.length === 1 ? "that case" : "those cases"} would not show. Under \`--fail-on-regression significant\` or \`any\` this fails the comparison, unless \`--allow-skipped\` is given.`,
+    );
+  }
+  const base = skippedSentence(baseline, "baseline");
+  if (base !== null) parts.push(`${capitalised(base)}, so the candidate's judged results there have nothing to be compared with. This does not fail the comparison.`);
+  if (parts.length === 0) return [];
+  const total = new Set([...candidate.cases, ...baseline.cases]).size;
+  const left = leftOut === 0 ? "" : ` ${leftOut} of them ${leftOut === 1 ? "has none, so it is" : "have none, so they are"} left out of every test.`;
+  const compared = `${total === 1 ? "That case is" : "These cases are"} compared in both runs on ${total === 1 ? "its" : "their"} deterministic checks only.${left}`;
+  return [`**Judged checks not compared.** ${parts.join(" ")} ${compared}`, ""];
 }
 
 function runLine(label: string, overall: number | null, passed: number, total: number): string {
@@ -35,20 +88,21 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
     "",
     `${runLine("Baseline", result.baselineOverall, result.baselinePassed, baselineTotal)}. ${runLine("Candidate", result.candidateOverall, result.candidatePassed, candidateTotal)}.`,
     "",
-    `**Verdict: ${result.verdict}.** ${result.verdictReason.charAt(0).toUpperCase()}${result.verdictReason.slice(1)}.`,
+    `**Verdict: ${result.verdict}.** ${capitalised(result.verdictReason)}.`,
     "",
+    ...skippedParagraph(result),
   );
   const c = result.counts;
   lines.push(
     `Cases: ${c.regressed} regressed, ${c.fixed} fixed, ${c.worsened} worsened, ${c.improved} improved, ${c.same} unchanged, ${c.unscored} unscored, ${c.added} added, ${c.removed} removed.`,
     "",
   );
-  const changed = result.cases.filter((x) => x.change !== "same");
+  const changed = result.cases.filter((x) => x.change !== "same" || x.judgingGap !== null);
   if (changed.length === 0) {
     lines.push("No case changed.", "");
   } else {
     lines.push("| Case | Baseline | Candidate | Change |", "|---|---|---|---|");
-    for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline))} | ${cell(describe(x.candidate))} | ${cell(changeText(x))} |`);
+    for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline, x.judgingGap))} | ${cell(describe(x.candidate, x.judgingGap))} | ${cell(changeText(x))} |`);
     lines.push("");
   }
   if (result.usesAttempts) lines.push(attemptRuleLine(), "");
@@ -57,7 +111,7 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
   lines.push("### Tests", "", signFlipLine(result), intervalLine(result), mcnemarLine(result), "");
   if (result.warnings.length > 0) {
     lines.push("### Warnings", "");
-    for (const w of result.warnings) lines.push(`- ${cell(w.charAt(0).toUpperCase() + w.slice(1))}.`);
+    for (const w of result.warnings) lines.push(`- ${cell(capitalised(w))}.`);
     lines.push("");
   }
   return `${lines.join("\n")}\n`.replace(/\n{3,}$/, "\n");
@@ -108,6 +162,7 @@ export function toJson(
     options: CompareOptions;
     policy: FailPolicy;
     allowMissing: boolean;
+    allowSkipped: boolean;
     gate: { failed: boolean; reason: string };
   },
 ): Record<string, unknown> {
@@ -119,7 +174,7 @@ export function toJson(
     options: ctx.options,
     sharedCases: result.shared,
     counts: result.counts,
-    cases: result.cases.map((c) => ({ caseId: c.caseId, change: c.change, baseline: outcome(c.baseline), candidate: outcome(c.candidate) })),
+    cases: result.cases.map((c) => ({ caseId: c.caseId, change: c.change, baseline: outcome(c.baseline), candidate: outcome(c.candidate), judgingGap: c.judgingGap })),
     mcnemar: result.mcnemar,
     signFlip: { ...result.signFlip, pairs: result.scoredPairs },
     bootstrap: { ...result.bootstrap, pairs: result.scoredPairs },
@@ -129,6 +184,8 @@ export function toJson(
     attemptPassRateThreshold: result.usesAttempts ? ATTEMPT_PASS_RATE : null,
     reliability: result.reliability,
     warnings: result.warnings,
+    skippedJudged: { ...result.skippedJudged, allowSkipped: ctx.allowSkipped },
+    comparedOverall: result.comparedOverall,
     gate: { policy: ctx.policy, allowMissing: ctx.allowMissing, failed: ctx.gate.failed, reason: ctx.gate.reason },
   };
 }

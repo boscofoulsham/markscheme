@@ -14,6 +14,9 @@ import { summarise } from "../score.ts";
 import type { AttemptResult, CaseResult } from "../types.ts";
 import { asCheckResult, quoted } from "./analyse.ts";
 import type { ComparableRun } from "./load.ts";
+import { SKIPPABLE_KINDS } from "./skipped.ts";
+
+export { SKIPPABLE_KINDS };
 
 /**
  * A stored figure further than this from the recomputed one differs. The runner writes the figures it computed, and
@@ -60,12 +63,6 @@ export function scoreProblem(k: Pick<StoredCheck, "status" | "score" | "kind">):
   const which = k.kind === undefined ? "a check with no kind" : "a check of this kind";
   return `has status ${status} but the score ${score}; ${which} scores 1 for a pass and 0 for a fail`;
 }
-
-/**
- * The kinds of check that can be skipped: those a judge decides. The runner skips an llm-rubric check when no judge
- * is available, and markscheme copy skips its tone and claim checks. Every other kind always runs.
- */
-export const SKIPPABLE_KINDS: readonly string[] = ["llm-rubric", "tone", "claim"];
 
 /**
  * Why a check cannot be skipped, or null when it is not skipped or its kind is in SKIPPABLE_KINDS. A check with no

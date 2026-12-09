@@ -1,8 +1,11 @@
 // Compares two runs case by case and applies the statistical tests. Pure functions, no I/O.
 import { attemptScore } from "../runner.ts";
+import { summarise } from "../score.ts";
 import { mcnemar, pairedBootstrap, seededRng, signFlipTest } from "../stats/index.ts";
 import type { CheckResult } from "../types.ts";
 import type { ComparableRun } from "./load.ts";
+import { deterministicChecks, judgingGap } from "./skipped.ts";
+import type { JudgingGap } from "./skipped.ts";
 
 /** A score change smaller than this counts as no change. */
 export const SCORE_EPSILON = 1e-9;
@@ -13,7 +16,10 @@ export const ATTEMPT_PASS_RATE = 0.5;
 /** Fewer cases with a changed score than this are never called a significant change. */
 export const MIN_CHANGED_CASES = 5;
 
-/** "unscored": in both runs, but no check ran in at least one of them, so the case is left out of every test. */
+/**
+ * "unscored": in both runs, but with no score over the checks compared in at least one of them (no check ran, or a
+ * judging gap left no check that is not judged), so the case is left out of every test.
+ */
 export type Change = "fixed" | "regressed" | "improved" | "worsened" | "same" | "unscored" | "added" | "removed";
 export type Verdict = "regression" | "improvement" | "no significant change";
 export type FailPolicy = "none" | "significant" | "any";
@@ -28,9 +34,20 @@ export interface CaseOutcome {
 
 export interface CaseComparison {
   caseId: string;
+  /** With a judging gap, the outcomes are those of the case's checks that are not judged, in both runs. */
   baseline: CaseOutcome | null;
   candidate: CaseOutcome | null;
   change: Change;
+  /** Judged checks that one run skipped and the other judged (see skipped.ts), or null when there are none. */
+  judgingGap: JudgingGap | null;
+}
+
+/** The shared cases in which one run skipped judged checks that the other run judged. */
+export interface SkippedJudged {
+  /** Case ids, in case order. */
+  cases: string[];
+  /** The judged checks this run skipped in those cases. */
+  checks: number;
 }
 
 export interface CompareOptions {
@@ -68,6 +85,16 @@ export interface Comparison {
   warnings: string[];
   /** pass^k of each run, or null for a run without repeat. For information: the verdict does not use it. */
   reliability: { baseline: RunReliability | null; candidate: RunReliability | null };
+  /**
+   * Judged checks skipped in one run and judged in the other, by the run that skipped them. Those cases are compared
+   * on their deterministic checks only; leftOut counts the ones that have none, so no score over the checks compared.
+   */
+  skippedJudged: { candidate: SkippedJudged; baseline: SkippedJudged; leftOut: number };
+  /**
+   * The overall scores over the checks compared: every check of each run, except the judged checks of cases with a
+   * judging gap. Equal to baselineOverall and candidateOverall when there is no gap. The any gate reads these.
+   */
+  comparedOverall: { baseline: number | null; candidate: number | null };
 }
 
 type RunCase = ComparableRun["cases"][number];
@@ -89,20 +116,31 @@ export function asCheckResult(k: RunCase["checks"][number]): CheckResult {
   return { id: "", kind: k.kind ?? "", message: "", status: k.status, score: k.score ?? 0, weight: k.weight, judged: k.judged ?? false };
 }
 
+/** The pass rate over attempts where a check ran. An attempt with passed null ran no check, so it is left out. */
+function fromAttempts(passes: ReadonlyArray<boolean | null>): CaseOutcome {
+  const scored = passes.filter((p) => p !== null);
+  if (scored.length === 0) return { score: null, passed: false, fromAttempts: true };
+  const rate = scored.filter((p) => p).length / scored.length;
+  return { score: rate, passed: rate >= ATTEMPT_PASS_RATE, fromAttempts: true };
+}
+
+/** Each attempt's pass or fail recomputed from its checks that are not judged, found by details.attempt. */
+function deterministicAttemptPasses(c: RunCase, attempts: number): Array<boolean | null> {
+  const checks = deterministicChecks(c.checks);
+  return Array.from({ length: attempts }, (_, i) => attemptScore(checks.filter((k) => k.details?.attempt === i + 1).map(asCheckResult)).passed);
+}
+
 /**
  * Case score and pass status. Several attempts use the pass rate over attempts where a check ran. Otherwise the
  * runner's attemptScore gives them: the mean check score weighted by check weight, as in the run summary, and a pass
- * when every check that ran passed.
+ * when every check that ran passed. With judgedLeftOut, only the checks that are not judged count, so a case with a
+ * judging gap is scored on the same kind of checks in both runs.
  */
-export function caseOutcome(c: RunCase): CaseOutcome {
+export function caseOutcome(c: RunCase, judgedLeftOut = false): CaseOutcome {
   if (c.attempts !== undefined && c.attempts.length > 0) {
-    // An attempt with passed null ran no check; it is left out of the pass rate.
-    const scored = c.attempts.filter((a) => a.passed !== null);
-    if (scored.length === 0) return { score: null, passed: false, fromAttempts: true };
-    const rate = scored.filter((a) => a.passed === true).length / scored.length;
-    return { score: rate, passed: rate >= ATTEMPT_PASS_RATE, fromAttempts: true };
+    return fromAttempts(judgedLeftOut ? deterministicAttemptPasses(c, c.attempts.length) : c.attempts.map((a) => a.passed));
   }
-  const { score, passed } = attemptScore(c.checks.map(asCheckResult));
+  const { score, passed } = attemptScore((judgedLeftOut ? deterministicChecks(c.checks) : c.checks).map(asCheckResult));
   // When no check ran, score and passed are null: the case has no score and does not pass.
   return { score, passed: passed === true, fromAttempts: false };
 }
@@ -119,15 +157,37 @@ export function classify(baseline: CaseOutcome | null, candidate: CaseOutcome | 
   return "same";
 }
 
+/**
+ * Pairs the cases by id. A shared case with a judging gap is scored in both runs on its checks that are not judged,
+ * so a skipped rubric can neither hide a regression nor turn a failed rubric into a fix.
+ */
 function matchCases(base: ComparableRun, cand: ComparableRun): CaseComparison[] {
-  const baseById = new Map(base.cases.map((c) => [c.caseId, caseOutcome(c)]));
-  const candById = new Map(cand.cases.map((c) => [c.caseId, caseOutcome(c)]));
+  const baseById = new Map(base.cases.map((c) => [c.caseId, c]));
+  const candById = new Map(cand.cases.map((c) => [c.caseId, c]));
   const ids = [...new Set([...baseById.keys(), ...candById.keys()])];
   return ids.map((caseId) => {
-    const baseline = baseById.get(caseId) ?? null;
-    const candidate = candById.get(caseId) ?? null;
-    return { caseId, baseline, candidate, change: classify(baseline, candidate) };
+    const b = baseById.get(caseId);
+    const c = candById.get(caseId);
+    const gap = b === undefined || c === undefined ? null : judgingGap(b.checks, c.checks);
+    const baseline = b === undefined ? null : caseOutcome(b, gap !== null);
+    const candidate = c === undefined ? null : caseOutcome(c, gap !== null);
+    return { caseId, baseline, candidate, change: classify(baseline, candidate), judgingGap: gap };
   });
+}
+
+function skippedBy(cases: readonly CaseComparison[], side: "baselineSkipped" | "candidateSkipped"): SkippedJudged {
+  const hit = cases.filter((c) => (c.judgingGap?.[side] ?? 0) > 0);
+  return { cases: hit.map((c) => c.caseId), checks: hit.reduce((n, c) => n + (c.judgingGap?.[side] ?? 0), 0) };
+}
+
+/**
+ * The overall score of a run without the judged checks of the cases in `gapIds`, computed with summarise. With no
+ * gap it is the run's own overall score (which loadRun has already recomputed from the checks).
+ */
+function comparedOverall(run: ComparableRun, gapIds: ReadonlySet<string>): number | null {
+  if (gapIds.size === 0) return run.summary.overall;
+  const checks = run.cases.flatMap((c) => (gapIds.has(c.caseId) ? deterministicChecks(c.checks) : c.checks));
+  return summarise(checks.map(asCheckResult)).overall;
 }
 
 /** The confidence level for alpha as a percentage with at most one decimal, for example "95%" or "97.5%". */
@@ -206,8 +266,10 @@ function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
 
-function unscoredWarning(cases: readonly CaseComparison[], side: "baseline" | "candidate"): string[] {
-  const count = cases.filter((c) => c[side]?.score === null).length;
+/** Shared cases in which no check ran in the run on `side`; a judging gap does not change this count. */
+function unscoredWarning(run: ComparableRun, both: readonly CaseComparison[], side: "baseline" | "candidate"): string[] {
+  const shared = new Set(both.map((c) => c.caseId));
+  const count = run.cases.filter((c) => shared.has(c.caseId) && caseOutcome(c).score === null).length;
   if (count === 0) return [];
   return [`${count} ${count === 1 ? "case was" : "cases were"} not scored in the ${side} (all checks skipped, for example no judge key); ${count === 1 ? "it is" : "they are"} left out of every test`];
 }
@@ -227,8 +289,8 @@ function hiddenRegressionWarning(scored: readonly CaseComparison[]): string[] {
   ];
 }
 
-function scoringWarnings(both: readonly CaseComparison[], scored: readonly CaseComparison[]): string[] {
-  const warnings = [...unscoredWarning(both, "baseline"), ...unscoredWarning(both, "candidate"), ...hiddenRegressionWarning(scored)];
+function scoringWarnings(base: ComparableRun, cand: ComparableRun, both: readonly CaseComparison[], scored: readonly CaseComparison[]): string[] {
+  const warnings = [...unscoredWarning(base, both, "baseline"), ...unscoredWarning(cand, both, "candidate"), ...hiddenRegressionWarning(scored)];
   const mixed = scored.filter((c) => c.baseline?.fromAttempts !== c.candidate?.fromAttempts).map((c) => c.caseId);
   if (mixed.length > 0) {
     const shown = mixed.slice(0, 5).map((id) => `"${id}"`).join(", ");
@@ -256,6 +318,8 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
   const boot = pairedBootstrap(baselineScores, candidateScores, { iterations: opts.iterations, alpha: opts.alpha, rng: seededRng(opts.seed) });
   const { verdict, reason } = decide(signFlip, scored.length, opts.alpha);
   const reliability = { baseline: runReliability(base), candidate: runReliability(cand) };
+  const gaps = both.filter((c) => c.judgingGap !== null);
+  const gapIds = new Set(gaps.map((c) => c.caseId));
   return {
     cases,
     counts,
@@ -270,16 +334,24 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     usesAttempts: cases.some((c) => c.baseline?.fromAttempts === true || c.candidate?.fromAttempts === true),
     baselineOverall: base.summary.overall,
     candidateOverall: cand.summary.overall,
-    baselinePassed: cases.filter((c) => c.baseline?.passed === true).length,
-    candidatePassed: cases.filter((c) => c.candidate?.passed === true).length,
-    warnings: [...mismatchWarnings(base, "baseline"), ...mismatchWarnings(cand, "candidate"), ...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
+    // Each run's own passed cases, over all its checks, as in its run summary.
+    baselinePassed: base.cases.filter((c) => caseOutcome(c).passed).length,
+    candidatePassed: cand.cases.filter((c) => caseOutcome(c).passed).length,
+    warnings: [...mismatchWarnings(base, "baseline"), ...mismatchWarnings(cand, "candidate"), ...warningsFor(base, cand, both.length), ...scoringWarnings(base, cand, both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
     reliability,
+    skippedJudged: { candidate: skippedBy(gaps, "candidateSkipped"), baseline: skippedBy(gaps, "baselineSkipped"), leftOut: gaps.filter((c) => c.change === "unscored").length },
+    comparedOverall: { baseline: comparedOverall(base, gapIds), candidate: comparedOverall(cand, gapIds) },
   };
 }
 
 export interface GateOptions {
   /** When true, baseline cases missing from the candidate do not fail the gate (they still get a warning). */
   allowMissing: boolean;
+  /**
+   * When true, judged checks the candidate skipped where the baseline judged them do not fail the gate. Those cases
+   * are still compared on their deterministic checks only, and listed.
+   */
+  allowSkipped?: boolean;
 }
 
 /** At most this many missing case ids are named when missing cases fail the gate; the rest are counted. */
@@ -290,28 +362,49 @@ function regressionReason(policy: FailPolicy, result: Comparison): string | null
   if (policy === "any") {
     // Any shared case from pass to fail, or a lower overall score, fails; no test is involved.
     if (result.counts.regressed > 0) return `${result.counts.regressed} case${result.counts.regressed === 1 ? "" : "s"} went from pass to fail`;
-    const { baselineOverall: b, candidateOverall: c } = result;
+    // Over the checks compared, so judged checks that only one run judged neither lower nor raise it.
+    const { baseline: b, candidate: c } = result.comparedOverall;
     if (b !== null && c !== null && c < b - SCORE_EPSILON) return "the overall score dropped";
   }
   return null;
+}
+
+/** The first MAX_MISSING_LISTED case ids, quoted, with a count of the rest. */
+export function listedIds(ids: readonly string[]): string {
+  const shown = ids.slice(0, MAX_MISSING_LISTED).map(quoted).join(", ");
+  return ids.length > MAX_MISSING_LISTED ? `${shown} and ${ids.length - MAX_MISSING_LISTED} more` : shown;
 }
 
 /** Why missing cases fail the gate, naming the first MAX_MISSING_LISTED, or null when none is missing. */
 function missingReason(result: Comparison): string | null {
   const missing = result.cases.filter((c) => c.change === "removed").map((c) => c.caseId);
   if (missing.length === 0) return null;
-  const shown = missing.slice(0, MAX_MISSING_LISTED).map(quoted).join(", ");
-  const more = missing.length > MAX_MISSING_LISTED ? ` and ${missing.length - MAX_MISSING_LISTED} more` : "";
   const one = missing.length === 1;
-  return `${missing.length} baseline ${one ? "case is" : "cases are"} missing from the candidate (${shown}${more}), and a dropped case could hide a regression; use --allow-missing if ${one ? "it was" : "they were"} removed on purpose`;
+  return `${missing.length} baseline ${one ? "case is" : "cases are"} missing from the candidate (${listedIds(missing)}), and a dropped case could hide a regression; use --allow-missing if ${one ? "it was" : "they were"} removed on purpose`;
 }
 
 /**
- * Whether the policy fails the build, and why. Under significant or any, baseline cases missing from the candidate
- * fail it too, unless options.allowMissing is set. The policy none never fails.
+ * Why judged checks the candidate skipped fail the gate, or null when it skipped none that the baseline judged. A
+ * judged regression in those cases cannot be seen, so a passing verdict would claim more than compare knows.
+ */
+function skippedReason(result: Comparison): string | null {
+  const { cases, checks } = result.skippedJudged.candidate;
+  if (cases.length === 0) return null;
+  const one = cases.length === 1;
+  return `the candidate skipped ${checks} judged ${plural(checks, "check", "checks")} in ${cases.length} ${plural(cases.length, "case", "cases")} that the baseline judged (${listedIds(cases)}), so a judged regression there would not show; judge the candidate again, or use --allow-skipped to compare ${one ? "that case on its" : "those cases on their"} deterministic checks only`;
+}
+
+/**
+ * Whether the policy fails the build, and why. Under significant or any, it also fails when the candidate skipped
+ * judged checks that the baseline judged, unless options.allowSkipped is set, and when baseline cases are missing from
+ * the candidate, unless options.allowMissing is set. The policy none never fails.
  */
 export function gate(policy: FailPolicy, result: Comparison, options: GateOptions = { allowMissing: false }): { failed: boolean; reason: string } {
   if (policy === "none") return { failed: false, reason: "" };
-  const reasons = [regressionReason(policy, result), options.allowMissing ? null : missingReason(result)].filter((r) => r !== null);
+  const reasons = [
+    regressionReason(policy, result),
+    options.allowSkipped === true ? null : skippedReason(result),
+    options.allowMissing ? null : missingReason(result),
+  ].filter((r) => r !== null);
   return { failed: reasons.length > 0, reason: reasons.join("; ") };
 }

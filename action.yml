@@ -63,6 +63,9 @@ inputs:
   allow-missing:
     description: 'Set to "true" so that baseline cases missing from this run do not fail the comparison under fail-on-regression "significant" or "any" (use it when you removed cases on purpose). They are still listed as a warning.'
     default: "false"
+  allow-skipped:
+    description: 'Set to "true" so that judged checks this run skipped, in cases the baseline judged, do not fail the comparison under fail-on-regression "significant" or "any". Those cases are then compared on their deterministic checks only, so a judged regression in them would not show. They are still listed.'
+    default: "false"
 
 outputs:
   score:
@@ -179,6 +182,7 @@ runs:
         MS_COMPARE_TO: ${{ inputs.compare-to }}
         MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
         MS_ALLOW_MISSING: ${{ inputs.allow-missing }}
+        MS_ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
         MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
         MS_TOKEN: ${{ inputs.github-token }}
         MS_ACTION_PATH: ${{ github.action_path }}
@@ -213,6 +217,7 @@ runs:
         fi
         args=(--fail-on-regression "$MS_FAIL_POLICY" --markdown .markscheme/comparison.md --json)
         if [ "$MS_ALLOW_MISSING" = "true" ]; then args+=(--allow-missing); fi
+        if [ "${MS_ALLOW_SKIPPED:-}" = "true" ]; then args+=(--allow-skipped); fi
         set +e
         node "$MS_ACTION_PATH/src/cli.ts" compare "$baseline" "$candidate" "${args[@]}" > .markscheme/comparison.json
         code=$?

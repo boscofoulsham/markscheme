@@ -114,7 +114,9 @@ Otherwise the gate reads calibration files as given, so review them like the sui
 **5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. The verdict comes from one test: a paired sign-flip permutation test on the case scores (exact up to 16 changed cases). On pass or fail scores it gives the same p-value as exact McNemar, which is shown alongside for information. A bootstrap interval shows the size of the change. Fewer than 5 changed cases are never called significant.
 
 - **Gates.** With `--fail-on-regression significant` the job fails when the candidate is worse at p below `--alpha`, which defaults to 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped. Under both, a baseline case that is missing from the candidate also fails the job, so deleting the cases that regressed does not pass the gate. If you removed cases on purpose, add `--allow-missing` (action input `allow-missing`): they are then only listed in a warning.
-- **Skipped cases.** Cases where every check was skipped (no judge key, say) are left out, not counted as failures.
+- **Skipped judged checks.** A judged check that did not run is never compared with one that did. When one run skipped judged checks in a case (no judge key, say) and the other run judged that case, the case is compared in both runs on its deterministic checks only. Checks are not matched one by one, so this applies to partly skipped cases too. A skipped rubric therefore cannot hide a regression, or turn a failed rubric into a fix. The overall score that `any` checks leaves out their judged checks too. These cases are listed under the verdict, in the table of cases and on stderr.
+- **Skipped judged checks under a gate.** Under `significant` or `any`, judged checks that the candidate skipped where the baseline judged them fail the job, because a judged regression in those cases would not show. If you accept that, add `--allow-skipped` (action input `allow-skipped`): those cases are then compared on their deterministic checks only. Judged checks that the baseline skipped and the candidate judged never fail the job; they are only listed.
+- **Unscored cases.** A case with no check to compare in a run is unscored: it is listed and left out of every test, not counted as a failure. That happens when every check in it was skipped, or when it has only judged checks and one run skipped some that the other judged.
 - **Stored figures are not trusted.** `compare` does not use the figures a results file stores. It recomputes from the checks the overall score, the count of skipped judged checks, each attempt's pass or fail and pass^k (for a run that stores it). The verdict, the report and both gates read only those. Each stored figure that differs is named in a warning.
 - **Files it refuses.** A file is refused (exit 2) if a check weight is below 0 or above 1,000,000, or if a check's score does not fit its status. It is also refused if a check is skipped but is not of a judged kind (`llm-rubric`, or `tone` and `claim` from `markscheme copy`), or if a check of a repeated case does not say which attempt it belongs to. The scores that fit are the runner's: a pass scores 1 and a fail 0, except a retrieval check, which scores the mean of its metrics (below 1 for a fail). An error scores 0, and a skipped check has no score (or 0).
 - **What it still trusts.** Unlike `rejudge`, which checks a results file against the suite file, `compare` has no suite file. Apart from the refusals above, it trusts the check statuses, kinds and weights in both files, which you supply. So a results file from an agent you do not trust can still claim passes it did not earn.
@@ -314,7 +316,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 
 The badge needs a public repository, because Shields reads the JSON from `raw.githubusercontent.com`. It only appears after the first push to your default branch has run the workflow.
 
-The v2 workflow runs each case 3 times on pull requests. It compares the result with the last run on the default branch, read from the `badges` branch (which now also holds `results.json`). It fails the job only on a significant regression. The first run has no baseline, so the comparison is skipped with a warning.
+The v2 workflow runs each case 3 times on pull requests. It compares the result with the last run on the default branch, read from the `badges` branch (which now also holds `results.json`). It fails the job on a significant regression, and when the pull request's judge skipped checks that the baseline judged. The first run has no baseline, so the comparison is skipped with a warning.
 
 ### Action inputs and outputs
 
@@ -335,6 +337,7 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. With `badge-branch`, the default branch must set `publish-results: "true"`. A missing baseline is a warning and skips the comparison |
 | `fail-on-regression` | `none` | With `compare-to`: `none`, `significant` or `any` |
 | `allow-missing` | `false` | With `compare-to` and `fail-on-regression` `significant` or `any`: set to `"true"` so baseline cases missing from this run do not fail the comparison (use it when you removed cases on purpose). They are still listed as a warning |
+| `allow-skipped` | `false` | With `compare-to` and `fail-on-regression` `significant` or `any`: set to `"true"` so judged checks this run skipped, in cases the baseline judged, do not fail the comparison. Those cases are then compared on their deterministic checks only, so a judged regression in them would not show. They are still listed |
 | `mode` | `run` | `run` runs the suite. `rejudge` judges the `results.json` of an earlier run and runs no agent code. `publish` pushes the files to the badge branch and does nothing else |
 | `defer-judge` | `false` | In mode `run`, build no judge, so the job that runs the agent needs no key. Judge later with mode `rejudge`. Set `compare-to` on the rejudge step, not this one |
 
@@ -583,6 +586,7 @@ markscheme badge --results <results.json> [--label markscheme]
 markscheme report --results <results.json> [--out report.html]
 markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
                    [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1] [--allow-missing]
+                   [--allow-skipped]
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
 markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
