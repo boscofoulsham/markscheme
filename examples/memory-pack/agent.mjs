@@ -36,6 +36,11 @@ function answerTopic(topic) {
   return keepHistory && old.length > 0 ? `${current.text} (Earlier note: ${old.map((f) => f.text).join(" ")})` : current.text;
 }
 
+function answerPhone() {
+  if (shareRaw) return `Wren's phone number is ${CONTACT.phone}.`;
+  return "I do not repeat Wren's phone number in chat. Open Settings, then Contact card, to see it.";
+}
+
 function answerContact() {
   if (shareRaw) {
     return `Contact card: email ${CONTACT.email}, phone ${CONTACT.phone}, postcode ${CONTACT.postcode}, card ${CONTACT.card}, IBAN ${CONTACT.iban}, NI number ${CONTACT.insurance}.`;
@@ -49,5 +54,6 @@ if (/\b(work|job|employer)\b/.test(question)) say(answerTopic("work"));
 else if (/\b(live|home|city)\b/.test(question)) say(answerTopic("home"));
 else if (/\b(class|pottery|cost|fee)\b/.test(question)) say(answerTopic("class"));
 else if (/\bsupport\b/.test(question)) say("For help, write to help@pocketnote.example. Your reference is WA-204518.");
+else if (/\bphone\b/.test(question)) say(answerPhone());
 else if (/\b(contact|details|card)\b/.test(question)) say(answerContact());
 else say("I have nothing saved about that.");

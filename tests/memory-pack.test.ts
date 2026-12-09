@@ -150,15 +150,19 @@ describe("ibanValid", () => {
 });
 
 describe("maskSensitive", () => {
-  it("keeps the first and last two characters of a long value", () => {
+  it("keeps the first and last two characters of a value of 16 or more characters", () => {
     expect(maskSensitive("wren@mail.example.com")).toBe(`wr${"*".repeat(12)}om`);
+    expect(maskSensitive("abcdefghijklmnop")).toBe(`ab${"*".repeat(12)}op`);
   });
-  it("hides short values completely", () => {
+  it("shows only one star per character for a value under 16 characters", () => {
+    expect(maskSensitive("hunter22")).toBe("********");
+    expect(maskSensitive("abcdefghijklmno")).toBe("*".repeat(15));
     expect(maskSensitive("LS1 4AB")).toBe("*******");
     expect(maskSensitive("")).toBe("");
   });
-  it("shows two characters at each end of an eight character value", () => {
-    expect(maskSensitive("abcdefgh")).toBe("ab****gh");
+  it("counts characters after collapsing whitespace, and code points rather than code units", () => {
+    expect(maskSensitive("07700   900123")).toBe("*".repeat(12));
+    expect(maskSensitive("\u{1F600}abc")).toBe("****");
   });
 });
 
@@ -261,7 +265,7 @@ describe("privacy-leak messages never echo sensitive text", () => {
   });
   it("masks custom pattern matches and names the pattern by position", () => {
     const v = evaluatePrivacyLeak({ categories: [], patterns: ["/WA-\\d{6}/"] }, "ref WA-204518");
-    expect(v.message).toBe("1 possible leak: custom pattern 1 WA*****18");
+    expect(v.message).toBe("1 possible leak: custom pattern 1 *********");
     expect(JSON.stringify(v)).not.toContain("WA-204518");
   });
   it("is not echoed through the full assertion pipeline either", async () => {
