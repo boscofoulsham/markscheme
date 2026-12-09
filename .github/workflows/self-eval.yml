@@ -1,6 +1,9 @@
 name: Self eval
 
-# Runs markscheme on its own example suite and publishes the badge shown in the README.
+# Runs markscheme's own eval suite (evals/self: the real CLI on bundled example data) and publishes the
+# badge shown in the README. The suite runs commands, so it runs in a read-only job. A second job, which
+# runs no suite code, downloads the score and is the only one allowed to push the badges branch. It checks
+# out this repository only to use the action in mode publish, which runs scripts/publish-badge.sh and nothing else.
 on:
   push:
     branches: [main]
@@ -10,18 +13,34 @@ permissions: {}
 jobs:
   eval:
     runs-on: ubuntu-latest
-    # Only this job can write, and only to push the badges branch.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./
         with:
-          working-directory: examples/agent-suite
-          publish-badge: "true"
+          working-directory: evals/self
+          publish-badge: "false"
           artifact-name: markscheme-self-eval
-        env:
-          # Optional. With no key the llm-rubric case is skipped and the badge reads "(no judge)".
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  publish:
+    needs: eval
+    # Publish a failing score too, so the badge never shows a stale pass.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: markscheme-self-eval
+          path: .markscheme
+      - uses: ./
+        with:
+          mode: publish
+          badge-branch: badges

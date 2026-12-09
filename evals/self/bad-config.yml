@@ -1,0 +1,9 @@
+# Deliberately broken: retrieval ids must be strings. markscheme's own eval checks the error is clear.
+version: 2
+name: bad-config
+cases:
+  - id: numeric-id
+    output: '{"results":[{"id":"7"}]}'
+    assert:
+      - type: retrieval
+        expected: [007]

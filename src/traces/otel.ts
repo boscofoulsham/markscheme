@@ -1,0 +1,187 @@
+// OTel GenAI spans, from flat JSONL lines or OTLP/JSON resourceSpans envelopes, normalised to TraceSpan.
+// Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0). One exception: a span
+// with gen_ai.tool.name and no gen_ai.operation.name counts as a tool call, with a problem noting the missing name.
+// Some emitters leave the operation name out, and ignoring their tool spans would let tool-not-called pass.
+// Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
+// gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
+
+import type { SpanKind, TraceSpan } from "../types.ts";
+import { count, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolArgs, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, type JsonRecord } from "./json.ts";
+
+/** A normalised span and the trace it belongs to. */
+export interface ParsedSpan {
+  traceId: string;
+  span: TraceSpan;
+}
+
+const KIND_BY_OPERATION: Record<string, SpanKind> = {
+  chat: "llm",
+  text_completion: "llm",
+  generate_content: "llm",
+  execute_tool: "tool",
+  invoke_agent: "agent",
+  invoke_workflow: "agent",
+  create_agent: "agent",
+};
+
+export function kindForOperation(operation: string | undefined): SpanKind {
+  return (operation !== undefined && Object.hasOwn(KIND_BY_OPERATION, operation) ? KIND_BY_OPERATION[operation] : undefined) ?? "other";
+}
+
+/**
+ * The span's kind: from gen_ai.operation.name, or "tool" when that is missing and gen_ai.tool.name is set. In the
+ * second case a problem is added, so the guess shows in the check details.
+ */
+function kindOfSpan(operation: string | undefined, toolName: string | undefined, problems: string[]): SpanKind {
+  if (operation !== undefined || toolName === undefined) return kindForOperation(operation);
+  problems.push(`span has gen_ai.tool.name "${truncateText(toolName, 100)}" but no gen_ai.operation.name, so it was counted as a call to that tool`);
+  return "tool";
+}
+
+/** True when a parsed JSON line looks like an OTLP/JSON envelope. */
+export function isOtlpEnvelope(v: JsonRecord): boolean {
+  return Array.isArray(v.resourceSpans);
+}
+
+/** True when a parsed JSON line looks like one flat span (snake_case or camelCase ids). */
+export function isFlatSpan(v: JsonRecord): boolean {
+  return ["trace_id", "traceId", "span_id", "spanId"].some((key) => typeof v[key] === "string");
+}
+
+/** Spans in an OTLP/JSON envelope: resourceSpans[].scopeSpans[].spans[]. Malformed parts become problems. */
+export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { spans: ParsedSpan[]; problems: string[] } {
+  const spans: ParsedSpan[] = [];
+  const problems: string[] = [];
+  for (const [r, resource] of (doc.resourceSpans as unknown[]).entries()) {
+    const scopes = isRecord(resource) ? resource.scopeSpans : undefined;
+    if (!Array.isArray(scopes)) {
+      problems.push(`resourceSpans[${r}] has no scopeSpans list`);
+      continue;
+    }
+    for (const [s, scope] of scopes.entries()) {
+      const list = isRecord(scope) ? scope.spans : undefined;
+      if (!Array.isArray(list)) {
+        problems.push(`resourceSpans[${r}].scopeSpans[${s}] has no spans list`);
+        continue;
+      }
+      for (const [i, raw] of list.entries()) {
+        const at = `resourceSpans[${r}].scopeSpans[${s}].spans[${i}]`;
+        if (!isRecord(raw)) {
+          problems.push(`${at} is not an object`);
+          continue;
+        }
+        const found: string[] = [];
+        spans.push(spanFromRecord(raw, fallbackTraceId, `${r}.${s}.${i}`, found));
+        for (const p of found) problems.push(`${at}: ${p}`);
+      }
+    }
+  }
+  return { spans, problems };
+}
+
+/**
+ * Normalises one span object. Accepts snake_case (trace_id, start_time_unix_nano) and camelCase
+ * (traceId, startTimeUnixNano) keys, and attributes as a plain object or as OTLP [{key, value}] pairs.
+ * Input and output token counts that are not whole numbers from 0 to MAX_TOKEN_COUNT are left out, with a message in
+ * `problems`.
+ */
+export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string, problems: string[] = []): ParsedSpan {
+  const attrs = readAttributes(raw.attributes);
+  const operation = nonEmptyString(attrs["gen_ai.operation.name"]);
+  const kind = kindOfSpan(operation, nonEmptyString(attrs["gen_ai.tool.name"]), problems);
+  const name = nonEmptyString(raw.name) ?? operation ?? "span";
+  const span: TraceSpan = {
+    id: nonEmptyString(raw.span_id ?? raw.spanId) ?? fallbackSpanId,
+    kind,
+    name,
+    startMs: nanosToMs(raw.start_time_unix_nano ?? raw.startTimeUnixNano),
+    endMs: nanosToMs(raw.end_time_unix_nano ?? raw.endTimeUnixNano),
+  };
+  const parentId = nonEmptyString(raw.parent_span_id ?? raw.parentSpanId);
+  if (parentId !== undefined) span.parentId = parentId;
+  const model = nonEmptyString(attrs["gen_ai.request.model"]) ?? nonEmptyString(attrs["gen_ai.response.model"]);
+  if (model !== undefined) span.model = model;
+  // gen_ai.system is the deprecated name of gen_ai.provider.name.
+  const provider = nonEmptyString(attrs["gen_ai.provider.name"]) ?? nonEmptyString(attrs["gen_ai.system"]);
+  if (provider !== undefined) span.provider = provider;
+  const inputTokens = tokenCount(attrs["gen_ai.usage.input_tokens"], "gen_ai.usage.input_tokens", problems);
+  if (inputTokens !== undefined) setInputTokens(span, inputTokens, attrs);
+  const outputTokens = tokenCount(attrs["gen_ai.usage.output_tokens"], "gen_ai.usage.output_tokens", problems);
+  if (outputTokens !== undefined) span.outputTokens = outputTokens;
+  if (kind === "tool") span.tool = toolFromAttributes(attrs, name);
+  const error = errorFrom(attrs["error.type"], raw.status);
+  if (error !== null) span.error = error;
+  return { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span };
+}
+
+/**
+ * Sets inputTokens and the cache parts of it. The parts are clamped so they never add up to more than the input
+ * (reads first, then writes), since a span that says otherwise breaks the semconv rule that they are subsets.
+ */
+function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord): void {
+  span.inputTokens = inputTokens;
+  // The cache counts are parts of the input, so dropping a bad one never lowers a token total; it only prices those
+  // tokens at the full input rate. That errs high, so they are dropped without a problem.
+  const read = count(attrs["gen_ai.usage.cache_read.input_tokens"]);
+  const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"]);
+  if (read !== undefined) span.cacheReadTokens = Math.min(read, inputTokens);
+  if (write !== undefined) span.cacheWriteTokens = Math.min(write, inputTokens - (span.cacheReadTokens ?? 0));
+}
+
+function toolFromAttributes(attrs: JsonRecord, spanName: string): NonNullable<TraceSpan["tool"]> {
+  const fromSpanName = spanName.startsWith("execute_tool ") ? spanName.slice("execute_tool ".length).trim() : "";
+  const tool: NonNullable<TraceSpan["tool"]> = { name: nonEmptyString(attrs["gen_ai.tool.name"]) ?? (fromSpanName || "unknown") };
+  const callId = nonEmptyString(attrs["gen_ai.tool.call.id"]);
+  if (callId !== undefined) tool.callId = callId;
+  const args = attrs["gen_ai.tool.call.arguments"];
+  if (args !== undefined && args !== null) tool.args = parseToolArgs(args);
+  const result = attrs["gen_ai.tool.call.result"];
+  if (result !== undefined && result !== null) tool.result = resultText(result);
+  return tool;
+}
+
+const STATUS_ERROR = new Set<unknown>([2, "2", "ERROR", "STATUS_CODE_ERROR"]);
+
+/** error.type when set, else the span status message when the status code is ERROR (2), else null. */
+function errorFrom(errorType: unknown, status: unknown): string | null {
+  if (errorType !== undefined && errorType !== null && errorType !== "") return typeof errorType === "string" ? errorType : JSON.stringify(errorType);
+  if (isRecord(status) && STATUS_ERROR.has(status.code)) return nonEmptyString(status.message) ?? "error";
+  return null;
+}
+
+/** Attributes as a plain object, from either a plain object or OTLP [{key, value: AnyValue}] pairs. */
+export function readAttributes(v: unknown, depth = 0): JsonRecord {
+  if (isRecord(v)) return v;
+  const out: JsonRecord = {};
+  if (!Array.isArray(v)) return out;
+  for (const kv of v) {
+    if (isRecord(kv) && typeof kv.key === "string") out[kv.key] = anyValue(kv.value, depth);
+  }
+  return out;
+}
+
+/**
+ * Decodes an OTLP AnyValue: {stringValue}, {intValue} (a decimal string in OTLP/JSON), {doubleValue},
+ * {boolValue}, {bytesValue} (base64, kept as text), {arrayValue: {values}} and {kvlistValue: {values}}.
+ * An empty or unknown value is null. A list or key-value list nested more than MAX_JSON_DEPTH levels deep becomes
+ * TOO_DEEP_MARKER, so a hostile value cannot overflow the stack.
+ */
+export function anyValue(v: unknown, depth = 0): unknown {
+  if (!isRecord(v)) return null;
+  if (typeof v.stringValue === "string") return v.stringValue;
+  const numeric = v.intValue ?? v.doubleValue;
+  if (typeof numeric === "number" || typeof numeric === "string") {
+    const n = Number(numeric);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof v.boolValue === "boolean") return v.boolValue;
+  if (typeof v.bytesValue === "string") return v.bytesValue;
+  const nested = isRecord(v.arrayValue) || isRecord(v.kvlistValue);
+  if (nested && depth >= MAX_JSON_DEPTH) return TOO_DEEP_MARKER;
+  if (isRecord(v.arrayValue)) {
+    const values = v.arrayValue.values;
+    return Array.isArray(values) ? values.map((x) => anyValue(x, depth + 1)) : [];
+  }
+  if (isRecord(v.kvlistValue)) return readAttributes(v.kvlistValue.values, depth + 1);
+  return null;
+}

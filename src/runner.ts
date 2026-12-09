@@ -2,16 +2,29 @@
 // and aggregates the scores.
 
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { evaluateAssertion } from "./assertions.ts";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
+import { summariseRetrieval } from "./assertions/retrieval.ts";
+import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
+import { isTrajectoryType } from "./assertions/trajectory.ts";
+import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
+import { loadTraces } from "./traces/index.ts";
 import { formatPercent, summarise } from "./score.ts";
-import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig } from "./types.ts";
+import { agentEnvironment } from "./secrets.ts";
+import { mapLimit } from "./util/concurrency.ts";
+import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_CONCURRENCY = 4;
-/** Output beyond this many bytes is dropped so a runaway command cannot exhaust memory. */
-const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+/**
+ * Output beyond this many bytes (per stream) is dropped so a runaway command cannot exhaust memory. The cut is
+ * recorded: checks that need the whole output then report an error instead of a verdict on part of it.
+ */
+export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
 export interface RunOptions {
   /** Directory commands run in (run.cwd is resolved against it). Usually the directory of markscheme.yml. */
@@ -19,8 +32,14 @@ export interface RunOptions {
   judge?: Judge;
   now?: () => Date;
   concurrency?: number;
-  /** Base environment for commands. Defaults to process.env. */
+  /**
+   * Base environment for commands. Defaults to process.env. Secret-looking variables (API keys, tokens,
+   * credentials, judge settings, ACTIONS_*, AWS_*, AZURE_*, URLs with a password) are removed before the agent
+   * sees it, unless run.env_passthrough names them. With run.env: minimal only a short list is kept.
+   */
   env?: NodeJS.ProcessEnv;
+  /** v2: output directory; per-attempt trace directories go under <outDir>/traces. Defaults to the OS temp dir. */
+  outDir?: string;
 }
 
 export interface CommandResult {
@@ -29,6 +48,10 @@ export interface CommandResult {
   exitCode: number | null;
   durationMs: number;
   timedOut: boolean;
+  /** True when the command printed more than the output cap to stdout, so `stdout` holds only the first part. */
+  stdoutTruncated: boolean;
+  /** The same for stderr. */
+  stderrTruncated: boolean;
   /** Set when the process could not be started. */
   spawnError?: string;
 }
@@ -50,17 +73,43 @@ function killTree(pid: number | undefined, fallback: () => void): void {
   fallback();
 }
 
-/** Runs one shell command with the case input on stdin. Never rejects. */
+/** Keeps the first `maxBytes` bytes of a stream and notes whether more came. */
+interface CappedOutput {
+  add(chunk: Buffer): void;
+  text(): string;
+  truncated(): boolean;
+}
+
+function cappedOutput(maxBytes: number): CappedOutput {
+  const chunks: Buffer[] = [];
+  let kept = 0;
+  let truncated = false;
+  return {
+    add(chunk) {
+      const room = maxBytes - kept;
+      if (chunk.length > room) truncated = true;
+      if (room <= 0) return;
+      const part = chunk.length > room ? chunk.subarray(0, room) : chunk;
+      chunks.push(part);
+      kept += part.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+    truncated: () => truncated,
+  };
+}
+
+/**
+ * Runs one shell command with the case input on stdin. Never rejects. Each stream keeps at most `maxOutputBytes`
+ * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed.
+ */
 export function runCommand(
   command: string,
-  opts: { cwd: string; input: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+  opts: { cwd: string; input: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxOutputBytes?: number },
 ): Promise<CommandResult> {
   const started = performance.now();
   return new Promise((done) => {
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
+    const out = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
+    const err = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     let timedOut = false;
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
@@ -71,11 +120,13 @@ export function runCommand(
       clearTimeout(timer);
       clearTimeout(graceTimer);
       const result: CommandResult = {
-        stdout: Buffer.concat(out).toString("utf8"),
-        stderr: Buffer.concat(err).toString("utf8"),
+        stdout: out.text(),
+        stderr: err.text(),
         exitCode: timedOut ? null : exitCode,
         durationMs: Math.round(performance.now() - started),
         timedOut,
+        stdoutTruncated: out.truncated(),
+        stderrTruncated: err.truncated(),
       };
       if (spawnError !== undefined) result.spawnError = spawnError;
       done(result);
@@ -97,14 +148,8 @@ export function runCommand(
       graceTimer = setTimeout(() => finish(null), 2000);
     }, opts.timeoutMs);
 
-    child.stdout.on("data", (b: Buffer) => {
-      if (outBytes < MAX_OUTPUT_BYTES) out.push(b);
-      outBytes += b.length;
-    });
-    child.stderr.on("data", (b: Buffer) => {
-      if (errBytes < MAX_OUTPUT_BYTES) err.push(b);
-      errBytes += b.length;
-    });
+    child.stdout.on("data", (b: Buffer) => out.add(b));
+    child.stderr.on("data", (b: Buffer) => err.add(b));
     child.on("error", (e) => finish(null, e.message));
     child.on("close", (code) => finish(code));
 
@@ -112,19 +157,6 @@ export function runCommand(
     child.stdin.on("error", () => {});
     child.stdin.end(opts.input);
   });
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i] as T, i);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
 
 function failedChecks(c: SuiteCase, message: string): CheckResult[] {
@@ -139,17 +171,111 @@ function failedChecks(c: SuiteCase, message: string): CheckResult[] {
   }));
 }
 
-async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions): Promise<CaseResult> {
+function markAttempt(check: CheckResult, attempt: number): void {
+  check.id = `${check.id}@${attempt}`;
+  check.details = { ...(check.details ?? {}), attempt };
+}
+
+/** Everything one attempt produced, before it is folded into a CaseResult. */
+interface AttemptRun {
+  output: string;
+  /** True when the command's stdout went over the output cap and `output` is its first part. */
+  outputTruncated: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  checks: CheckResult[];
+  traces: Trace[];
+  traceFiles: string[];
+}
+
+/** Lists trace files an agent wrote into its per-attempt directory, as absolute paths. */
+function traceFilesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
+      .sort()
+      .map((f) => join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
+/** Marks a trace path that lies outside both folders, so only its file name is stored. */
+export const OUTSIDE_FOLDERS_NOTE = "(outside the suite and results folders, so only the file name is kept)";
+
+/**
+ * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
+ * otherwise relative to the results folder (outDir) when inside that, otherwise only the file name with a note.
+ * Never an absolute path, so a home folder or user name does not leak.
+ */
+export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined): string {
+  if (isInside(suiteDir, absolute)) return relative(resolve(suiteDir), resolve(absolute)) || ".";
+  if (outDir !== undefined && isInside(outDir, absolute)) return relative(resolve(outDir), resolve(absolute)) || ".";
+  return `${basename(absolute)} ${OUTSIDE_FOLDERS_NOTE}`;
+}
+
+/** True when `path` is `root` or lies under it, compared as resolved paths. */
+export function isInside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
+/**
+ * Directory name for a case's traces: a readable slug plus 12 hex characters of the id's SHA-256, so two ids
+ * never share a directory and no id (not even "." or "..") can name a path outside the traces folder.
+ */
+export function traceDirName(caseId: string): string {
+  const slug = caseId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
+  return `${slug === "" ? "case" : slug}-${createHash("sha256").update(caseId).digest("hex").slice(0, 12)}`;
+}
+
+/**
+ * Empties and creates one attempt's trace directory. Refuses when the directory would fall outside `root`, or
+ * when the traces folder, the case folder or the attempt folder is a symbolic link (the agent can write there,
+ * and a link would make the clean-up delete files elsewhere).
+ */
+export function prepareTraceDir(root: string, caseId: string, attempt: number): string {
+  const caseDir = join(root, traceDirName(caseId));
+  const dir = join(caseDir, String(attempt));
+  if (!isInside(root, dir) || resolve(dir) === resolve(root)) throw new Error(`trace directory ${dir} is outside ${root}`);
+  for (const path of [root, caseDir, dir]) {
+    let link = false;
+    try {
+      link = lstatSync(path).isSymbolicLink();
+    } catch {
+      // Not there yet: nothing to check.
+    }
+    if (link) throw new Error(`trace directory ${path} is a symbolic link, so it was not cleaned`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
   let output: string;
+  let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
+  const tracePaths: string[] = [...(c.traces ?? [])];
 
   if (c.output !== undefined) {
     output = c.output;
     exitCode = null;
   } else if (config.run) {
-    const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
+    const env: NodeJS.ProcessEnv = { ...agentEnvironment(opts.env ?? process.env, config.run.envPassthrough, config.run.env), MARKSCHEME_INPUT: c.input, MARKSCHEME_CASE_ID: c.id };
     for (const [k, v] of Object.entries(c.vars ?? {})) env[envVarName(k)] = v;
+    let traceDir: string | undefined;
+    if (needsTraces(c) || repeat > 1) {
+      // v2: each attempt gets its own trace directory; agents write OTel GenAI JSONL there.
+      env.MARKSCHEME_ATTEMPT = String(attempt);
+      try {
+        traceDir = prepareTraceDir(join(opts.outDir ?? join(tmpdir(), "markscheme"), "traces"), c.id, attempt);
+      } catch (err) {
+        return { output: "", outputTruncated: false, exitCode: null, durationMs: 0, checks: failedChecks(c, (err as Error).message), traces: [], traceFiles: [] };
+      }
+      env.MARKSCHEME_TRACES_DIR = traceDir;
+    }
     const timeoutMs = config.run.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const r = await runCommand(config.run.command, {
       cwd: resolve(opts.cwd, config.run.cwd ?? "."),
@@ -158,28 +284,103 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions): Pro
       timeoutMs,
     });
     output = r.stdout;
+    outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
-      return { caseId: c.id, output, exitCode, durationMs, checks: failedChecks(c, message) };
+      return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
     }
+    if (traceDir !== undefined) for (const f of traceFilesIn(traceDir)) tracePaths.push(f);
   } else {
-    return { caseId: c.id, output: "", exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command") };
+    return { output: "", outputTruncated: false, exitCode: null, durationMs: 0, checks: failedChecks(c, "case has no output and the suite has no run.command"), traces: [], traceFiles: [] };
+  }
+
+  let traces: Trace[] | undefined;
+  let traceErrors: string[] | undefined;
+  let traceFiles: string[] = [];
+  if (tracePaths.length > 0) {
+    try {
+      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir));
+      traces = loaded.traces;
+      traceFiles = loaded.files;
+      if (loaded.errors.length > 0) traceErrors = loaded.errors;
+    } catch (err) {
+      // A trace problem must never sink the run: trajectory checks report it as an error instead.
+      traces = [];
+      traceErrors = [`could not read traces: ${(err as Error).message}`];
+    }
   }
 
   const checks: CheckResult[] = [];
   for (const [index, a] of c.assert.entries()) {
-    checks.push(await evaluateAssertion(a, { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input }));
+    const ctx: AssertionContext = { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input };
+    if (traces !== undefined) ctx.traces = traces;
+    if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
+    if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
+    if (gate !== undefined) ctx.calibration = gate;
+    if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
+    checks.push(await evaluateAssertion(a, ctx));
   }
-  return { caseId: c.id, output, exitCode, durationMs, checks };
+  return { output, outputTruncated, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
+}
+
+function needsTraces(c: SuiteCase): boolean {
+  return c.traces !== undefined || c.assert.some((a) => isTrajectoryType(a.type));
+}
+
+/**
+ * Mean score over non-skipped checks (errors count 0), weighted by check weight as in summarise. passed is
+ * null when no check ran (every check was skipped), so a skipped attempt counts as neither a pass nor a fail.
+ */
+export function attemptScore(checks: readonly CheckResult[]): { score: number | null; passed: boolean | null } {
+  const s = summarise([...checks]);
+  const ran = checks.filter((k) => k.status !== "skipped");
+  return { score: s.overall, passed: ran.length === 0 ? null : ran.every((k) => k.status === "pass") };
+}
+
+async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {
+  const repeat = c.repeat ?? config.repeat ?? 1;
+  const runs: AttemptRun[] = [];
+  // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
+  for (let attempt = 1; attempt <= repeat; attempt++) {
+    const run = await runAttempt(c, attempt, repeat, config, opts, gate);
+    // Every check of a repeated case, including those of an attempt that failed before its checks ran, carries
+    // its attempt: an "@<attempt>" id suffix and details.attempt, so ids stay unique across attempts.
+    if (repeat > 1) for (const check of run.checks) markAttempt(check, attempt);
+    runs.push(run);
+  }
+  const first = runs[0] as AttemptRun;
+  const result: CaseResult = { caseId: c.id, output: first.output, exitCode: first.exitCode, durationMs: first.durationMs, checks: runs.flatMap((r) => r.checks), input: c.input };
+  if (first.outputTruncated) result.outputTruncated = true;
+
+  const traced = needsTraces(c);
+  if (repeat > 1 || traced) {
+    const attempts: AttemptResult[] = runs.map((r, i) => {
+      const { score, passed } = attemptScore(r.checks);
+      const a: AttemptResult = { attempt: i + 1, output: r.output, exitCode: r.exitCode, durationMs: r.durationMs, score, passed };
+      a.usage = usageFromTraces(r.traces, r.durationMs);
+      if (r.traceFiles.length > 0) a.traceFiles = r.traceFiles;
+      if (r.outputTruncated) a.outputTruncated = true;
+      return a;
+    });
+    result.usage = addUsage(attempts.map((a) => a.usage as Usage));
+    const files = attempts.flatMap((a) => a.traceFiles ?? []);
+    if (files.length > 0) result.traceFiles = files;
+    if (repeat > 1) {
+      result.attempts = attempts;
+      result.reliability = caseReliability(attempts);
+    }
+  }
+  return result;
 }
 
 /** Runs every case (bounded concurrency, results in case order) and scores the run. */
 export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<RunResult> {
   const now = opts.now ?? (() => new Date());
   const startedAt = now().toISOString();
-  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts));
+  const gate = config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined;
+  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, gate));
   const summary = summarise(cases.flatMap((c) => c.checks));
 
   const failureReasons: string[] = [];
@@ -192,7 +393,7 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
     failureReasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
   }
 
-  return {
+  const result: RunResult = {
     schema: "markscheme.run/v1",
     suite: config.name,
     startedAt,
@@ -205,4 +406,10 @@ export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<R
     summary,
     cases,
   };
+  const retrieval = summariseRetrieval(cases.flatMap((c) => c.checks));
+  if (retrieval) result.retrieval = retrieval;
+  const reliability = suiteReliability(cases);
+  if (reliability) result.reliability = reliability;
+  if (config.badge !== undefined) result.badgeMetric = config.badge;
+  return result;
 }

@@ -1,0 +1,116 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`renderHtmlReport > matches the snapshot for a small run 1`] = `
+"<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>demo suite - markscheme report</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#555;--line:#c8c8c8;--panel:#f5f5f3;--pass:#0b6b2e;--fail:#a4161a;--warn:#7a4f00;--focus:#0645ad}
+@media (prefers-color-scheme:dark){:root{--bg:#121416;--fg:#e8e8e8;--muted:#b4b4b4;--line:#3d4146;--panel:#1b1e21;--pass:#5fd38d;--fail:#ff8f94;--warn:#f0c060;--focus:#8ab4f8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.skip{position:absolute;left:-999px;top:0;background:var(--bg);color:var(--fg);padding:.5rem 1rem;border:2px solid var(--focus)}
+.skip:focus{left:0;z-index:10}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+header,main,footer{max-width:62rem;margin:0 auto;padding:0 1rem}
+header{padding-top:1.5rem;border-bottom:2px solid var(--fg);padding-bottom:1rem}
+h1{font-size:1.75rem;margin:.25rem 0}
+h2{font-size:1.3rem;margin:2rem 0 .5rem;padding-bottom:.25rem;border-bottom:1px solid var(--line)}
+h3{font-size:1.05rem;margin:1.25rem 0 .25rem}
+p,li{max-width:70ch}
+nav ul{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;list-style:none;padding:0;margin:.5rem 0 0}
+a{color:var(--focus)}
+.verdict{display:inline-block;font-weight:700;border:2px solid currentColor;padding:.05rem .6rem;border-radius:.25rem}
+.verdict.pass,.pass{color:var(--pass)}
+.verdict.fail,.fail,.error{color:var(--fail)}
+.skipped,.warn{color:var(--warn)}
+.status{font-weight:700;white-space:nowrap}
+.muted{color:var(--muted)}
+dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.5rem 1.5rem;margin:.5rem 0}
+dl div{border-left:3px solid var(--line);padding-left:.6rem}
+dt{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+dd{margin:0;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto;margin:.5rem 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+caption{text-align:left;font-weight:600;padding:.25rem 0;color:var(--muted)}
+th,td{border:1px solid var(--line);padding:.3rem .55rem;text-align:left;vertical-align:top}
+thead th{background:var(--panel)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+details.case{border:1px solid var(--line);border-radius:.25rem;margin:.5rem 0;padding:0 .75rem}
+details.case>summary{cursor:pointer;padding:.5rem 0;font-weight:600}
+details.case[open]>summary{border-bottom:1px solid var(--line);margin-bottom:.5rem}
+pre{background:var(--panel);border:1px solid var(--line);padding:.6rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font:.85rem/1.4 ui-monospace,Menlo,Consolas,monospace;max-height:24rem}
+.note{border-left:4px solid var(--warn);background:var(--panel);padding:.4rem .75rem;margin:.75rem 0}
+footer{margin:2rem auto;color:var(--muted);font-size:.85rem}
+@media print{.skip,nav{display:none}details.case>*{display:block}pre{max-height:none}body{font-size:11pt}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the report</a>
+<header>
+<p class="muted">markscheme report</p>
+<h1>demo suite</h1>
+<p><span class="verdict pass">PASSED</span> overall score 100.0% against a threshold of 80.0%</p>
+<dl><div><dt>Judge</dt><dd>none</dd></div><div><dt>Harness version</dt><dd>0.1.0</dd></div><div><dt>Started</dt><dd>2026-12-09T10:00:00.000Z</dd></div><div><dt>Finished</dt><dd>2026-12-09T10:00:05.000Z</dd></div></dl>
+
+</header>
+<main id="main" tabindex="-1">
+<nav aria-label="Report sections"><ul><li><a href="#summary">Scores</a></li><li><a href="#cases">Cases</a></li><li><a href="#methodology">Methodology</a></li></ul></nav>
+<section id="summary" aria-labelledby="h-summary"><h2 id="h-summary">Score summary</h2><dl><div><dt>Overall</dt><dd>100.0%</dd></div><div><dt>Deterministic</dt><dd>100.0%</dd></div><div><dt>Judged</dt><dd>n/a</dd></div><div><dt>Checks pass</dt><dd>1</dd></div><div><dt>Checks fail</dt><dd>0</dd></div><div><dt>Checks error</dt><dd>0</dd></div><div><dt>Checks skipped</dt><dd>0</dd></div></dl><p class="muted">Skipped checks never count as a pass.</p></section>
+
+
+
+<section id="cases" aria-labelledby="h-cases"><h2 id="h-cases">Cases</h2><p class="muted">Cases with a failed or errored check are open.</p><details class="case" id="case-1-a">
+<summary>a <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 12 ms</p>
+<p class="muted">Output</p><pre tabindex="0">hello</pre>
+<div class="scroll"><table><caption>Checks for a</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:a/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>found hello</td></tr></tbody></table></div>
+</details></section>
+<section id="methodology" aria-labelledby="h-methodology">
+<h2 id="h-methodology">Methodology and limitations</h2>
+<h3>How scores are made</h3>
+<ul>
+<li>Every check ends as pass, fail, skipped or error. A skipped check never counts as a pass. It is left out of the scores and counted separately. An error scores 0.</li>
+<li>Deterministic checks (string, regex, schema, retrieval, trace and similar rules) and judged checks (an LLM applies a rubric) are reported separately. The overall score is the weighted mean of all checks that ran.</li>
+<li>A run passes when the overall score meets the threshold and no failure reason applies, for example a required judge that was skipped.</li>
+</ul>
+<h3>Trusting a judge</h3>
+<ul>
+<li>A judge is only as good as its calibration. Calibration compares the judge with held-out human pass and fail labels and reports the true positive rate (TPR) and true negative rate (TNR) on the test split, plus accuracy and Cohen's kappa.</li>
+<li>The corrected pass rate uses the Rogan-Gladen estimator, (observed + TNR - 1) / (TPR + TNR - 1), clipped to 0 to 1. TPR and TNR come from the test split only. Its interval is a percentile bootstrap: each resample draws the test items again within each human label, so the split keeps its numbers of passes and fails, and draws the unlabelled verdicts again. When the test TPR or TNR is exactly 0 or 1, every resample gives the same rate, so the interval leaves out that uncertainty and is too narrow; the calibration warnings say so. If TPR + TNR is close to 1 the judge is close to guessing and the correction is unstable.</li>
+<li>Calibration holds for the rubric text, the judge and the kind of output it was measured on. A new rubric or a different judge needs a new calibration. This report shows calibration only when calibration files were supplied.</li>
+</ul>
+<h3>Reliability over repeated attempts</h3>
+<ul>
+<li>With repeat set, each case runs several times. An attempt passes when every non-skipped check in it passed. An attempt where no check ran (for example a judge-only case with no judge) is not scored and is left out of every rate.</li>
+<li>pass@k is the chance that at least one of k attempts passes. It suits tasks where one success is enough. pass^k is the chance that all k attempts pass. It suits agents that must work every time. pass^k falls quickly as k grows.</li>
+<li>The suite figures use k, the smallest number of scored attempts of any case. A case that ran more times gets pass@k and pass^k from the unbiased estimators over all its attempts. The per-case table shows pass@n and pass^n, where n is that case's own number of scored attempts.</li>
+<li>The suite pass rate pools every scored attempt. Its main 95% interval resamples whole cases, because attempts of one case tend to pass or fail together. It is an interval for the pass rate on cases like these, drawn the same way; it is widened where needed to cover the Wilson interval on all attempts. That Wilson interval, also shown, treats every attempt as independent, so it describes only these cases and is too narrow for cases like these. With fewer than about 10 cases even this interval can be too narrow.</li>
+<li>Per-case pass rates carry Wilson 95% intervals. Small samples give wide intervals: 5 attempts cannot separate an 80% agent from a 95% one. Read the interval, not only the point value.</li>
+<li>Attempts run one after another. They are not independent draws from a fixed distribution if the agent keeps state between runs.</li>
+</ul>
+<h3>Cost, traces and retrieval</h3>
+<ul>
+<li>Costs are estimates from a hand-maintained price table, not a bill. A model missing from the table has no price, and the cost then shows as not priced.</li>
+<li>Trajectory checks (tool calls, order, budgets, loops) are secondary to outcome checks. A different path to a correct result is not necessarily a fault.</li>
+<li>Retrieval metrics (recall@k, MRR, nDCG@k) use binary relevance and exact id matching.</li>
+</ul>
+<h3>What this report does not show</h3>
+<ul>
+<li>It does not show whether the cases represent real use, whether the checks cover the failures that matter, or whether the labels are right. Error analysis on real outputs is the way to find that out.</li>
+<li>It does not show results for a different model, prompt, seed or date. It describes one run.</li>
+<li>Outputs longer than 20,000 characters are truncated here. The full text is in results.json.</li>
+</ul>
+<h3>Further reading</h3>
+<p>Hamel Husain and Shreya Shankar, writing and courses on evals (error analysis first, judges validated against human labels). Anthropic, "Demystifying evals for AI agents" (outcome checks before path checks, pass^k for reliability).</p>
+</section>
+</main>
+<footer><p>Generated by markscheme 0.1.0 from the run's own data. This file is self-contained and works offline.</p></footer>
+</body>
+</html>
+"
+`;

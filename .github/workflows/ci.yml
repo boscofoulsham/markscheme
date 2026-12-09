@@ -33,6 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
       - id: markscheme
         uses: ./
         with:
@@ -49,6 +52,117 @@ jobs:
           echo "score=$SCORE passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
           test "$PASSED" = "true"
           test "$JUDGE_SKIPPED" = "1"
+
+  action-v2:
+    name: Action v2 inputs (repeat, report)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - id: markscheme
+        uses: ./
+        with:
+          working-directory: examples/flaky-agent
+          config: markscheme.yml
+          repeat: "10"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-flaky
+      - name: Check the v2 outputs
+        env:
+          PASSED: ${{ steps.markscheme.outputs.passed }}
+          PASS_HAT_K: ${{ steps.markscheme.outputs.pass-hat-k }}
+        run: |
+          echo "passed=$PASSED pass-hat-k=$PASS_HAT_K"
+          test "$PASSED" = "true"
+          test "$PASS_HAT_K" = "0.2"
+          test -f examples/flaky-agent/.markscheme/report.html
+
+  action-defer-judge:
+    name: Action judge separation (defer-judge, then rejudge)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - id: run
+        uses: ./
+        with:
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          defer-judge: "true"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-deferred
+      - id: rejudge
+        uses: ./
+        with:
+          mode: rejudge
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          # A fixture judge that passes every rubric stands in for a real one, so this job needs no key.
+          judge: mock:../../evals/self/fixtures/rubric-pass.json
+          require-judge: "true"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-rejudged
+      - name: Check the rejudged result
+        env:
+          PASSED: ${{ steps.rejudge.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.rejudge.outputs.judge-skipped }}
+        run: |
+          echo "passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" = "0"
+          grep -q '"judged": *true' examples/agent-suite/.markscheme/results.json
+
+  self-eval:
+    name: markscheme grades itself (evals/self)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node src/cli.ts run --config evals/self/markscheme.yml --out .markscheme/self-run
+
+  reproducible-examples:
+    name: Committed example files regenerate exactly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Regenerate example data and compare with the committed files
+        run: |
+          node examples/calibration/generate.mjs
+          node examples/compare/make-examples.mjs
+          export SOURCE_DATE_EPOCH=1796817600
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+          node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out examples/calibration/calibration-partial.json
+          git diff --exit-code -- examples/
+
+  docs-copy:
+    name: markscheme checks its own docs (copy loop)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      # DESIGN.md is left out: its v1 sections quote product menu labels with American spelling.
+      - run: node src/cli.ts copy README.md docs/loops.md docs/judges.md examples/calibration/README.md --config docs/copy.yml --out .markscheme/copy
 
   style:
     name: No em dashes

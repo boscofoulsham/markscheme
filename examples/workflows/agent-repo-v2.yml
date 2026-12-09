@@ -1,0 +1,104 @@
+# Copy this file to .github/workflows/markscheme.yml in your agent repository.
+# Fictional example for markscheme v2: change the config path and, in the README badge, the owner and repository.
+#
+# Three jobs, so that no secret is ever in a job that runs agent code. The agent runs as the same user as
+# markscheme, so it can read any secret in its job, even one markscheme hides from its environment.
+#   eval     runs the agent, every case 3 times, with a read-only token and no judge key. With defer-judge,
+#            markscheme builds no judge, so judged checks wait for the next job. It uploads results.json.
+#   judge    holds the judge key and runs no agent code. It checks out the repository only to read markscheme.yml
+#            and the rubric files, downloads the eval results and judges the stored outputs (mode rejudge never
+#            runs the suite's command). Then it applies the gates: the threshold, require-judge on main and, on
+#            pull requests, the comparison with the last run on main. The comparison fails the job only when the
+#            candidate is significantly worse: the verdict comes from a paired sign-flip permutation test on case
+#            scores (alpha 0.05). McNemar and a bootstrap interval are shown for information.
+#   publish  pushes to main only. The only job with write access. It runs no agent code and holds no judge key:
+#            it downloads the judged results and pushes score.json and results.json to the "badges" branch, which
+#            the next pull request compares against. A failing score is published too, so the badge is never stale.
+# The first run has no baseline, so the comparison is skipped with a warning.
+#
+# What the split does not do: results.json comes from the job that ran the agent, so a hostile agent can still
+# change its own outputs and deterministic results there. The split keeps your secrets and the badges branch out of
+# its reach. It does not make the score of an agent you do not trust a score you can trust.
+name: Agent evals
+
+on:
+  # Never use pull_request_target here: it would run the pull request's agent with your secrets.
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only by default. Only the publish job below is given write access.
+permissions:
+  contents: read
+
+jobs:
+  # Runs the agent. No secrets: no judge key, a read-only token, and the token is not kept in the checkout.
+  eval:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: boscofoulsham/markscheme@v2
+        with:
+          mode: run
+          config: markscheme.yml
+          # Build no judge, so this job needs no judge key. The judge job judges the stored outputs.
+          defer-judge: "true"
+          # Run each case 3 times so the report can show pass^k, not just one lucky pass.
+          repeat: "3"
+          artifact-name: markscheme-eval
+
+  # Judges and gates. Holds the judge key, so it must never run agent code: no command from the repository runs
+  # here. Fork pull requests get no secrets, so there the judged checks are skipped and reported as skipped.
+  judge:
+    needs: eval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: markscheme-eval
+          path: .markscheme
+      - uses: boscofoulsham/markscheme@v2
+        with:
+          mode: rejudge
+          config: markscheme.yml
+          judge: anthropic:claude-haiku-5-5
+          # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
+          require-judge: ${{ github.event_name == 'push' }}
+          # Pull requests: read results.json from the badges branch (a read-only fetch) and compare with it.
+          compare-to: ${{ github.event_name == 'pull_request' && 'badge-branch' || '' }}
+          # none | significant | any. "significant" ignores small, noisy changes. "any" fails on
+          # every case that went from pass to fail.
+          fail-on-regression: significant
+          artifact-name: markscheme-results
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # The only job with write access. No checkout, no agent code, no judge key.
+  publish:
+    needs: judge
+    # Also after a failed judge job, so a failing score is published; never when the judge job did not run.
+    if: ${{ !cancelled() && needs.judge.result != 'skipped' && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: markscheme-results
+          path: .markscheme
+      - uses: boscofoulsham/markscheme@v2
+        with:
+          mode: publish
+          # results.json holds every case input and output, so the badges branch shows them to anyone who can read
+          # the repository. Secret values from the environment were redacted when it was written. Pull requests
+          # need it for compare-to: badge-branch; set this to "false" to publish the badge only.
+          publish-results: "true"

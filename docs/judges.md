@@ -1,0 +1,54 @@
+# Judges
+
+Some checks need a language model to decide, for example whether a claim is supported by a source. A judge is the model that makes that decision. You choose one with a spec string, either in the suite config or in the environment variable `MARKSCHEME_JUDGE`. The variable wins over the config.
+
+| Spec | Use it for | Configuration |
+| --- | --- | --- |
+| `anthropic[:<model>]` | CI and any run with an API key. This is the default provider. The default model is `claude-haiku-5-5`. | `ANTHROPIC_API_KEY`. Optional `ANTHROPIC_BASE_URL`. |
+| `openai-compatible:<model>` | OpenAI and servers that speak the same API, including local ones. The model is required. | `OPENAI_API_KEY` (any value works for local servers that ignore it). Optional `OPENAI_BASE_URL`. |
+| `claude-cli[:<model>]` | Local runs by people with a Claude subscription and no API key. | A signed-in `claude` binary. See below. |
+| `mock[:<fixture.json>]` | Tests and demos. Makes no network calls. | Optional fixture file with canned answers. |
+| `none` | Runs with no judge. Judged checks are skipped. | Nothing. |
+
+## claude-cli
+
+`claude-cli` runs the Claude Code CLI in headless mode (`claude -p`) and uses your Claude subscription. It starts one process per judgement, so it is slower than the API and is meant for local use, not CI.
+
+- The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN` to use a different path.
+- Without a model (`claude-cli`) the CLI chooses its own default. With one (`claude-cli:claude-haiku-5-5`) the model is passed to `--model`. The judge id includes the model, so cached answers for different models are never mixed.
+- The material to judge is sent on standard input. The system prompt (which can hold few-shot agent outputs) is written to a file readable only by you, in a new temporary folder, and passed with `--system-prompt-file`. Nothing untrusted goes on the command line, where other users could see it with `ps`. The folder is deleted after each call.
+- Set `MARKSCHEME_CLAUDE_MAX_BUDGET_USD` to pass `--max-budget-usd` and cap spending per call.
+- Each call has a 120 second limit. When it runs out, the CLI and every process it started are killed (the whole process group).
+
+What is isolated. Each call runs in that new temporary folder as its working directory, so no project settings, `.mcp.json` or `CLAUDE.md` from your repository are found. The flags are:
+
+- `--tools ""`: no tools, so the judge cannot read files, run commands or fetch pages.
+- `--strict-mcp-config` with no `--mcp-config`: no MCP servers.
+- `--setting-sources ""`: no user, project or local settings files, so none of their hooks, permissions or environment settings apply.
+- `--safe-mode`: no `CLAUDE.md`, skills, installed plugins, hooks, custom commands or agents.
+- `--disable-slash-commands`, `--no-session-persistence` and `--permission-mode dontAsk`.
+
+What is not isolated. The CLI still uses your own sign-in and account, and sends the material to Anthropic. It still sees the environment markscheme runs in (it needs `PATH` and its sign-in). Settings and hooks that your organisation manages (policy settings, managed plugins) still apply, because the CLI does not let a user turn them off. This is not a sandbox: it limits what the judge loads, not what the binary could do. These flags were checked against Claude Code 2.1.340. An older CLI that does not know one of them exits with an error, which markscheme reports as a judge error.
+- If the binary is missing, or you are not signed in, the judgement is skipped with a message saying so. Run `claude` once and sign in to fix that.
+
+## Cache
+
+Judge answers can be cached on disk, keyed by the judge, the rubric, the material and the schema. A cached answer is trusted as it is, so whoever can write to the cache folder can decide what the judge "said".
+
+- `markscheme run` uses no cache unless you pass `--judge-cache <dir>`. Choose a folder the agent under test cannot write to: not the suite folder, not `run.cwd` and not the output folder inside them. markscheme warns when the folder is inside the agent's folder.
+- `calibrate`, `copy` and `weekly` run no agent, so they cache in `.markscheme/cache` by default.
+- The summary says how many judged answers came from the cache, and each judged check records `cached: true` or `false`.
+
+## Privacy
+
+Every judge except `mock` and `none` sends the material being judged (agent output, retrieved text, labels) and the rubric to the provider. With `claude-cli` that provider is Anthropic, through your own account. With `openai-compatible` it is whichever server `OPENAI_BASE_URL` points at. Do not judge material you are not allowed to share with that provider.
+
+## Skipped is not a pass
+
+When a judge is unavailable (no key, no binary, not signed in, or spec `none`), judged checks are reported as skipped. A skipped check never counts as a pass. A judge that is reachable but returns something unusable gives an error, which also does not count as a pass.
+
+## Calibration
+
+A judge is a measuring instrument, so `markscheme calibrate` measures it against human pass/fail labels. It works with any judge in the table above except `none`, and with verdicts recorded elsewhere (`--verdicts`). `claude-cli` is the way to calibrate without an API key, at one process per item. With `judge.require_calibration` in the suite config, a judged check becomes an error, not a pass, in four cases. The rubric may have no calibration, or a stale one (the rubric text or the judge id changed). The calibration may come from recorded verdicts when the suite does not allow that. Or the test TPR or TNR may be under your minimum. A minimum also needs at least 10 test items of its class (human passes for TPR, human fails for TNR) before it counts. Because the judge id is part of the match, a calibration made with one model never covers another.
+
+A calibration made with `--verdicts` only claims its judge id. Anyone can write a verdicts file that copies the labels and names any judge, so the gate refuses such a report unless the suite sets `require_calibration: { allow_recorded: true }` (with or without `min_tpr` and `min_tnr`). With that set, the gate takes the recorded numbers as given, and every check it lets through says "calibration from recorded verdicts, trusted as given" in its message. The gate also refuses a report whose test TPR or TNR does not match its own counts, and a judge no better than chance (TPR plus TNR not above 1), even with no minimums. It reads the source from the calibration file itself, so keep calibration files where your reviews cover them, as you would the suite file. The bundled example and its caveats are in [examples/calibration/README.md](../examples/calibration/README.md).

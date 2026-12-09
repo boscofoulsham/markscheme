@@ -1,4 +1,5 @@
-import type { CheckResult, RunResult, ScoreSummary, ShieldsBadge, Status } from "./types.ts";
+import type { CheckResult, RunResult, ScoreSummary, ShieldsBadge, Status, SuiteReliability } from "./types.ts";
+import { FEW_CASES, passRateInterval, scoredSuite } from "./reliability/index.ts";
 
 function weightedMean(checks: CheckResult[]): number | null {
   let total = 0;
@@ -36,12 +37,74 @@ export function formatPercent(score: number | null): string {
 export function badgeFor(run: RunResult, label = "markscheme"): ShieldsBadge {
   const { overall, judgeSkipped } = run.summary;
   if (overall === null) return { schemaVersion: 1, label, message: "no checks", color: "lightgrey", isError: true };
-  const message = formatPercent(overall) + (judgeSkipped > 0 ? " (no judge)" : "");
+  const useHatK = run.badgeMetric === "pass_hat_k" && run.reliability !== undefined;
+  const shown = useHatK ? (run.reliability as SuiteReliability).passHatK : overall;
+  const prefix = useHatK ? `pass^${(run.reliability as SuiteReliability).k} ` : "";
+  const message = prefix + formatPercent(shown) + (judgeSkipped > 0 ? " (no judge)" : "");
   let color: string;
   if (!run.passed) color = "red";
   else if (judgeSkipped > 0) color = "9cf";
-  else if (overall >= 0.9) color = "brightgreen";
-  else if (overall >= 0.8) color = "green";
+  else if (shown >= 0.9) color = "brightgreen";
+  else if (shown >= 0.8) color = "green";
   else color = "yellow";
   return { schemaVersion: 1, label, message, color };
+}
+
+function money(usd: number): string {
+  return `$${usd < 0.1 ? usd.toFixed(4) : usd.toFixed(2)}`;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** How many attempts each case ran: one count when every case ran the same number, otherwise k and the range. */
+export function attemptsText(run: RunResult): string {
+  const r = run.reliability as SuiteReliability;
+  const counts = scoredSuite(run.cases).cases.map((c) => c.n);
+  const cases = plural(r.cases, "case", "cases");
+  if (counts.length === 0) return `k = ${r.k} over ${cases}`;
+  const fewest = Math.min(...counts);
+  const most = Math.max(...counts);
+  if (fewest === most) return `${plural(r.k, "attempt", "attempts")} per case over ${cases}`;
+  return `k = ${r.k} (smallest attempt count over ${cases}, which ran ${fewest} to ${most} times)`;
+}
+
+/** What was left out of the reliability figures because no check ran; empty when nothing was. */
+export function leftOutText(run: RunResult): string {
+  const { skippedAttempts, casesLeftOut } = scoredSuite(run.cases);
+  if (skippedAttempts === 0) return "";
+  const cases = casesLeftOut > 0 ? `, so ${plural(casesLeftOut, "case has", "cases have")} no scored attempt` : "";
+  return `${plural(skippedAttempts, "attempt", "attempts")} not scored (no check ran) and left out${cases}`;
+}
+
+/**
+ * One to three short lines for the CLI summary: reliability (when attempts were repeated) and usage.
+ * Empty when the run has no reliability data. The pass-rate interval resamples cases (computed from the cases when
+ * an older results file does not store it); without cases to resample it falls back to the Wilson interval on all
+ * attempts and says so. With fewer than FEW_CASES cases the interval is marked rough.
+ */
+export function reliabilityLines(run: RunResult): string[] {
+  const r = run.reliability as SuiteReliability | undefined;
+  if (!r) return [];
+  const pct = (x: number): string => `${Math.round(x * 100)}%`;
+  const clustered = r.passRateInterval ?? passRateInterval(run.cases);
+  const interval = clustered
+    ? `95% interval ${pct(clustered.lo)} to ${pct(clustered.hi)}, resampling cases`
+    : `95% Wilson interval ${pct(r.wilson.lo)} to ${pct(r.wilson.hi)}, attempts treated as independent`;
+  const rough = r.cases < FEW_CASES ? `; rough: fewer than ${FEW_CASES} cases` : "";
+  const leftOut = leftOutText(run);
+  const lines = [
+    `reliability: ${attemptsText(run)}; pass@${r.k} ${pct(r.passAtK)}, pass^${r.k} ${pct(r.passHatK)}; pass rate ${pct(r.passRate)} (${interval}${rough})${leftOut === "" ? "" : `; ${leftOut}`}`,
+  ];
+  const u = r.usage;
+  const tokens = `${u.inputTokens + u.outputTokens} tokens (${u.llmCalls} LLM calls, ${u.toolCalls} tool calls)`;
+  const noTraces = u.llmCalls === 0 && u.toolCalls === 0 && u.inputTokens === 0 && u.outputTokens === 0;
+  if (u.costUsd !== null) lines.push(`usage: ${tokens}; estimated cost ${money(u.costUsd)}`);
+  else if (noTraces) lines.push(`usage: cost not estimated (no traces); ${Math.round(u.latencyMs)} ms of agent time`);
+  else {
+    const why = u.unpricedModels?.length ? `no price for ${u.unpricedModels.join(", ")}` : "some attempts have no traces";
+    lines.push(`usage: ${tokens}; cost not estimated (${why})`);
+  }
+  return lines;
 }

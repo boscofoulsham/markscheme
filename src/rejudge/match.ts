@@ -1,0 +1,144 @@
+// Matches a results.json against the suite file before rejudge calls any judge. results.json comes from the job that
+// ran the agent, so it is checked against the suite file rather than trusted: every case of the suite must be there
+// and no other, each with the number of attempts the suite asks for and one check per assertion in every attempt.
+// Without this, deleting a case (or one attempt of it) from results.json would remove its judged checks from the
+// verdict, and rejudge would pass a run that never judged them.
+//
+// Checks are matched to the suite's assertions by position: the runner writes one check per assertion, in order, for
+// every attempt, so check j of a case belongs to attempt floor(j / n) + 1 and assertion j mod n, where n is the case's
+// assertion count. Each check's id and kind must agree with that assertion.
+//
+// results.json does not record `run --repeat <k>`, which replaces the suite's repeat for every case that has no fixed
+// output (src/cli.ts). So when the attempt counts differ from the suite's, they are accepted only if they are exactly
+// what --repeat would give for one k: the same count for every case that --repeat changes.
+
+import { MAX_REPEAT } from "../config.ts";
+import { UsageError } from "../errors.ts";
+import type { Assertion, CaseResult, CheckResult, RunResult, SuiteCase, SuiteConfig } from "../types.ts";
+
+/** One stored check and the assertion and attempt it belongs to. */
+export interface Slot {
+  check: CheckResult;
+  assertion: Assertion;
+  index: number;
+  attempt: number;
+}
+
+/** A stored case, the suite case it belongs to, and its checks grouped by attempt. */
+export interface PlannedCase {
+  c: CaseResult;
+  suiteCase: SuiteCase;
+  groups: Slot[][];
+}
+
+/** Ending of every refusal: what to do about it. */
+const ADVICE = "Use the suite file the run used, and the results.json that run wrote.";
+
+/** A check id split into its base and the "@<attempt>" suffix that repeated runs add, when there is one. */
+function splitId(id: string): { base: string; attempt: number | null } {
+  const m = /^(.*)@(\d+)$/.exec(id);
+  return m === null ? { base: id, attempt: null } : { base: m[1] as string, attempt: Number(m[2]) };
+}
+
+/** Attempts in a stored case: one group of checks per attempt, or the stored attempts when the case has no assertions. */
+function attemptCount(c: CaseResult, n: number): number {
+  return n === 0 ? (c.attempts?.length ?? 1) : c.checks.length / n;
+}
+
+/**
+ * The stored checks of a case paired with the suite's assertions, grouped by attempt. Throws a UsageError when the
+ * checks do not line up with the assertions (a check missing, moved or renamed, or an attempt suffix that names
+ * another attempt), or when a repeated case did not store every attempt's output.
+ */
+export function planCase(c: CaseResult, suiteCase: SuiteCase): Slot[][] {
+  const n = suiteCase.assert.length;
+  const mismatch = (detail: string) => new UsageError(`case "${c.caseId}" in the results does not match the suite file (${detail}). ${ADVICE}`);
+  if (n === 0 && c.checks.length > 0) throw mismatch(`the suite has no assertions but the results have ${c.checks.length} checks`);
+  if (n > 0 && (c.checks.length === 0 || c.checks.length % n !== 0)) throw mismatch(`${c.checks.length} checks for ${n} assertions`);
+  const attempts = attemptCount(c, n);
+  if (c.attempts === undefined && attempts > 1) {
+    throw new UsageError(`case "${c.caseId}" has ${attempts} attempts but results.json does not store the output of each, so it cannot be judged again`);
+  }
+  if (c.attempts !== undefined && c.attempts.length !== attempts) throw mismatch(`checks for ${attempts} attempts but ${c.attempts.length} stored attempts`);
+  if (c.attempts?.some((a, i) => a.attempt !== i + 1)) throw mismatch("the stored attempts are not numbered 1, 2, 3 and so on");
+  const groups: Slot[][] = Array.from({ length: attempts }, () => []);
+  c.checks.forEach((check, j) => {
+    const index = j % n;
+    const attempt = Math.floor(j / n) + 1;
+    const assertion = suiteCase.assert[index] as Assertion;
+    const expected = `case:${c.caseId}/${assertion.type}#${index}`;
+    const id = splitId(check.id);
+    if (check.kind !== assertion.type || id.base !== expected) throw mismatch(`check ${j + 1} is "${check.id}", the suite expects "${expected}"`);
+    if (id.attempt !== null && id.attempt !== attempt) throw mismatch(`check ${j + 1} is "${check.id}", but it is in the place of attempt ${attempt}`);
+    (groups[attempt - 1] as Slot[]).push({ check, assertion, index, attempt });
+  });
+  return groups;
+}
+
+/** The attempts the suite file gives a case: its own repeat, else the suite's, else 1. */
+export function suiteAttempts(suiteCase: SuiteCase, config: SuiteConfig): number {
+  return suiteCase.repeat ?? config.repeat ?? 1;
+}
+
+/** True when `run --repeat` replaces this case's repeat: src/cli.ts keeps a case's own repeat only when it has a fixed output. */
+function repeatFlagApplies(suiteCase: SuiteCase): boolean {
+  return suiteCase.output === undefined || suiteCase.repeat === undefined;
+}
+
+
+function quoted(ids: readonly string[]): string {
+  return ids.map((id) => `"${id}"`).join(", ");
+}
+
+/** Refuses cases in the results that the suite does not have, and suite cases that the results lack. */
+function checkCaseIds(run: RunResult, config: SuiteConfig): void {
+  const suiteIds = new Set(config.cases.map((c) => c.id));
+  const resultIds = new Set(run.cases.map((c) => c.caseId));
+  const extra = run.cases.map((c) => c.caseId).filter((id) => !suiteIds.has(id));
+  if (extra.length > 0) {
+    const which = extra.length === 1 ? `case ${quoted(extra)} in the results is` : `cases ${quoted(extra)} in the results are`;
+    throw new UsageError(`${which} not in the suite file. ${ADVICE}`);
+  }
+  const missing = config.cases.map((c) => c.id).filter((id) => !resultIds.has(id));
+  if (missing.length > 0) {
+    const which = missing.length === 1 ? `case ${quoted(missing)} of the suite file is` : `cases ${quoted(missing)} of the suite file are`;
+    throw new UsageError(`${which} missing from the results, so ${missing.length === 1 ? "its" : "their"} checks would never be judged. ${ADVICE}`);
+  }
+}
+
+/** Refuses attempt counts that neither the suite file nor one `run --repeat <k>` would give. */
+function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig, repeatOverride: number | undefined): void {
+  for (const p of planned) {
+    const expected = expectedAttempts(p.suiteCase, config, repeatOverride);
+    if (p.groups.length === expected) continue;
+    const by = repeatOverride !== undefined && repeatFlagApplies(p.suiteCase) ? `the run's --repeat ${repeatOverride}` : "the suite file";
+    throw new UsageError(
+      `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
+    );
+  }
+}
+
+/** Attempts one case gets: the run's --repeat when it overrode the suite (see cmdRun), otherwise the suite file's. */
+export function expectedAttempts(suiteCase: SuiteCase, config: SuiteConfig, repeatOverride: number | undefined): number {
+  return repeatOverride !== undefined && repeatFlagApplies(suiteCase) ? repeatOverride : suiteAttempts(suiteCase, config);
+}
+
+/**
+ * Pairs every case of the results with its suite case, in the results' order, after checking that the results cover
+ * the suite exactly: the same suite name, every case and no other, every check of every attempt, and the attempt
+ * counts the suite gives, or the run's recorded --repeat. Throws a UsageError naming the first problem.
+ */
+export function planRun(run: RunResult, config: SuiteConfig): PlannedCase[] {
+  if (run.suite !== config.name) throw new UsageError(`the results are from suite "${run.suite}" but the suite file is "${config.name}". Use the suite file the run used.`);
+  checkCaseIds(run, config);
+  const suiteCases = new Map(config.cases.map((c) => [c.id, c]));
+  const planned = run.cases.map((c) => {
+    const suiteCase = suiteCases.get(c.caseId) as SuiteCase;
+    return { c, suiteCase, groups: planCase(c, suiteCase) };
+  });
+  if (run.repeatOverride !== undefined && !(Number.isInteger(run.repeatOverride) && run.repeatOverride >= 1 && run.repeatOverride <= MAX_REPEAT)) {
+    throw new UsageError(`repeatOverride in the results must be a whole number from 1 to ${MAX_REPEAT}. ${ADVICE}`);
+  }
+  checkAttemptCounts(planned, config, run.repeatOverride);
+  return planned;
+}

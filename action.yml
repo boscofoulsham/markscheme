@@ -1,11 +1,22 @@
 name: markscheme
 description: Run a markscheme eval suite in CI, write a score badge, and fail the job below the threshold.
+# Three modes, so an agent you do not trust never runs in a job that holds a secret (see examples/workflows/agent-repo-v2.yml):
+#   run      runs the suite (and the agent). With defer-judge it builds no judge, so the job needs no judge key.
+#   rejudge  judges the llm-rubric checks of .markscheme/results.json from an earlier run, then applies the gates.
+#            It runs no agent code: the suite file is only read, for the rubric text and the threshold.
+#   publish  pushes .markscheme/score.json (and results.json with publish-results) to the badge branch. Nothing else.
 author: Bosco Foulsham
 branding:
   icon: check-circle
   color: blue
 
 inputs:
+  mode:
+    description: '"run" (the default) runs the suite. "rejudge" judges the results of an earlier run, read from .markscheme/results.json under working-directory, and runs no agent code. "publish" pushes .markscheme/score.json (and results.json with publish-results) under working-directory to the badge branch, only on a push to the default branch, and runs nothing else.'
+    default: run
+  defer-judge:
+    description: 'Set to "true" in mode run to build no judge, so the job that runs the agent needs no judge key. Judged checks are skipped and the step passes once results are written. Run mode rejudge in a later job, which holds the key and runs no agent code, to judge them and apply the threshold.'
+    default: "false"
   config:
     description: Path to the suite file, relative to working-directory.
     default: markscheme.yml
@@ -13,13 +24,16 @@ inputs:
     description: Directory to run in. Commands in the suite run relative to the suite file.
     default: .
   judge:
-    description: 'Judge spec such as anthropic:claude-haiku-5-5. Optional. The key is read from the ANTHROPIC_API_KEY environment variable, which you set on this step from a secret. Without a key, judged checks are skipped.'
+    description: 'Judge spec such as anthropic:claude-haiku-5-5. Optional. The key is read from the ANTHROPIC_API_KEY environment variable, which you set on this step from a secret. Without a key, judged checks are skipped. An agent can read any secret in the job it runs in, so for an agent you do not trust set the key only on a mode rejudge step, in a job that runs no agent code.'
     default: ""
   require-judge:
     description: 'Set to "true" to fail the run when any judged check was skipped (use on the default branch).'
     default: "false"
   publish-badge:
-    description: 'Set to "true" to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write.'
+    description: 'Set to "true" in mode run or rejudge to force-push score.json to the badge branch. Only acts on a push to the default branch and needs contents: write. In mode run the push happens in the same job as the agent, so for an agent you do not trust, publish from a separate job with mode publish instead (see examples/workflows/agent-repo-v2.yml).'
+    default: "false"
+  publish-results:
+    description: 'Set to "true" to also push results.json (every case input and output) to the badge branch, which compare-to: badge-branch needs. Off by default, because the branch is readable by anyone who can read the repository. Secret values from the environment are redacted, but check that your outputs hold nothing private before you turn this on.'
     default: "false"
   badge-branch:
     description: Orphan branch that holds score.json.
@@ -28,11 +42,20 @@ inputs:
     description: 'Node version for setup-node. Must be 22.18 or newer, because the CLI is TypeScript run with native type stripping (no build step).'
     default: "22"
   artifact-name:
-    description: Name of the uploaded results artifact. Change it if you call the action more than once in a run.
+    description: Name of the uploaded results artefact. Change it if you call the action more than once in a run.
     default: markscheme-results
   github-token:
-    description: Token used only to push the badge branch. The default is the job token.
+    description: Token used to push the badge branch, and to read it when compare-to is badge-branch. The default is the job token.
     default: ${{ github.token }}
+  repeat:
+    description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file.'
+    default: ""
+  compare-to:
+    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped. Compare judged results only: with defer-judge, set compare-to on the rejudge step, not on the run step.'
+    default: ""
+  fail-on-regression:
+    description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped.'
+    default: none
 
 outputs:
   score:
@@ -44,10 +67,29 @@ outputs:
   judge-skipped:
     description: Number of judged checks that were skipped.
     value: ${{ steps.run.outputs.judge-skipped }}
+  pass-hat-k:
+    description: Share of cases that passed on every attempt, from 0 to 1. Empty unless the run used repeat.
+    value: ${{ steps.run.outputs.pass-hat-k }}
+  comparison-verdict:
+    description: '"regression", "improvement" or "no significant change". Empty when compare-to is not set or no baseline was found.'
+    value: ${{ steps.compare.outputs.verdict }}
 
 runs:
   using: composite
   steps:
+    - name: Check mode
+      shell: bash
+      env:
+        MS_MODE: ${{ inputs.mode }}
+      run: |
+        case "$MS_MODE" in
+          run | rejudge | publish) ;;
+          *)
+            echo "::error::mode must be run, rejudge or publish, got \"$MS_MODE\"."
+            exit 1
+            ;;
+        esac
+
     - name: Set up Node
       uses: actions/setup-node@v7
       with:
@@ -65,25 +107,45 @@ runs:
         '
 
     - name: Install markscheme dependencies
+      if: inputs.mode != 'publish'
       shell: bash
       working-directory: ${{ github.action_path }}
       run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+    # Mode run runs the suite; mode rejudge judges an earlier run's results. One step, so both set the same outputs.
     - name: Run suite
       id: run
+      if: inputs.mode != 'publish'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
+        MS_MODE: ${{ inputs.mode }}
         MS_CONFIG: ${{ inputs.config }}
         MS_JUDGE: ${{ inputs.judge }}
         MS_REQUIRE_JUDGE: ${{ inputs.require-judge }}
+        MS_DEFER_JUDGE: ${{ inputs.defer-judge }}
+        MS_REPEAT: ${{ inputs.repeat }}
         MS_ACTION_PATH: ${{ github.action_path }}
       run: |
         set -uo pipefail
-        args=(run --config "$MS_CONFIG" --out .markscheme)
-        if [ -n "$MS_JUDGE" ]; then args+=(--judge "$MS_JUDGE"); fi
-        if [ "$MS_REQUIRE_JUDGE" = "true" ]; then args+=(--require-judge); fi
-        # Keep going on failure so the artifact and badge steps still run; the last step fails the job.
+        if [ "$MS_MODE" = "rejudge" ]; then
+          # Reads the suite file and results.json, calls the judge, and never runs the suite's command.
+          args=(rejudge --results .markscheme/results.json --config "$MS_CONFIG" --out .markscheme)
+          if [ -n "$MS_REPEAT" ]; then echo "::warning::repeat is ignored in mode rejudge: it judges the attempts the run made."; fi
+        else
+          args=(run --config "$MS_CONFIG" --out .markscheme)
+          if [ -n "$MS_REPEAT" ]; then args+=(--repeat "$MS_REPEAT"); fi
+        fi
+        if [ "$MS_MODE" = "run" ] && [ "$MS_DEFER_JUDGE" = "true" ]; then
+          args+=(--defer-judge)
+          if [ -n "$MS_JUDGE" ] || [ "$MS_REQUIRE_JUDGE" = "true" ]; then
+            echo "::warning::judge and require-judge are ignored with defer-judge. Give them to the mode rejudge step."
+          fi
+        else
+          if [ -n "$MS_JUDGE" ]; then args+=(--judge "$MS_JUDGE"); fi
+          if [ "$MS_REQUIRE_JUDGE" = "true" ]; then args+=(--require-judge); fi
+        fi
+        # Keep going on failure so the artefact and badge steps still run; the last step fails the job.
         set +e
         node "$MS_ACTION_PATH/src/cli.ts" "${args[@]}"
         code=$?
@@ -94,8 +156,58 @@ runs:
           echo "passed=false" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Compare with baseline
+      id: compare
+      if: always() && steps.run.outcome != 'skipped' && inputs.compare-to != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MS_COMPARE_TO: ${{ inputs.compare-to }}
+        MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
+        MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
+        MS_TOKEN: ${{ inputs.github-token }}
+        MS_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+        candidate=".markscheme/results.json"
+        if [ ! -f "$candidate" ]; then
+          echo "::warning::No results.json was produced, so the comparison was skipped."
+          exit 0
+        fi
+        baseline="$MS_COMPARE_TO"
+        if [ "$MS_COMPARE_TO" = "badge-branch" ]; then
+          baseline="$(mktemp -d)/results.json"
+          git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null || exit 0
+          tmp="$(mktemp -d)"
+          auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          # The token goes to git through its environment (GIT_CONFIG_*), never on a command line, and git
+          # ignores global and system config, so nothing the agent wrote there can redirect or hook the fetch.
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          # Read-only: fetch one commit into a throwaway repository and read one file from it.
+          if ! ( cd "$tmp" && git init --quiet \
+              && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+                   git fetch --quiet --depth 1 "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/heads/$MS_BADGE_BRANCH" \
+              && git show FETCH_HEAD:results.json > "$baseline" ) 2> /dev/null; then
+            echo "::warning::No results.json found on the $MS_BADGE_BRANCH branch (expected on the first run, and whenever the default branch does not set publish-results: \"true\"), so the comparison was skipped."
+            exit 0
+          fi
+        elif [ ! -f "$baseline" ]; then
+          echo "::warning::Baseline file $MS_COMPARE_TO was not found, so the comparison was skipped."
+          exit 0
+        fi
+        set +e
+        node "$MS_ACTION_PATH/src/cli.ts" compare "$baseline" "$candidate" \
+          --fail-on-regression "$MS_FAIL_POLICY" --markdown .markscheme/comparison.md --json > .markscheme/comparison.json
+        code=$?
+        set -e
+        echo "compare-exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -s .markscheme/comparison.json ]; then
+          node -e 'const r = JSON.parse(require("node:fs").readFileSync(".markscheme/comparison.json", "utf8")); console.log("verdict=" + r.verdict);' >> "$GITHUB_OUTPUT" || true
+        fi
+
     - name: Upload results
-      if: always()
+      if: always() && inputs.mode != 'publish'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
@@ -103,51 +215,68 @@ runs:
           ${{ inputs.working-directory }}/.markscheme/results.json
           ${{ inputs.working-directory }}/.markscheme/score.json
           ${{ inputs.working-directory }}/.markscheme/summary.md
+          ${{ inputs.working-directory }}/.markscheme/report.html
+          ${{ inputs.working-directory }}/.markscheme/comparison.md
+          ${{ inputs.working-directory }}/.markscheme/comparison.json
         include-hidden-files: true
         if-no-files-found: ignore
 
+    # mode publish pushes files another job made; publish-badge pushes this job's own files. Either way only on a
+    # push to the default branch, and the push itself is scripts/publish-badge.sh.
     - name: Publish badge
       if: >-
         always()
-        && inputs.publish-badge == 'true'
+        && ((inputs.mode == 'run' && inputs.publish-badge == 'true') || (inputs.mode == 'rejudge' && inputs.publish-badge == 'true') || inputs.mode == 'publish')
         && github.event_name == 'push'
         && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       shell: bash
       env:
         MS_WORKDIR: ${{ inputs.working-directory }}
         MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
+        MS_PUBLISH_RESULTS: ${{ inputs.publish-results }}
         MS_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
         score_file="$MS_WORKDIR/.markscheme/score.json"
+        results_file="$MS_WORKDIR/.markscheme/results.json"
         if [ ! -f "$score_file" ]; then
           echo "::warning::No score.json was produced, so the badge was not updated."
           exit 0
         fi
-        git check-ref-format --branch "$MS_BADGE_BRANCH" > /dev/null
-        # Work in a separate temporary repository so the checked-out working tree is never touched.
-        tmp="$(mktemp -d)"
-        cp "$score_file" "$tmp/score.json"
-        cd "$tmp"
-        git init --quiet
-        git switch --quiet --orphan "$MS_BADGE_BRANCH"
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add score.json
-        git commit --quiet -m "Update markscheme badge"
-        auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
-        echo "::add-mask::$auth"
-        git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $auth" \
-          push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
-        echo "Badge published to branch $MS_BADGE_BRANCH."
+        files="$score_file"
+        # With publish-results, results.json sits next to the badge so later runs can compare against it
+        # (compare-to: badge-branch). It holds every case input and output, so it is not published by default.
+        if [ "$MS_PUBLISH_RESULTS" = "true" ] && [ -f "$results_file" ]; then
+          files="$files"$'\n'"$results_file"
+        fi
+        MS_FILES="$files" bash "$GITHUB_ACTION_PATH/scripts/publish-badge.sh"
 
     - name: Fail if the suite did not pass
       if: always() && steps.run.outcome != 'skipped'
       shell: bash
       env:
         MS_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+        MS_COMPARE_EXIT: ${{ steps.compare.outputs.compare-exit-code }}
+        MS_FAIL_POLICY: ${{ inputs.fail-on-regression }}
       run: |
+        status=0
         if [ "${MS_EXIT_CODE:-1}" != "0" ]; then
           echo "::error::markscheme did not pass (exit code ${MS_EXIT_CODE:-unknown}). See the job summary."
-          exit 1
+          status=1
         fi
+        case "${MS_COMPARE_EXIT:-0}" in
+          0) ;;
+          1)
+            echo "::error::markscheme compare failed the job under fail-on-regression=$MS_FAIL_POLICY. See the job summary."
+            status=1
+            ;;
+          *)
+            if [ "$MS_FAIL_POLICY" = "none" ]; then
+              echo "::warning::markscheme compare could not run (exit code $MS_COMPARE_EXIT), so there is no comparison."
+            else
+              echo "::error::markscheme compare could not run (exit code $MS_COMPARE_EXIT)."
+              status=1
+            fi
+            ;;
+        esac
+        exit "$status"

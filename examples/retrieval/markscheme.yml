@@ -1,0 +1,58 @@
+# Retrieval example. retriever.mjs is a tiny keyword-overlap search over made-up help-doc lines
+# for a fictional bedtime-routine app called Snoozly. It prints {"results":[{"id":...}]}, best first.
+version: 1
+name: snoozly-retrieval
+threshold: 0.9
+run:
+  command: node retriever.mjs
+  timeout_ms: 10000
+
+cases:
+  - id: set-bedtime
+    input: How do I set my bedtime?
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L3]
+        k: 5
+
+  - id: rain-sounds
+    input: play rain sounds with a timer
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L12]
+        k: 5
+
+  - id: smart-alarm
+    input: wake me up gently with an alarm
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L18]
+        k: 5
+
+  - id: delete-account
+    input: How do I delete my account?
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L41]
+        k: 5
+
+  # Both docs are found, but a streak line outranks the second one, so nDCG is below 1.
+  - id: bedtime-reminder
+    input: reminder before bedtime
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L7, docs/snoozly.md#L3]
+        k: 5
+
+  # Deliberately imperfect: the dark mode line is never retrieved, so recall is 0.5.
+  # Each metric is still at or above its minimum, so the check passes with partial credit.
+  - id: streak-and-dark-mode
+    input: see my sleep streak
+    assert:
+      - type: retrieval
+        expected: [docs/snoozly.md#L24, docs/snoozly.md#L35]
+        k: 5
+        metrics:
+          recall_at_k: 0.5
+          mrr: 0.5
+          ndcg_at_k: 0.5

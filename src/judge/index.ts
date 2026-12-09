@@ -1,10 +1,11 @@
 // Judge factory: turns a spec string such as "anthropic:claude-haiku-5-5" into a Judge.
-// Spec forms: "anthropic[:<model>]", "openai-compatible:<model>", "mock[:<fixture.json>]", "none".
+// Spec forms: "anthropic[:<model>]", "openai-compatible:<model>", "claude-cli[:<model>]", "mock[:<fixture.json>]", "none".
 // env.MARKSCHEME_JUDGE, when set, wins over the spec passed in.
 
 import type { Judge, JudgeRequest, JudgeResponse } from "../types.ts";
 import { createAnthropicJudge, type Sleep } from "./anthropic.ts";
 import { withCache } from "./cache.ts";
+import { createClaudeCliJudge } from "./claude-cli.ts";
 import { createMockJudge, loadMockFixture } from "./mock.ts";
 import { createOpenAICompatibleJudge } from "./openai-compatible.ts";
 
@@ -12,19 +13,22 @@ export { buildSystemPrompt, escapeMaterial, wrapMaterial, parseJudgeOutput, vali
 export { cacheKey, sha256, withCache } from "./cache.ts";
 export { createAnthropicJudge } from "./anthropic.ts";
 export { createOpenAICompatibleJudge } from "./openai-compatible.ts";
+export { createClaudeCliJudge } from "./claude-cli.ts";
 export { createMockJudge, loadMockFixture } from "./mock.ts";
 
 /** Environment variable that overrides any configured judge spec. */
 export const JUDGE_ENV_VAR = "MARKSCHEME_JUDGE";
 export const DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5";
-export const DEFAULT_ESCALATION_SPEC = "anthropic:claude-sonnet-5-5";
 
 export interface CreateJudgeOptions {
   /** Directory for the disk cache. No caching when undefined. */
   cacheDir?: string;
   /** Injected fetch (tests). Defaults to the global fetch. */
   fetch?: typeof fetch;
-  /** Spec of a stronger judge asked once when the first answer's verdict is "unclear". */
+  /**
+   * Spec of a stronger judge asked once when the first answer's verdict is "unclear" or "unknown". Set from the
+   * suite's judge.escalate_to or the --escalate-to flag (run, rejudge and copy). Not overridden by MARKSCHEME_JUDGE.
+   */
   escalateTo?: string;
   /** Injected sleep for retry backoff (tests). */
   sleep?: Sleep;
@@ -66,8 +70,16 @@ function verdictOf(output: unknown): unknown {
 }
 
 /**
- * Ask `escalation` once when `base` answers with verdict "unclear". If the escalation judge is
- * unavailable or does not answer ok, the original (unclear) answer is returned.
+ * Verdicts that mean the judge could not decide: "unclear" from the claims check (copy) and "unknown" from a
+ * calibrated llm-rubric. A v1 rubric answer ({pass, score, reason}) has no such verdict, so it is never escalated.
+ */
+const UNDECIDED_VERDICTS: ReadonlySet<unknown> = new Set(["unclear", "unknown"]);
+
+/**
+ * Ask `escalation` once when `base` answers with an undecided verdict ("unclear" or "unknown"). If the escalation
+ * judge is unavailable or does not answer ok, the original (undecided) answer is returned. The answer keeps the
+ * model that gave it, so results show which judge decided. The returned judge keeps the base judge's id, so a
+ * calibration gate checks the base judge: an escalated answer comes from a judge that calibration did not measure.
  */
 export function withEscalation(base: Judge, escalation: Judge): Judge {
   return {
@@ -75,7 +87,7 @@ export function withEscalation(base: Judge, escalation: Judge): Judge {
     available: () => base.available(),
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
       const first = await base.judge<T>(req);
-      if (first.status !== "ok" || verdictOf(first.output) !== "unclear" || !escalation.available()) return first;
+      if (first.status !== "ok" || !UNDECIDED_VERDICTS.has(verdictOf(first.output)) || !escalation.available()) return first;
       const second = await escalation.judge<T>(req);
       return second.status === "ok" ? second : first;
     },
@@ -105,11 +117,13 @@ function createBaseJudge(spec: string | undefined, env: Env, opts: CreateJudgeOp
       }
       return createOpenAICompatibleJudge({ ...transport, apiKey, model, baseUrl: env.OPENAI_BASE_URL?.trim() || undefined });
     }
+    case "claude-cli":
+      return createClaudeCliJudge({ model, env, timeoutMs: opts.timeoutMs });
     case "mock":
       return model ? createMockJudge(loadMockFixture(model), `mock:${model}`) : createMockJudge();
     default:
       throw new Error(
-        `Unknown judge provider "${provider}" in spec "${spec}". Use "anthropic:<model>", "openai-compatible:<model>", "mock[:<fixture.json>]" or "none".`,
+        `Unknown judge provider "${provider}" in spec "${spec}". Use "anthropic:<model>", "openai-compatible:<model>", "claude-cli[:<model>]", "mock[:<fixture.json>]" or "none".`,
       );
   }
 }

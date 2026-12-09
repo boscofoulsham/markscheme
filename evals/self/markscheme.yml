@@ -1,0 +1,205 @@
+# markscheme grading markscheme: each case runs the real CLI on bundled example data and checks the
+# output. Everything is deterministic and needs no API key. Run from the repository root with:
+#   node src/cli.ts run --config evals/self/markscheme.yml
+version: 2
+name: markscheme-self-eval
+threshold: 1
+run:
+  # The case's command comes in as a var; outputs go under .markscheme/self (git-ignored).
+  command: sh -c "$MARKSCHEME_VAR_CMD"
+  timeout_ms: 60000
+
+cases:
+  # v1 keeps working
+  - id: v1-example-suite-unchanged
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/agent-suite/markscheme.yml --out ../../.markscheme/self/v1" }
+    assert:
+      - type: contains
+        value: "tickly-assistant: 100% (no judge) (threshold 80%) PASSED"
+      - type: contains
+        value: "21 pass, 0 fail, 0 error, 1 skipped"
+      - type: exit-code
+
+  # M6 retrieval: hand-computed vector (recall 2/3, MRR 1/2, nDCG 1.06161 / 2.13093)
+  - id: retrieval-hand-computed-vector
+    vars: { cmd: "node ../../src/cli.ts run --config retrieval-vectors.yml --out ../../.markscheme/self/vec" }
+    assert:
+      - type: contains
+        value: "recall@5 0.667, MRR 0.500, nDCG@5 0.498 over 1 check"
+
+  - id: retrieval-example
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/retrieval/markscheme.yml --out ../../.markscheme/self/ret" }
+    assert:
+      - type: contains
+        value: "recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks"
+      - type: exit-code
+
+  - id: config-errors-are-specific
+    vars: { cmd: "node ../../src/cli.ts run --config bad-config.yml --out ../../.markscheme/self/bad 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "quote numeric ids"
+      - type: contains
+        value: "exit=2"
+
+  # M2 reliability: a deliberately flaky agent (reproducible) looks fine on average but not every time
+  - id: reliability-pass-hat-k
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/flaky-agent/markscheme.yml --out ../../.markscheme/self/flaky && cat ../../.markscheme/self/flaky/score.json" }
+    assert:
+      - type: contains
+        value: "81% (threshold 70%) PASSED"
+      - type: contains
+        value: "pass@10 100%, pass^10 20%"
+      - type: regex
+        value: /estimated cost \$\d/
+      - type: contains
+        value: '"message": "pass^10 20%"'
+
+  # M3 trajectories on bundled OTel and Claude Code traces
+  - id: trajectory-good-run-passes
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/traces/markscheme.yml --out ../../.markscheme/self/tr-good" }
+    assert:
+      - type: contains
+        value: "table-booker-trajectories: 100% (threshold 100%) PASSED"
+
+  - id: trajectory-bad-run-is-caught
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/traces/bad.yml --out ../../.markscheme/self/tr-bad; echo \"exit=$?\"; cat ../../.markscheme/self/tr-bad/summary.md" }
+    assert:
+      - type: contains
+        value: "exit=1"
+      - type: contains
+        value: "with the same args"
+      - type: contains
+        value: "but it must not be called"
+      - type: contains
+        value: "the trace ends there"
+
+  # M5 comparison and gating
+  - id: compare-not-yet-significant
+    vars: { cmd: "node ../../src/cli.ts compare ../../examples/compare/baseline.json ../../examples/compare/candidate.json --fail-on-regression significant; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "**Verdict: no significant change.** The paired sign-flip test on case scores gave p = 0.1826 (two-sided, 11 cases changed score), not below alpha 0.05."
+      - type: contains
+        value: "exit=0"
+
+  - id: compare-significant-regression-fails
+    vars: { cmd: "node ../../src/cli.ts compare ../../examples/compare/baseline.json ../../examples/compare/candidate-bad.json --fail-on-regression significant 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "**Verdict: regression.**"
+      - type: contains
+        value: "The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100."
+      - type: contains
+        value: "exit=1"
+
+  # M4 error analysis loop
+  - id: taxonomy-groups-failures
+    vars: { cmd: "node ../../src/cli.ts taxonomy --labels ../../examples/review/labels.jsonl --json" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [schema, failures, modes]
+          properties:
+            schema: { const: markscheme.taxonomy/v1 }
+            failures: { const: 8 }
+            modes: { type: array, minItems: 3 }
+
+  - id: export-cases-writes-a-suite
+    vars: { cmd: "node ../../src/cli.ts export-cases --labels ../../examples/review/labels.jsonl --out ../../.markscheme/self/regression-cases.yml --force && cat ../../.markscheme/self/regression-cases.yml" }
+    assert:
+      - type: contains
+        value: "Wrote 8 regression cases"
+      - type: regex
+        value: "/id: regression-case-tickly-\\d+/"
+      - type: contains
+        value: "The answer must not repeat this failure"
+
+  # M8 report: self-contained and offline
+  - id: html-report-is-offline
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/flaky-agent/markscheme.yml --out ../../.markscheme/self/report >/dev/null; node ../../src/cli.ts report --results ../../.markscheme/self/report/results.json --out ../../.markscheme/self/report.html >/dev/null && cat ../../.markscheme/self/report.html" }
+    assert:
+      - type: contains
+        value: "Methodology and limitations"
+      - type: contains
+        value: "pass^k"
+      - type: not-regex
+        value: /<script|src=|@import|url\(/i
+      - type: no-em-dash
+
+  # M7 claude-cli judge: without the CLI, judged checks are skipped, never passed
+  - id: claude-cli-judge-skips-cleanly
+    vars: { cmd: "MARKSCHEME_CLAUDE_BIN=/nonexistent/claude node ../../src/cli.ts run --config ../../examples/agent-suite/markscheme.yml --judge claude-cli --out ../../.markscheme/self/cli-judge" }
+    assert:
+      - type: contains
+        value: "100% (no judge)"
+      - type: contains
+        value: "1 skipped"
+
+  # M1 judge calibration on the bundled synthetic dataset (labels known by construction)
+  - id: calibration-grounded-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric.md --verdicts ../../examples/calibration/verdicts.jsonl --out ../../.markscheme/self/cal.json --json 2>/dev/null" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [schema, metrics, correctedPassRate, warnings]
+          properties:
+            schema: { const: markscheme.calibration/v1 }
+            metrics:
+              type: object
+              properties:
+                test:
+                  type: object
+                  properties: { n: { const: 40 }, tpr: { const: 1 }, tnr: { const: 1 } }
+            correctedPassRate:
+              type: object
+              properties: { corrected: { const: 0.55 } }
+
+  - id: calibration-catches-ungrounded-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric-ungrounded.md --verdicts ../../examples/calibration/verdicts-ungrounded.jsonl --out ../../.markscheme/self/cal-ungrounded.json 2>&1" }
+    assert:
+      - type: regex
+        value: "/test\\s+40\\s+0\\.00\\s+1\\.00/"
+      - type: contains
+        value: "corrected pass rate not computed"
+
+  - id: calibration-gate-refuses-untrusted-judges
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/calibration/gated.yml --out ../../.markscheme/self/gated; echo \"exit=$?\"; cat ../../.markscheme/self/gated/summary.md" }
+    assert:
+      - type: contains
+        value: "stale: calibrated with judge"
+      - type: contains
+        value: "no calibration for this rubric"
+      - type: contains
+        value: "exit=1"
+
+  # The correction earns its keep: a judge with half the facts passes too little; Rogan-Gladen moves the
+  # estimate towards the hidden truth (0.55, examples/calibration/truth-unlabelled.json) and the interval covers it.
+  - id: calibration-corrects-a-biased-judge
+    vars: { cmd: "node ../../src/cli.ts calibrate --labels ../../examples/calibration/labels.jsonl --rubric ../../examples/calibration/rubric-partial.md --verdicts ../../examples/calibration/verdicts-partial.jsonl --out ../../.markscheme/self/cal-partial.json --json 2>/dev/null" }
+    assert:
+      - type: json-schema
+        value:
+          type: object
+          required: [correctedPassRate]
+          properties:
+            correctedPassRate:
+              type: object
+              required: [observed, corrected, lo, hi]
+              properties:
+                observed: { maximum: 0.4 }
+                corrected: { minimum: 0.5, maximum: 0.7 }
+                lo: { maximum: 0.55 }
+                hi: { minimum: 0.55 }
+
+  # Judge separation: the agent runs with no judge (deferred), then rejudge judges the stored outputs
+  # without running any agent code. A fixture judge stands in for a real one.
+  - id: defer-judge-then-rejudge
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/agent-suite/markscheme.yml --out ../../.markscheme/self/deferred --defer-judge 2>&1; echo \"exit=$?\"; node ../../src/cli.ts rejudge --results ../../.markscheme/self/deferred/results.json --config ../../examples/agent-suite/markscheme.yml --judge mock:fixtures/rubric-pass.json --out ../../.markscheme/self/rejudged --require-judge 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "judging deferred"
+      - type: regex
+        value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"
