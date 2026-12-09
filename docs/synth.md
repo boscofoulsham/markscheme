@@ -1,6 +1,6 @@
 # Synthetic inputs: `markscheme synth`
 
-`markscheme synth` helps you write test inputs that cover the people and situations your agent will meet. You list dimensions (for example persona, scenario and difficulty), each with a few named values. synth picks combinations of values, asks a model for one realistic input per combination, removes near-duplicates, and writes the candidates to a review file. You read them, keep the good ones and copy them into your suite yourself. synth never writes into `markscheme.yml`.
+`markscheme synth` helps you write test inputs that cover the people and situations your agent will meet. You list dimensions (for example persona, scenario and difficulty), each with a few named values. It picks combinations of values, asks a model for one realistic input per combination, removes near-duplicates, and writes the candidates to a review file. You read them, keep the good ones and copy them into your suite yourself. It never writes into `markscheme.yml`.
 
 Synthetic inputs are a starting point. Real inputs from your logs, and failures you found in review, are still the best test cases.
 

@@ -249,6 +249,8 @@ The key is read from the environment only. It is never written to results.
 - Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`, then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c).
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
+- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite. See [docs/synth.md](docs/synth.md).
+- Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
 
 In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
 
@@ -289,6 +291,7 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `judge` | none | Judge spec, e.g. `anthropic:claude-haiku-5-5`. Key comes from `ANTHROPIC_API_KEY` |
 | `require-judge` | `false` | Fail if any judged check was skipped (use on the default branch) |
 | `publish-badge` | `false` | Force-push `score.json` to the badge branch (push to default branch only) |
+| `publish-report` | `false` | In mode `publish`, also push `report.html` to the badge branch as `index.html`, so GitHub Pages can serve it (see [docs/pages.md](docs/pages.md)). The report holds every case input and output, and on a public repository it is public |
 | `publish-results` | `false` | Also push `results.json` (every case input and output) to the badge branch. `compare-to: badge-branch` needs it. Anyone who can read the repository can read it |
 | `badge-branch` | `badges` | Orphan branch for the badge |
 | `node-version` | `22` | Must be 22.18 or newer: the CLI is TypeScript run with native type stripping |
@@ -380,6 +383,8 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
 | `llm-rubric` | rubric text in `value`, or a path in `rubric_file` | The judge says the output meets the rubric (judged, skipped without a judge). One criterion per rubric |
 | `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
+| `stale-fact` | `{ current, stale, case_sensitive?, whole_word? }` | Output mentions a current value and no stale value. Whole-word by default, so "£40" does not match "£400". See [docs/memory-pack.md](docs/memory-pack.md) |
+| `privacy-leak` | `{ categories?, patterns?, allow? }` | Output holds no email, phone number, UK postcode, card number (Luhn checked), IBAN (mod-97 checked), API key or National Insurance number. Messages show a masked form, never the match, and a failed check masks the stored output. Scans the first 100000 characters |
 | trajectory types | see below | The case's traces satisfy the check |
 
 ### Trajectory assertions
@@ -546,8 +551,10 @@ markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-r
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
 markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
-markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
+markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--judge <spec>] [--max-modes 8] [--json]
 markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
+markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
+                 [--out synth-review.yml] [--force] [--json]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
 markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
                 [--escalate-to <spec>]
@@ -566,6 +573,7 @@ markscheme --version | --help
 | `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
 | `taxonomy` | Groups failure notes into failure modes by keyword |
 | `export-cases` | Writes regression cases from labelled failures to a file for you to review |
+| `synth` | Writes candidate inputs for combinations of dimensions (persona x scenario x difficulty, say) to a review file, with coverage, near-duplicate removal and diversity reports. See [docs/synth.md](docs/synth.md) |
 | `weekly` | Scores agent handbacks against outcomes and writes the weekly report and lessons |
 | `copy` | Checks text files for style problems and unsupported claims |
 | `export-promptfoo` | One-way, best-effort conversion of a suite to a promptfoo config |
@@ -611,7 +619,9 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **No live API judge numbers in this repository yet.** The calibration example uses verdicts recorded in agent sessions, on synthetic data. See [About the example calibration numbers](#about-the-example-calibration-numbers).
 - **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own. Input tokens read from or written to a prompt cache are priced at their own rates, by default 10% and 125% of the input price. Those are example ratios too: set `cacheReadPerMTok` and `cacheWritePerMTok` in your price file to override them. Token counts follow OTel, so input tokens include cached tokens.
 - **OTel GenAI conventions are still in Development status.** The trace reader is pinned to v0.1.0 of the GenAI conventions (core v1.45.0). Field names may change upstream.
-- **The taxonomy is keyword grouping, not LLM axial coding.** Read the groups before you trust their names. LLM-assisted coding is planned for v2.1.
+- **The taxonomy is keyword grouping.** Read the groups before you trust their names. The optional LLM grouping (`taxonomy --judge`, see [docs/axial-coding.md](docs/axial-coding.md)) is a suggestion, not a result: check it against the traces.
+- **`synth` and the LLM grouping have only been run with the mock judge.** Their prompts have not been tried against a live model yet.
+- **The memory checks match the words you list.** `stale-fact` misses a paraphrased stale fact, and `privacy-leak` uses simple patterns that can miss or over-match. See [docs/memory-pack.md](docs/memory-pack.md).
 - **The review page was tested through its API, not driven in a browser.** The page itself has had less testing than the code behind it.
 - **Synthetic data is easier than real data.** A judge that does well on the bundled example may do worse on yours. Calibrate on your own labels.
 - **pass^k uses k equal to the number of attempts run.** It is not an estimate of pass^k for a larger k.
