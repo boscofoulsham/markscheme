@@ -141,7 +141,7 @@ export function renderRetrieval(run: RunResult): string {
   return section(
     "retrieval",
     "Retrieval",
-    `<p>Means over ${r.checks} retrieval ${r.checks === 1 ? "check" : "checks"} that ran (pass or fail).</p>${definitionList([
+    `<p>Means over ${r.checks} retrieval ${r.checks === 1 ? "check" : "checks"} that ran. ${r.errored > 0 ? `${r.errored} errored (for example the agent timed out) and ${r.errored === 1 ? "counts" : "count"} as 0.` : "None errored."}</p>${definitionList([
       ["k", escapeHtml(k)],
       ["Mean recall@k", escapeHtml(fixed(r.recall_at_k))],
       ["Mean MRR", escapeHtml(fixed(r.mrr))],

@@ -1,0 +1,14 @@
+# Hand-computed retrieval vectors, checked by markscheme's own eval suite (evals/self/markscheme.yml).
+# Fixed outputs, so no agent runs. Expected values are worked out in the comments.
+version: 2
+name: retrieval-vectors
+threshold: 0.3
+cases:
+  # ranked d3,d1,d7,d2,d9; relevant d1,d2,d4; k 5. Hits at ranks 2 and 4.
+  # recall 2/3 = 0.667; MRR 1/2; DCG 1/log2(3) + 1/log2(5) = 1.06161; IDCG 1 + 0.63093 + 0.5 = 2.13093; nDCG 0.498.
+  - id: vector-a
+    output: '{"results":[{"id":"d3"},{"id":"d1"},{"id":"d7"},{"id":"d2"},{"id":"d9"}]}'
+    assert:
+      - type: retrieval
+        expected: [d1, d2, d4]
+        k: 5

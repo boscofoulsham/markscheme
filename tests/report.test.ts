@@ -44,7 +44,7 @@ function v2Run(): RunResult {
       },
     ],
     reliability: { k: 5, cases: 1, passAtK: 1, passHatK: 0.8, passRate: 0.8, wilson: { lo: 0.376, hi: 0.964 }, meanScore: 0.9, scoreVariance: 0.05, usage, perAttempt: { costUsd: null, latencyMs: 300, inputTokens: 240, outputTokens: 60 } },
-    retrieval: { checks: 2, k: 10, recall_at_k: 0.75, mrr: 0.5, ndcg_at_k: 0.6 },
+    retrieval: { checks: 2, errored: 0, k: 10, recall_at_k: 0.75, mrr: 0.5, ndcg_at_k: 0.6 },
   });
 }
 
