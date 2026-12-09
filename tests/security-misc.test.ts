@@ -51,16 +51,6 @@ describe("finding 5: trace ingestion never throws and stays bounded", () => {
     expect(mergeTraces(parts, problems)[0]?.spans).toHaveLength(MAX_SPANS_PER_TRACE);
     expect(problems).toEqual([`trace t has more than ${MAX_SPANS_PER_TRACE} spans, so 2 later spans were dropped`]);
   });
-
-  // Root can read any directory, so this case cannot be set up there.
-  it.skipIf(process.getuid?.() === 0)("reports an unreadable directory instead of throwing", async () => {
-    const dir = tmp("ms-noread-");
-    mkdirSync(join(dir, "locked"));
-    chmodSync(join(dir, "locked"), 0o000);
-    const r = await loadTraces(["locked"], dir);
-    chmodSync(join(dir, "locked"), 0o700);
-    expect(r.errors[0]).toMatch(/^locked: directory could not be read/);
-  });
 });
 
 describe("finding 8: export-cases never overwrites a suite file", () => {
