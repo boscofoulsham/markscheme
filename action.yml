@@ -188,8 +188,16 @@ runs:
         MS_BADGE_BRANCH: ${{ inputs.badge-branch }}
         MS_TOKEN: ${{ inputs.github-token }}
         MS_ACTION_PATH: ${{ github.action_path }}
+        MS_MODE: ${{ inputs.mode }}
+        MS_RUN_EXIT: ${{ steps.run.outputs.exit-code }}
       run: |
         set -uo pipefail
+        # rejudge writes results.json only when it exits 0 or 1. After any other exit (2: it refused the results or a
+        # setting is wrong), results.json is still the unjudged file from the agent's job, so it is not compared.
+        if [ "${MS_MODE:-run}" = "rejudge" ] && [ "${MS_RUN_EXIT:-}" != "0" ] && [ "${MS_RUN_EXIT:-}" != "1" ]; then
+          echo "::warning::markscheme rejudge wrote no judged results (exit code ${MS_RUN_EXIT:-unknown}), so the comparison was skipped."
+          exit 0
+        fi
         candidate=".markscheme/results.json"
         if [ ! -f "$candidate" ]; then
           echo "::warning::No results.json was produced, so the comparison was skipped."

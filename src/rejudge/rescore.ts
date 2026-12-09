@@ -1,13 +1,14 @@
 // Recomputes everything a run derives from its checks: attempt scores, case and suite reliability, the score
-// summary, the retrieval means and the pass or fail verdict. It uses the same public functions as src/runner.ts
-// (attemptScore, summarise, caseReliability, suiteReliability, summariseRetrieval) and the same failure wording,
-// so a rejudged run reads exactly as if it had been judged when it ran.
+// summary, the retrieval means and the pass or fail verdict, and puts in the usage rejudge worked out again. It uses
+// the same public functions as src/runner.ts (attemptScore, summarise, caseReliability, suiteReliability,
+// summariseRetrieval, addUsage) and the same failure wording, so a rejudged run reads exactly as if it had been judged
+// when it ran.
 
 import { summariseRetrieval } from "../assertions/retrieval.ts";
-import { caseReliability, suiteReliability } from "../reliability/index.ts";
+import { addUsage, caseReliability, suiteReliability } from "../reliability/index.ts";
 import { attemptScore } from "../runner.ts";
 import { formatScoreAndThreshold, summarise } from "../score.ts";
-import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, ScoreSummary } from "../types.ts";
+import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, ScoreSummary, Usage } from "../types.ts";
 
 /** What decides whether a run passes. */
 export interface Gates {
@@ -31,14 +32,27 @@ export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Ju
 }
 
 /**
- * A case with new checks. `perAttempt` holds the checks of each attempt in attempt order. When the case stored its
- * attempts (it ran more than once), each attempt's score and passed are recomputed from its own checks, and so is
- * the case's reliability. Everything else (output, usage, trace files) is kept.
+ * A case with new checks and usage. `perAttempt` holds the checks of each attempt in attempt order. `usage` holds the
+ * usage of each attempt as rejudge worked it out again from the trace files, null where it could not; leave it empty
+ * for a case whose usage the runner does not record. The usage, attempt scores and reliability in results.json are
+ * never kept: the case's usage is the sum over its attempts when every attempt has one, and is left out otherwise.
+ * When the case stored its attempts (it ran more than once), each attempt's score and passed are recomputed from its
+ * own checks, and so is the case's reliability. Everything else (output, exit code, duration, trace files) is kept.
  */
-export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][]): CaseResult {
+export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][], usage: readonly (Usage | null)[] = []): CaseResult {
   const result: CaseResult = { ...c, checks: perAttempt.flat() };
+  delete result.usage;
+  delete result.reliability;
+  const known = usage.filter((u): u is Usage => u !== null);
+  if (known.length > 0 && known.length === usage.length) result.usage = addUsage(known);
   if (c.attempts === undefined) return result;
-  const attempts: AttemptResult[] = c.attempts.map((a, i) => ({ ...a, ...attemptScore(perAttempt[i] ?? []) }));
+  const attempts: AttemptResult[] = c.attempts.map((a, i) => {
+    const attempt: AttemptResult = { ...a, ...attemptScore(perAttempt[i] ?? []) };
+    delete attempt.usage;
+    const again = usage[i];
+    if (again) attempt.usage = again;
+    return attempt;
+  });
   result.attempts = attempts;
   result.reliability = caseReliability(attempts);
   return result;

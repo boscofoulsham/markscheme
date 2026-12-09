@@ -1,7 +1,7 @@
 // markscheme rejudge: judges the llm-rubric checks of an earlier run again, from the outputs that results.json
 // stored, evaluates the other checks again from the same outputs (see src/rejudge/recheck.ts), and recomputes the
-// score, reliability and verdict. It runs no agent code, so it can run in a CI job that holds the judge key while
-// the agent ran in another job that held no secret.
+// score, reliability, usage and verdict. It runs no agent code, so it can run in a CI job that holds the judge key
+// while the agent ran in another job that held no secret.
 //
 // The suite file gives each check's assertion, weight and judged flag, each rubric's text and name, the
 // calibration gate and the badge metric. The attempt counts come from the suite file and the --repeat given to
@@ -15,9 +15,10 @@ import { evaluateAssertion, type AssertionContext } from "../assertions.ts";
 import { maskLeakedAttempt } from "../assertions/memory.ts";
 import type { CalibrationGate } from "../assertions/rubric.ts";
 import { isTrajectoryType } from "../assertions/trajectory.ts";
+import { usageFromTraces } from "../reliability/index.ts";
 import { DEFAULT_CONCURRENCY, MAX_OUTPUT_BYTES } from "../runner.ts";
 import { mapLimit } from "../util/concurrency.ts";
-import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig } from "../types.ts";
+import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Usage } from "../types.ts";
 import { planRun, type PlannedCase, type Slot } from "./match.ts";
 import {
   checkId,
@@ -39,9 +40,7 @@ export {
   checkOnHiddenOutput,
   FROM_RESULTS_NOTE,
   HIDDEN_FAILS_ON_COPY,
-  HIDDEN_MAY_RAISE,
   hidesText,
-  hidingCannotRaise,
   leakNotCheckedAgain,
   looksMasked,
   lowerOf,
@@ -61,8 +60,9 @@ export interface RejudgeOptions {
   requireJudge: boolean;
   /**
    * Where stored trace paths are relative to (the CLI always gives it). A stored trace file that is not a trace file
-   * inside one of these folders makes the attempt's trajectory checks errors. Without it, trajectory checks that read
-   * trace files keep the status results.json gives them, with a note in their message.
+   * inside one of these folders makes the attempt's trajectory checks errors and leaves its usage out. Without it,
+   * trajectory checks that read trace files keep the status results.json gives them, with a note in their message,
+   * and the usage of an attempt with trace files is left out.
    */
   traceDirs?: TraceDirs;
   /**
@@ -90,10 +90,15 @@ export interface RejudgeOutcome {
    */
   notCheckedAgain: number;
   /**
-   * Checks on a stored output that hides text as "***" that rejudge could not confirm, so they became errors (see
+   * Checks that passed in the run but fail on a stored output that hides text as "***", so they became errors (see
    * checkOnHiddenOutput). A check the run failed is never one of them: it stays failed.
    */
   unconfirmed: number;
+  /**
+   * Attempts whose usage (tokens, cost, latency) the runner records but rejudge could not work out again, because
+   * their trace files could not be read again. Their usage is left out of the rejudged results.
+   */
+  usageLeftOut: number;
 }
 
 /**
@@ -160,6 +165,7 @@ interface Counts {
   fromResults: number;
   notCheckedAgain: number;
   unconfirmed: number;
+  usageLeftOut: number;
 }
 
 interface CaseOutcome extends Counts {
@@ -178,7 +184,10 @@ interface AttemptPlan {
   masked: boolean;
   /** The checks see a stored output with text hidden by redaction or masking (see hidesText), not a fixed output. */
   hidden: boolean;
-  /** The attempt's traces read again, or why they were not; null when no check of the attempt needs them. */
+  /**
+   * The attempt's traces read again, or why they were not. null when the run read none: the case reads no traces (see
+   * readsTraces), or the attempt failed before its checks ran.
+   */
   traces: TraceLoad | null;
 }
 
@@ -209,7 +218,7 @@ async function decideOtherCheck(slot: Slot, plan: AttemptPlan, ctx: Omit<Asserti
   // were decided above. So on an output that is not masked the run passed it, and "***" elsewhere changes nothing.
   // (A custom pattern of 1 to 3 characters leaves too few stars to tell; see MIN_MASKED_STARS.)
   if (!plan.hidden || slot.assertion.type === "privacy-leak") return [lowerOf(stored, recomputed), ["recomputed"]];
-  const decided = checkOnHiddenOutput(stored, recomputed, slot.assertion);
+  const decided = checkOnHiddenOutput(stored, recomputed);
   return [decided.check, [decided.confirmed ? "recomputed" : "unconfirmed"]];
 }
 
@@ -236,34 +245,58 @@ function maskedOutput(slots: readonly Slot[], suiteCase: SuiteCase, stored: Stor
   return outputWasMasked(slots.map((s) => s.check), stored.output);
 }
 
-async function planAttempt(slots: Slot[], c: CaseResult, suiteCase: SuiteCase, attempt: number, opts: RejudgeOptions): Promise<AttemptPlan> {
+/**
+ * True when the runner reads traces for the attempts of this case and records their usage (see runCase in
+ * src/runner.ts): the case reads traces, or it runs more than once, so each attempt gets a trace folder.
+ */
+function readsTraces(suiteCase: SuiteCase, attempts: number): boolean {
+  return usesTraces(suiteCase) || attempts > 1;
+}
+
+async function planAttempt(slots: Slot[], c: CaseResult, suiteCase: SuiteCase, attempt: number, withTraces: boolean, opts: RejudgeOptions): Promise<AttemptPlan> {
   const stored = storedAttempt(c, attempt);
   const failed = slots.length > 0 && slots.every((s) => attemptFailed(s.check));
-  const needsTraces = !failed && slots.some((s) => isTrajectoryType(s.assertion.type));
-  const traces = needsTraces ? await loadAttemptTraces(suiteCase, stored.traceFiles, opts.traceDirs) : null;
+  // An attempt that failed before its checks ran read no traces in the run, so none are read here either.
+  const traces = withTraces && !failed ? await loadAttemptTraces(suiteCase, stored.traceFiles, opts.traceDirs) : null;
   const masked = maskedOutput(slots, suiteCase, stored);
   // A fixed-output case is checked against the suite's own copy, which nothing hides.
   const hidden = suiteCase.output === undefined && (masked || hidesText(stored.output));
   return { slots, c, suiteCase, stored, failed, masked, hidden, traces };
 }
 
+/**
+ * An attempt's usage worked out again as the runner works it out: from the traces read again, or none for an attempt
+ * that failed before its checks ran, with the stored duration as the latency when the traces give no timing. null when
+ * the trace files could not be read again, so results.json would be the only source.
+ */
+function usageAgain(plan: AttemptPlan): Usage | null {
+  if (plan.traces === null) return usageFromTraces([], plan.stored.durationMs);
+  return plan.traces.status === "read" ? usageFromTraces(plan.traces.traces.traces, plan.stored.durationMs) : null;
+}
+
 async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeOptions): Promise<CaseOutcome> {
-  const counts: Counts = { rejudged: 0, judgedOnHidden: 0, kept: 0, recomputed: 0, fromResults: 0, notCheckedAgain: 0, unconfirmed: 0 };
+  const counts: Counts = { rejudged: 0, judgedOnHidden: 0, kept: 0, recomputed: 0, fromResults: 0, notCheckedAgain: 0, unconfirmed: 0, usageLeftOut: 0 };
+  const withTraces = readsTraces(suiteCase, groups.length);
   const perAttempt: CheckResult[][] = [];
+  const usage: (Usage | null)[] = [];
   for (const [i, slots] of groups.entries()) {
-    const plan = await planAttempt(slots, c, suiteCase, i + 1, opts);
+    const plan = await planAttempt(slots, c, suiteCase, i + 1, withTraces, opts);
     perAttempt.push(await decideAttempt(plan, counts, opts));
+    if (!withTraces) continue;
+    const again = usageAgain(plan);
+    if (again === null) counts.usageLeftOut++;
+    usage.push(again);
   }
-  return { result: rescoreCase(c, perAttempt), ...counts };
+  return { result: rescoreCase(c, perAttempt, usage), ...counts };
 }
 
 const total = (outcomes: readonly CaseOutcome[], key: keyof Counts) => outcomes.reduce((sum, o) => sum + o[key], 0);
 
 /**
  * Judges every llm-rubric check of `run` again with `opts.judge`, evaluates every other check again from the stored
- * output, exit code and trace files (see src/rejudge/recheck.ts), and recomputes the summary, reliability and
- * verdict with the suite's threshold. Weights, judged flags and the badge metric come from the suite file, and the
- * recorded --repeat from `opts.repeat`. Throws a UsageError when the results do not cover the suite exactly (see
+ * output, exit code and trace files (see src/rejudge/recheck.ts), works out usage again from the trace files, and
+ * recomputes the summary, reliability and verdict with the suite's threshold. Weights, judged flags and the badge
+ * metric come from the suite file, and the recorded --repeat from `opts.repeat`. Throws a UsageError when the results do not cover the suite exactly (see
  * planRun). Every case is matched before the first judge call, so a mismatch costs nothing. Runs no command.
  */
 export async function rejudgeRun(run: RunResult, config: SuiteConfig, opts: RejudgeOptions): Promise<RejudgeOutcome> {
@@ -289,5 +322,6 @@ export async function rejudgeRun(run: RunResult, config: SuiteConfig, opts: Reju
     fromResults: total(outcomes, "fromResults"),
     notCheckedAgain: total(outcomes, "notCheckedAgain"),
     unconfirmed: total(outcomes, "unconfirmed"),
+    usageLeftOut: total(outcomes, "usageLeftOut"),
   };
 }

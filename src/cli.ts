@@ -63,8 +63,8 @@ judge key out of the job that runs the agent. Use "run --defer-judge" there: no 
 are skipped, and the exit code is 0 once results are written. Then use "rejudge" in a separate job that holds
 the key and runs no agent code: it judges the stored outputs and applies the threshold and --require-judge.
 Give rejudge the same --repeat as the run, if any. The stored outputs have secrets replaced with "***", and the
-judge sees them so. On an output that holds "***", a check the run failed stays failed, and a pass that hiding text
-could have caused becomes an error, as does a pass that fails on the stored copy.
+judge sees them so. On an output that holds "***", a check the run failed stays failed, and a check the run passed
+that fails on the stored copy becomes an error. Usage is worked out again from the trace files.
 
 Exit codes: 0 passed (with run --defer-judge: the run finished), 1 below threshold or judge required but
 skipped, 2 usage or config error.
@@ -397,8 +397,12 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   if (outcome.unconfirmed > 0) {
     const n = outcome.unconfirmed;
     io.stdout(
-      `markscheme: ${n} check${n === 1 ? "" : "s"} could not be confirmed on stored outputs that hide text as *** (redacted secrets or masked leaks), so ${n === 1 ? "it counts as an error" : "they count as errors"}\n`,
+      `markscheme: ${n} check${n === 1 ? "" : "s"} that passed in the run fail${n === 1 ? "s" : ""} on stored outputs that hide text as *** (redacted secrets or masked leaks), so rejudge cannot confirm ${n === 1 ? "it and it counts as an error" : "them and they count as errors"}\n`,
     );
+  }
+  if (outcome.usageLeftOut > 0) {
+    const n = outcome.usageLeftOut;
+    io.stdout(`markscheme: left out the usage of ${n} attempt${n === 1 ? "" : "s"}: ${n === 1 ? "its" : "their"} trace files could not be read again\n`);
   }
   io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
   return written.passed ? EXIT_PASS : EXIT_FAIL;
