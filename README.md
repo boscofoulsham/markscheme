@@ -459,7 +459,7 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 {"schema":"markscheme.label/v1","id":"case:add-task@2","input":"How do I add a task?","output":"Open Tools > New task.","label":"fail","critique":"Wrong menu path: tasks are added with the plus button.","notes":"menu path again","ts":"2026-12-09T12:00:00.000Z"}
 ```
 
-`schema`, `id`, `output`, `label` (`"pass"`, `"fail"` or `null` for not yet labelled) and `ts` are required. `critique` is the one-sentence reason a failure failed: `calibrate` shows it to the judge in few-shot examples and `export-cases` turns it into the regression rubric. `notes` is your free-text open coding, which `taxonomy` groups. `input` is needed for `export-cases`. `failureModes`, `source` and `labeller` are optional. `taxonomy` only forms a group when at least `--min-count` failures (default 2) share a phrase, so a handful of labels may all come out as "unclustered"; read them yourself at that size.
+Five fields are required: `schema`, `id`, `output`, `label` and `ts`. `label` is `"pass"`, `"fail"` or `null` for not yet labelled. `critique` is the one-sentence reason a failure failed: `calibrate` shows it to the judge in few-shot examples and `export-cases` turns it into the regression rubric. `notes` is your free-text open coding, which `taxonomy` groups. `input` is needed for `export-cases`. `failureModes`, `source` and `labeller` are optional. `taxonomy` only forms a group when at least `--min-count` failures (default 2) share a phrase, so a handful of labels may all come out as "unclustered"; read them yourself at that size.
 
 ## Handbacks and copy checks (loops b and c)
 
