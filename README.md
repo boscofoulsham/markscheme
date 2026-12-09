@@ -220,7 +220,7 @@ markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
 This copies a small fixture memory repo, then reports on one week of fake hand-offs:
 
 ```sh
-cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
+rm -rf /tmp/memory-demo && cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
 node src/cli.ts weekly --dir /tmp/memory-demo --week 2026-W49 --write-lessons
 ```
 
@@ -328,6 +328,7 @@ require_judge: false      # true: a skipped judge fails the run
 run:
   command: node agent.mjs # input on stdin and in MARKSCHEME_INPUT
   timeout_ms: 10000
+  env: inherit            # or minimal: the agent gets only a short list of process basics (see Security notes)
   env_passthrough: [MY_SERVICE_TOKEN]   # optional: let a secret-looking variable through to the agent
 cases_file: more-cases.jsonl   # optional, merged with cases below
 cases:
@@ -529,7 +530,7 @@ The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/p
 
 ## CLI reference
 
-These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` also print their own help with `--help`.
+These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` also print their own help with `--help`. Paths given to `--config` and `--out` are relative to the folder you run the command from; commands inside a suite run relative to the suite file.
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
@@ -587,7 +588,7 @@ The CLI is TypeScript run directly by Node 22.18 or newer, which strips types na
 
 Design decisions are written down in [docs/DESIGN.md](docs/DESIGN.md). Section 7 covers v2: compatibility rules, the calibration method, reliability, trajectory checks, the error-analysis loop and comparison. The short version of the rules I held to:
 
-- **v1 keeps working.** Every v1 config parses and scores as before, and the `@v1` tag still points at the v1 code. New config keys and result fields are optional, and `results.json` keeps `schema: "markscheme.run/v1"`. There are three deliberate behaviour changes, all for safety. `markscheme run` no longer caches judge answers on disk unless you pass `--judge-cache`. The agent no longer sees API keys and other secret-looking variables unless you list them in `run.env_passthrough`. And `publish-badge` no longer pushes `results.json` unless you set `publish-results`.
+- **v1 keeps working.** Every v1 config parses and scores as before, and the `@v1` tag still points at the v1 code. New config keys and result fields are optional, and `results.json` keeps `schema: "markscheme.run/v1"`. There are four deliberate behaviour changes, all for safety. `markscheme run` no longer caches judge answers on disk unless you pass `--judge-cache`. The agent no longer sees API keys and other secret-looking variables unless you list them in `run.env_passthrough`. Judge prompts now HTML-escape all agent text (v1 escaped only the framing tags), so the prompt text and cache keys differ and judged verdicts can shift slightly. And `summary.md` and the job summary show agent text escaped, so HTML in it no longer renders.
 - **Untrusted data stays data.** Agent output, traces, labels and model output are parsed and never executed, with sizes capped.
 - **Skipped is never a pass, and an estimate is labelled as one.**
 
