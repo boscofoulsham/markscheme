@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { main } from "../src/cli.ts";
 
 describe("--help after a built-in command", () => {
-  for (const command of ["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo"]) {
+  for (const command of ["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo", "compare", "report"]) {
     it(`${command} --help prints usage and exits 0`, async () => {
       let out = "";
       const code = await main([command, "--help"], { stdout: (t) => (out += t), stderr: () => {} });

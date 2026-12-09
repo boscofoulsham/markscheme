@@ -4,7 +4,7 @@
 [![CI](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml/badge.svg)](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories on real traces. And it runs an error-analysis loop that turns failures into tests.
+Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories in real trace formats (OpenTelemetry GenAI and Claude Code). And it runs an error-analysis loop that turns failures into tests.
 
 - **Who it is for:** founders, operators and engineers at AI-first startups who ship an agent and need to know if it still works, and whether the number saying so is any good.
 - **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report. Version 2.1 adds synthetic test inputs, memory checks for stale facts and leaked personal data, model-assisted grouping of failures, and an optional GitHub Pages report.
@@ -247,7 +247,7 @@ The key is read from the environment only. It is never written to results.
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
 - Label your own agent's failures: `node src/cli.ts review .markscheme/results.json`. It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Your labels are saved to `labels.jsonl` in the current folder. Then see the [CLI reference](#cli-reference).
-- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml`, which switches claims off, as this repository's own CI does.
+- Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).
 - Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
@@ -269,7 +269,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 
 ## Use it in your own repo
 
-1. Copy [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) to `.github/workflows/markscheme.yml` in your agent repo. (The v1 workflow, [`agent-repo.yml`](examples/workflows/agent-repo.yml), still works.) It has three jobs. The `eval` job runs the agent with a read-only token and no judge key, using `defer-judge`, and uploads the results. The `judge` job holds the key and runs no agent code: it judges the stored outputs and applies the gates. The `publish` job runs only on pushes to main and is the only one that can write. It pushes `score.json` and `results.json` to the `badges` branch.
+1. Copy [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) to `.github/workflows/markscheme.yml` in your agent repo. (The v1 workflow, [`agent-repo.yml`](examples/workflows/agent-repo.yml), still works, but use it only for an agent you trust: it runs the agent in the same job as the judge key and, on main, write access.) It has three jobs. The `eval` job runs the agent with a read-only token and no judge key, using `defer-judge`, and uploads the results. The `judge` job holds the key and runs no agent code: it judges the stored outputs and applies the gates. The `publish` job runs only on pushes to main and is the only one that can write. It pushes `score.json` and `results.json` to the `badges` branch.
 2. Write a `markscheme.yml` at the repo root. Start from [`examples/agent-suite/markscheme.yml`](examples/agent-suite/markscheme.yml): point `run.command` at your agent (it receives the case input on stdin and in `MARKSCHEME_INPUT`) and add 10 to 30 cases.
 3. Optional: add an `ANTHROPIC_API_KEY` repository secret (on GitHub: your repository, **Settings**, **Secrets and variables**, **Actions**, **New repository secret**) to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
 4. Add the badge to your README, replacing the owner and repository:
@@ -537,7 +537,7 @@ The copy check passes only at 100%. See [docs/private-repo-copy-check.md](docs/p
 
 ## CLI reference
 
-These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy` and `export-cases` print their own help with `--help`; the other commands print this help. Paths given to `--config` and `--out` are relative to the folder you run the command from; commands inside a suite run relative to the suite file.
+These are the usage lines from `node src/cli.ts --help` (the full help also lists judge specs and exit codes). `calibrate`, `review`, `taxonomy`, `export-cases` and `synth` print their own help with `--help`; the other commands print this help. Paths given to `--config` and `--out` are relative to the folder you run the command from; commands inside a suite run relative to the suite file.
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]

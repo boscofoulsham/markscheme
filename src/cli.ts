@@ -461,7 +461,7 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   synth: async () => (await import("./synth/index.ts")).cmdSynth,
 };
 
-const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo"]);
+const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo", "compare", "report"]);
 
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
 export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Promise<number> {

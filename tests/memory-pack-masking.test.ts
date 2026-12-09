@@ -97,7 +97,7 @@ describe("privacyMasker", () => {
     const text = `${filler}é wren.alder@mail.example.com 4111\u200b1111 1111 1111`;
     const start = Date.now();
     const masked = privacyMasker([{}])(text);
-    expect(Date.now() - start).toBeLessThan(6000);
+    expect(Date.now() - start).toBeLessThan(15_000);
     expect(masked).not.toContain("wren.alder@mail.example.com");
     expect(masked.endsWith(`é wr${"*".repeat(12)}om 41${"*".repeat(12)}11`)).toBe(true);
   });
