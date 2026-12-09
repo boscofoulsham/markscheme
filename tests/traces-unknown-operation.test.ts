@@ -53,12 +53,12 @@ describe("spanFromRecord: unknown operation name with a tool name", () => {
     }
   });
 
-  it("keeps the kind of a known operation that is not a tool call, even with a tool name", () => {
+  it("keeps the kind of a known operation that is not a tool call, even with a tool name, with a problem for the clash", () => {
     const problems: string[] = [];
     expect(spanFromRecord({ attributes: attrs("chat", "cancel_booking") }, "t", "f", problems).span.kind).toBe("llm");
     expect(spanFromRecord({ attributes: attrs("retrieval", "cancel_booking") }, "t", "f", problems).span.kind).toBe("other");
     expect(spanFromRecord({ attributes: attrs("invoke_agent", "cancel_booking") }, "t", "f", problems).span.kind).toBe("agent");
-    expect(problems).toEqual([]);
+    expect(problems).toEqual(["chat", "retrieval", "invoke_agent"].map((op) => `span has gen_ai.operation.name "${op}" but gen_ai.tool.name "cancel_booking" marks a tool call, so it was not counted as one`));
   });
 
   it("quotes at most 100 characters of a long operation name or tool name", () => {

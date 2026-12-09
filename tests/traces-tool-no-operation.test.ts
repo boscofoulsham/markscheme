@@ -23,13 +23,17 @@ describe("spanFromRecord: gen_ai.tool.name without gen_ai.operation.name", () =>
     expect(problems).toEqual([NOTE]);
   });
 
-  it("leaves spans with an operation name, or with no tool name, as they were", () => {
+  it("keeps the kind of spans with an operation name, and leaves spans with no tool name as they were", () => {
     const problems: string[] = [];
     expect(spanFromRecord({ attributes: { "gen_ai.operation.name": "chat", "gen_ai.tool.name": "x" } }, "t", "f", problems).span.kind).toBe("llm");
     expect(spanFromRecord({ attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "x" } }, "t", "f", problems).span.kind).toBe("tool");
     expect(spanFromRecord({ attributes: { "gen_ai.operation.name": "embeddings", "gen_ai.tool.name": "x" } }, "t", "f", problems).span.kind).toBe("other");
     expect(spanFromRecord({ attributes: {} }, "t", "f", problems).span.kind).toBe("other");
-    expect(problems).toEqual([]);
+    // A tool name on a span whose operation is not a tool call is a contradiction, so it is a problem.
+    expect(problems).toEqual([
+      'span has gen_ai.operation.name "chat" but gen_ai.tool.name "x" marks a tool call, so it was not counted as one',
+      'span has gen_ai.operation.name "embeddings" but gen_ai.tool.name "x" marks a tool call, so it was not counted as one',
+    ]);
   });
 
   it("counts an empty gen_ai.tool.name as a call to an unnamed tool, with problems", () => {

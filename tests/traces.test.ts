@@ -96,8 +96,10 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
       [undefined, "other"],
     ];
     for (const [op, kind] of table) expect(kindForOperation(op)).toBe(kind);
-    const span = only(spansOf(flat({ name: "execute_tool search" }, { "gen_ai.operation.name": "chat" })));
-    expect(span.kind).toBe("llm");
+    const r = parseTraceText(flat({ name: "execute_tool search" }, { "gen_ai.operation.name": "chat" }), "t.jsonl");
+    expect(only(r.traces.flatMap((t) => t.spans)).kind).toBe("llm");
+    // The span name contradicts the operation, so the clash is a trace problem (see traces-tool-evidence-conflict.test.ts).
+    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "chat" but the span name "execute_tool search" marks a tool call, so it was not counted as one']);
   });
 
   it("reads gen_ai.system as the deprecated alias of gen_ai.provider.name", () => {

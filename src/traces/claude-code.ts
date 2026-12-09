@@ -8,12 +8,17 @@
 //   as cacheWriteTokens and cacheReadTokens, so cost estimates can price them at the cache rates.
 // - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id. A block whose
 //   name is missing, blank or not text counts as a call to UNNAMED_TOOL, with a problem, so tool-not-called cannot pass.
-// - Lines with model "<synthetic>" or isApiErrorMessage: true are not model calls and are skipped.
-// - Within a file, a line that repeats a message id or tool_use id is merged into the span with that id, so a re-sent
-//   line is never counted twice. The same span in two files (a copied transcript, say) is caught when the files are loaded (dedupe.ts).
+// - Lines with model "<synthetic>" or isApiErrorMessage: true are written by Claude Code, not by the model, so they
+//   give no "llm" span and no tokens. They should hold no tool_use block. If one does, the call is still counted (a
+//   ban or a budget sees it) and a problem is recorded, because markscheme cannot tell whether the tool really ran.
+// - Within a file, a line that repeats a message id is merged into the "llm" span with that id (its usage replaces the
+//   earlier usage), so a re-sent line is never counted twice. A tool_use block that repeats an id keeps the first
+//   copy. If the repeat has the same name and input it is dropped silently; if not, it is dropped with a problem, since
+//   one of the two copies is wrong. The same span in two files (a copied transcript, say) is caught when the files are
+//   loaded (dedupe.ts).
 
 import type { TraceSpan } from "../types.ts";
-import { addTokens, describeValue, isoToMs, isRecord, MAX_TOKEN_COUNT, nonEmptyString, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { addTokens, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_TOKEN_COUNT, nonEmptyString, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import type { ParsedSpan } from "./otel.ts";
 
 /** True when a parsed JSON line looks like a transcript or stream-json line. */
@@ -26,6 +31,8 @@ export class TranscriptCollector {
   readonly #spans: ParsedSpan[] = [];
   readonly #llmById = new Map<string, TraceSpan>();
   readonly #toolById = new Map<string, TraceSpan>();
+  /** Fingerprint of the first tool_use block with each id; null when it cannot be compared safely. */
+  readonly #toolPrints = new Map<string, string | null>();
   #unnamed = 0;
 
   constructor(fallbackTraceId: string) {
@@ -45,21 +52,31 @@ export class TranscriptCollector {
   }
 
   #addAssistant(line: JsonRecord): string[] {
-    if (line.isApiErrorMessage === true) return [];
     const message = line.message;
-    if (!isRecord(message)) return ["assistant line has no message object"];
-    if (message.model === "<synthetic>") return [];
+    const notModel = notModelCall(line);
+    if (!isRecord(message)) return notModel === undefined ? ["assistant line has no message object"] : [];
     const ts = isoToMs(line.timestamp);
+    const toolUses = Array.isArray(message.content) ? message.content.filter((b): b is JsonRecord => isRecord(b) && b.type === "tool_use") : [];
+    if (notModel !== undefined) return this.#addNotModelToolUses(notModel, toolUses, line, ts);
+    const problems: string[] = [];
     const sourceId = nonEmptyString(message.id) ?? nonEmptyString(line.uuid);
     const messageId = sourceId ?? `message-${++this.#unnamed}`;
     const llm = this.#llmSpan(messageId, sourceId !== undefined, message, line, ts);
-    const problems: string[] = [];
     if (isRecord(message.usage)) setUsage(llm, message.usage, problems);
-    if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (isRecord(block) && block.type === "tool_use") this.#addToolUse(block, messageId, line, ts, problems);
-      }
-    }
+    for (const block of toolUses) this.#addToolUse(block, messageId, line, ts, problems);
+    return problems;
+  }
+
+  /**
+   * A line that is not a model call (`notModel` says why) gives no "llm" span. Its tool_use blocks, which it should not
+   * have, are still counted so bans and budgets see them, with a problem because they may never have run.
+   */
+  #addNotModelToolUses(notModel: string, toolUses: readonly JsonRecord[], line: JsonRecord, ts: number | null): string[] {
+    const problems: string[] = [];
+    if (toolUses.length === 0) return problems;
+    for (const block of toolUses) this.#addToolUse(block, undefined, line, ts, problems);
+    const counted = toolUses.length === 1 ? "it was counted as a tool call" : "they were counted as tool calls";
+    problems.push(`${notModel} holds ${plural(toolUses.length, "tool_use block")}, which only a model call should have, so ${counted} that may not have run`);
     return problems;
   }
 
@@ -77,20 +94,31 @@ export class TranscriptCollector {
     return span;
   }
 
-  /** A tool_use block whose name cannot be read counts as a call to UNNAMED_TOOL, with a problem naming its id. */
-  #addToolUse(block: JsonRecord, messageId: string, line: JsonRecord, ts: number | null, problems: string[]): void {
+  /**
+   * Adds a tool span for a tool_use block. A block whose name cannot be read counts as a call to UNNAMED_TOOL, with a
+   * problem naming its id. A block that repeats an earlier id is not counted again: silently when its name and input
+   * match the first copy, with a problem when they do not. `messageId` is left out for a line that is not a model call.
+   */
+  #addToolUse(block: JsonRecord, messageId: string | undefined, line: JsonRecord, ts: number | null, problems: string[]): void {
     const sourceId = nonEmptyString(block.id);
     const id = sourceId ?? `tool-${++this.#unnamed}`;
-    if (this.#toolById.has(id)) return;
+    const print = toolUsePrint(block);
+    if (this.#toolPrints.has(id)) {
+      const first = this.#toolPrints.get(id);
+      if (print === null || print !== first) problems.push(`tool_use ${quoteId(id)} repeats an earlier tool_use id with a different name or input, so only the first copy was kept`);
+      return;
+    }
+    this.#toolPrints.set(id, print);
     const readable = readToolName(block.name);
     if (readable === undefined) {
       const got = block.name === undefined ? "none" : describeValue(block.name);
-      problems.push(`tool_use ${JSON.stringify(truncateText(id, 100))} has no readable name (got ${got}), so it was counted as a call to an unnamed tool`);
+      problems.push(`tool_use ${quoteId(id)} has no readable name (got ${got}), so it was counted as a call to an unnamed tool`);
     }
     const name = readable ?? UNNAMED_TOOL;
     const tool: NonNullable<TraceSpan["tool"]> = { name, callId: id };
     if (block.input !== undefined) tool.args = block.input;
-    const span: TraceSpan = { id, parentId: messageId, kind: "tool", name: `execute_tool ${name}`, startMs: ts, endMs: null, tool };
+    const span: TraceSpan = { id, kind: "tool", name: `execute_tool ${name}`, startMs: ts, endMs: null, tool };
+    if (messageId !== undefined) span.parentId = messageId;
     this.#toolById.set(id, span);
     this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
   }
@@ -119,6 +147,29 @@ export class TranscriptCollector {
   #traceId(line: JsonRecord): string {
     return nonEmptyString(line.sessionId) ?? nonEmptyString(line.session_id) ?? this.#fallbackTraceId;
   }
+}
+
+/** What makes a line not a model call, worded to start a problem, or undefined for a model call. */
+function notModelCall(line: JsonRecord): string | undefined {
+  if (line.isApiErrorMessage === true) return "an API error line (isApiErrorMessage: true)";
+  if (isRecord(line.message) && line.message.model === "<synthetic>") return 'a "<synthetic>" line';
+  return undefined;
+}
+
+/**
+ * A digest of a tool_use block's name and input, so equal digests mean the same call. Input nested too deep to compare
+ * in full gives null, which never matches, so a repeat of it is treated as different (as in dedupe.ts).
+ */
+function toolUsePrint(block: JsonRecord): string | null {
+  return jsonFingerprint({ name: block.name ?? null, input: block.input ?? null });
+}
+
+function quoteId(id: string): string {
+  return JSON.stringify(truncateText(id, 100));
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /**

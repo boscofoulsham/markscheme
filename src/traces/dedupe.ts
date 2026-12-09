@@ -7,9 +7,8 @@
 // A later copy with the same ids but other content is dropped too, with a trace error, because one of the two copies
 // is wrong and markscheme cannot tell which: checks that need the full trace then return an error (fail closed).
 
-import { createHash } from "node:crypto";
 import type { Trace, TraceSpan } from "../types.ts";
-import { canonicalJson, nestedTooDeep, truncateText } from "./json.ts";
+import { jsonFingerprint, truncateText } from "./json.ts";
 
 /** A span read from a trace file, before it is grouped into a trace. */
 export interface SpanCopy {
@@ -81,9 +80,7 @@ export class SpanDeduper {
  * treated as different.
  */
 function fingerprint({ traceId, format, span }: SpanCopy): string | null {
-  const fields = { traceId, format, span };
-  if (nestedTooDeep(fields)) return null;
-  return createHash("sha256").update(canonicalJson(fields)).digest("base64");
+  return jsonFingerprint({ traceId, format, span });
 }
 
 function quote(id: string): string {
