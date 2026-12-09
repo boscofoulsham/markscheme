@@ -1,0 +1,52 @@
+# Reliability demo. The agent (agent.mjs) is a fake Tickly assistant that gets some cases wrong some of the time,
+# in a reproducible way. Each case runs 10 times. The suite passes on the overall score, but pass^10 is much lower:
+# a high average hides cases that do not pass every time. Everything here is made up.
+version: 1
+name: flaky-tickly-assistant
+threshold: 0.7
+repeat: 10
+badge: pass_hat_k
+run:
+  command: node agent.mjs
+  timeout_ms: 10000
+
+cases:
+  # Always right.
+  - id: add-task
+    input: How do I add a task?
+    assert:
+      - type: contains
+        value: New task
+      - type: icontains
+        value: press enter
+
+  # About 80% right.
+  - id: recurring
+    input: Can I make a task repeat every week?
+    assert:
+      - type: regex
+        value: /daily, weekly or monthly/i
+
+  # About 50% right.
+  - id: colour-theme
+    input: How do I change the colour theme?
+    assert:
+      - type: icontains
+        value: Appearance
+
+  # Breaks its JSON format about 30% of the time.
+  - id: export
+    input: How do I export my tasks?
+    assert:
+      - type: is-json
+      - type: json-schema
+        value:
+          type: object
+          required: [format, fields, where]
+
+  # About 90% right.
+  - id: delete-task
+    input: How do I delete a task?
+    assert:
+      - type: contains
+        value: Bin
