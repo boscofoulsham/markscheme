@@ -1,10 +1,11 @@
 // Judge factory: turns a spec string such as "anthropic:claude-haiku-5-5" into a Judge.
-// Spec forms: "anthropic[:<model>]", "openai-compatible:<model>", "mock[:<fixture.json>]", "none".
+// Spec forms: "anthropic[:<model>]", "openai-compatible:<model>", "claude-cli[:<model>]", "mock[:<fixture.json>]", "none".
 // env.MARKSCHEME_JUDGE, when set, wins over the spec passed in.
 
 import type { Judge, JudgeRequest, JudgeResponse } from "../types.ts";
 import { createAnthropicJudge, type Sleep } from "./anthropic.ts";
 import { withCache } from "./cache.ts";
+import { createClaudeCliJudge } from "./claude-cli.ts";
 import { createMockJudge, loadMockFixture } from "./mock.ts";
 import { createOpenAICompatibleJudge } from "./openai-compatible.ts";
 
@@ -12,6 +13,7 @@ export { buildSystemPrompt, escapeMaterial, wrapMaterial, parseJudgeOutput, vali
 export { cacheKey, sha256, withCache } from "./cache.ts";
 export { createAnthropicJudge } from "./anthropic.ts";
 export { createOpenAICompatibleJudge } from "./openai-compatible.ts";
+export { createClaudeCliJudge } from "./claude-cli.ts";
 export { createMockJudge, loadMockFixture } from "./mock.ts";
 
 /** Environment variable that overrides any configured judge spec. */
@@ -105,11 +107,13 @@ function createBaseJudge(spec: string | undefined, env: Env, opts: CreateJudgeOp
       }
       return createOpenAICompatibleJudge({ ...transport, apiKey, model, baseUrl: env.OPENAI_BASE_URL?.trim() || undefined });
     }
+    case "claude-cli":
+      return createClaudeCliJudge({ model, env, timeoutMs: opts.timeoutMs });
     case "mock":
       return model ? createMockJudge(loadMockFixture(model), `mock:${model}`) : createMockJudge();
     default:
       throw new Error(
-        `Unknown judge provider "${provider}" in spec "${spec}". Use "anthropic:<model>", "openai-compatible:<model>", "mock[:<fixture.json>]" or "none".`,
+        `Unknown judge provider "${provider}" in spec "${spec}". Use "anthropic:<model>", "openai-compatible:<model>", "claude-cli[:<model>]", "mock[:<fixture.json>]" or "none".`,
       );
   }
 }
