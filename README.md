@@ -28,7 +28,7 @@ All output below is real, copied from runs on the bundled example data (the last
 $ node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 markscheme: flaky-tickly-assistant: 81% (threshold 70%) PASSED
   deterministic 81%, judged n/a; 57 pass, 13 fail, 0 error, 0 skipped
-  reliability: 10 attempts per case; pass@10 100%, pass^10 20%; pass rate 80% (95% CI 67% to 89%)
+  reliability: 10 attempts per case over 5 cases; pass@10 100%, pass^10 20%; pass rate 80% (95% interval 67% to 92%, resampling cases)
   usage: 21786 tokens (50 LLM calls, 0 tool calls); estimated cost $0.0270
 ```
 
@@ -76,12 +76,12 @@ $ node src/cli.ts compare examples/compare/baseline.json examples/compare/candid
 
 Baseline 92% (24 of 30 cases passed). Candidate 82% (14 of 30 cases passed).
 
-**Verdict: regression.** Triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero).
+**Verdict: regression.** The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100.
 
-Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 added, 0 removed.
+Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 unscored, 0 added, 0 removed.
 (abridged: the per-case table and the test details are left out)
 
-markscheme: failing because of --fail-on-regression significant: significant regression, triggered by McNemar's test (p = 0.002, below 0.05) and the paired bootstrap (the 95% interval is entirely below zero)
+markscheme: failing because of --fail-on-regression significant: significant regression, the paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100
 ```
 
 The exit code is 1, so a pull request fails. A candidate with small, noisy changes gets "no significant change" instead, and passes.
@@ -90,15 +90,15 @@ The exit code is 1, so a pull request fails. A candidate with small, noisy chang
 
 Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. The code and the words here are my own.
 
-**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` turns a judged check into an error in three cases. The rubric has no calibration. Or the calibration is stale (the rubric text or the judge changed). Or the test TPR or TNR is below your minimum. Details are in [docs/judges.md](docs/judges.md).
+**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` turns a judged check into an error in three cases. The rubric has no calibration. Or the calibration is stale (the rubric text or the judge changed). Or the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. Details are in [docs/judges.md](docs/judges.md).
 
-**2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with Wilson 95% intervals. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
+**2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
 **3. Trajectory checks on real traces.** Point a case at an OpenTelemetry GenAI trace (JSONL, pinned to OTel GenAI semantic conventions v0.1.0) or a Claude Code transcript, and assert on what the agent did: `tool-called`, `tool-not-called`, `tool-order`, `tool-args`, `step-budget`, `token-budget`, `cost-budget`, `latency-budget`, `no-loop` and `no-error-unhandled`. Outcome checks stay primary. Path checks are secondary, because a valid but unexpected path should not fail a good result. Use them for hard rules (never call `cancel_*`) and budgets.
 
 **4. An error-analysis loop.** `markscheme review` opens a local page where you mark outputs pass or fail and write a note for each failure. That writes `labels.jsonl`. Then `markscheme taxonomy` groups the notes into failure modes. `markscheme export-cases` turns the failures into regression cases. It writes them to a review file, never straight into your suite. Each exported case gets its own `llm-rubric` built from that failure's critique. Under `require_calibration` such a case stays an error until you act. Replace it with a deterministic check, or merge similar failures into one shared rubric file and calibrate that. `markscheme calibrate` reads the same labels, so your judge is measured on the failures you actually found.
 
-**5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. Pass or fail per case goes through McNemar's test (exact for fewer than 25 discordant pairs). Scores go through a paired bootstrap. `--fail-on-regression significant` fails only when the candidate is worse at p < 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped.
+**5. Comparison that knows about noise.** `markscheme compare` diffs two runs per case. The verdict comes from one test: a paired sign-flip permutation test on the case scores (exact up to 16 changed cases). On pass or fail scores it gives the same p-value as exact McNemar, which is shown alongside for information. A bootstrap interval shows the size of the change. Fewer than 5 changed cases are never called significant. With `--fail-on-regression significant` the job fails only when the candidate is worse at p below `--alpha`, which defaults to 0.05. `any` fails on any case that went from pass to fail, or when the overall score dropped. Cases where every check was skipped (no judge key, say) are left out, not counted as failures.
 
 Two more things sit alongside. **Retrieval checks** score ranked ids with recall at k, MRR and nDCG at k, against a contract shared with [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace) (see [Retrieval checks](#retrieval-checks)). **The HTML report** (`.markscheme/report.html`, written by every run) is one file with no external assets. It shows scores, cases, reliability, retrieval, usage and calibration status, with a methodology and limitations section.
 
@@ -111,7 +111,7 @@ Read this before you quote any number from the calibration example.
 - **Isolated batches.** I recorded the verdicts in isolated batches with one item per question template. My first attempt judged all items in one context. The judge could compare near-duplicate items, and it scored perfectly even without the facts. That run told me nothing, so I threw it away.
 - **With the facts in the rubric**, the judge agreed with every label: TPR and TNR 1.00 on 40 test items. The report itself warns that a perfect score needs independent checking, and it is right to.
 - **Without the facts**, the judge answered `unknown` on most items: test TPR 0.00 and kappa 0.00. The CI gate refuses it. That is the gate doing its job, and [`examples/calibration/gated.yml`](examples/calibration/gated.yml) shows it.
-- **With half the facts**, the judge failed many correct answers it could not check: test TPR 0.50, TNR 1.00. On the 60 unlabelled items it passed 0.32. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55. Rogan-Gladen uses the measured error rates to correct 0.32 to 0.63, with a 95% interval of 0.36 to 1.00 that contains the truth. The interval is wide because the test split holds only 40 items, and that is the honest answer.
+- **With half the facts**, the judge failed many correct answers it could not check: test TPR 0.50, TNR 1.00. On the 60 unlabelled items it passed 0.32. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55. Rogan-Gladen uses the measured error rates to correct 0.32 to 0.63, with a 95% interval of 0.37 to 1.00 that contains the truth. The interval is wide because the test split holds only 40 items, and that is the honest answer.
 - With the facts, the correction changes nothing (a perfect judge needs none), so 0.55 there is not evidence that it works. The half-facts run is the one that tests it.
 
 What this shows: the workflow runs end to end, the numbers are computed correctly, a judge that cannot check the facts is caught, and a biased judge's pass rate is corrected towards the truth. What it does not show: how well any API judge does on real data. Synthetic defects are easier than real ones, and 40 test items give wide intervals. How the verdicts were recorded, including the prompt and the batch list, is in [`examples/calibration/recording`](examples/calibration/recording). To measure your own judge, run one of these on your own labels:
@@ -440,7 +440,7 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 - **Skipped is excluded from every mean and never counts as a pass.** An `llm-rubric` check with no API key is skipped.
 - Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
 - The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.
-- **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@k, pass^k, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases, so pass^k is the share of cases that passed every attempt.
+- **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@n, pass^n, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases, so pass^k is the share of cases that passed every attempt. If cases ran different numbers of times, k is the smallest count. An attempt in which every check was skipped is left out and counted separately.
 - **The badge** shows the overall score. With `badge: pass_hat_k` and a repeated run it shows pass^k instead, for example `pass^10 20%`.
 
 | Badge | Meaning |
@@ -547,7 +547,7 @@ markscheme --version | --help
 | `run` | Runs a suite and writes `results.json`, `score.json`, `summary.md` and `report.html` to `--out` |
 | `badge` | Prints a Shields endpoint badge for a `results.json` |
 | `report` | Renders the HTML report for a `results.json` |
-| `compare` | Compares two `results.json` files with McNemar and a paired bootstrap, and can fail on regression |
+| `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
 | `calibrate` | Measures a judge against human labels and writes `calibration.json`. `--judge` calls a judge live, `--verdicts` reads answers recorded elsewhere |
 | `review` | Starts a local page for labelling items pass or fail, with notes. Saves `labels.jsonl` |
 | `taxonomy` | Groups failure notes into failure modes by keyword |
@@ -568,7 +568,7 @@ The CLI is TypeScript run directly by Node 22.18 or newer, which strips types na
 |---|---|
 | `src/cli.ts`, `src/config.ts`, `src/runner.ts`, `src/types.ts` | Command dispatch, suite parsing with zod, the case runner (repeat, traces, attempts), and the shared types |
 | `src/assertions/` | Deterministic checks, `retrieval`, `llm-rubric` with the calibration gate, and the trajectory checks |
-| `src/stats/` | Wilson intervals, pass@k and pass^k, Cohen's kappa, Rogan-Gladen, bootstrap, McNemar, seeded random numbers and the stratified split |
+| `src/stats/` | Wilson and case-bootstrap intervals, pass@k and pass^k, Cohen's kappa, Rogan-Gladen, bootstrap, McNemar, the sign-flip test, seeded random numbers and the stratified split |
 | `src/traces/` | Reads OTel GenAI JSONL and Claude Code transcripts into one `Trace` type |
 | `src/calibrate/` | `markscheme calibrate`, the calibration report format and the CI gate |
 | `src/reliability/` | Per-case and per-run reliability, usage and the example price table |
