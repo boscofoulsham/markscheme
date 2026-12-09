@@ -267,7 +267,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 
 ## Use it in your own repo
 
-1. Copy [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) to `.github/workflows/markscheme.yml` in your agent repo. (The v1 workflow, [`agent-repo.yml`](examples/workflows/agent-repo.yml), still works.) On pull requests it runs each case three times and compares with main. On pushes to main it runs the agent in a read-only job that uploads `score.json` and `results.json`. A second job with `contents: write` runs no agent code: it downloads those files and pushes them to the `badges` branch. Remove the `results.json` lines there to publish the badge only, but pull requests then have no baseline.
+1. Copy [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) to `.github/workflows/markscheme.yml` in your agent repo. (The v1 workflow, [`agent-repo.yml`](examples/workflows/agent-repo.yml), still works.) It has three jobs. The `eval` job runs the agent with a read-only token and no judge key, using `defer-judge`, and uploads the results. The `judge` job holds the key and runs no agent code: it judges the stored outputs and applies the gates. The `publish` job runs only on pushes to main and is the only one that can write. It pushes `score.json` and `results.json` to the `badges` branch.
 2. Write a `markscheme.yml` at the repo root. Start from [`examples/agent-suite/markscheme.yml`](examples/agent-suite/markscheme.yml): point `run.command` at your agent (it receives the case input on stdin and in `MARKSCHEME_INPUT`) and add 10 to 30 cases.
 3. Optional: add an `ANTHROPIC_API_KEY` repository secret (on GitHub: your repository, **Settings**, **Secrets and variables**, **Actions**, **New repository secret**) to switch on `llm-rubric` checks. Without it they are skipped and the badge reads "(no judge)".
 4. Add the badge to your README, replacing the owner and repository:
@@ -297,6 +297,8 @@ The v2 workflow runs each case 3 times on pull requests. It compares the result 
 | `repeat` | none | Run every case this many times to measure reliability. Empty uses the suite file |
 | `compare-to` | none | Baseline to compare with: a path to a `results.json`, or `badge-branch`. With `badge-branch`, the default branch must set `publish-results: "true"`. A missing baseline is a warning and skips the comparison |
 | `fail-on-regression` | `none` | With `compare-to`: `none`, `significant` or `any` |
+| `mode` | `run` | `run` runs the suite. `rejudge` judges the `results.json` of an earlier run and runs no agent code. `publish` pushes the files to the badge branch and does nothing else |
+| `defer-judge` | `false` | In mode `run`, build no judge, so the job that runs the agent needs no key. Judge later with mode `rejudge`. Set `compare-to` on the rejudge step, not this one |
 
 | Output | Meaning |
 |---|---|
@@ -534,7 +536,9 @@ These are the usage lines from `node src/cli.ts --help` (the full help also list
 
 ```text
 markscheme run [--config markscheme.yml] [--out .markscheme] [--require-judge] [--judge <spec>] [--repeat <k>]
-               [--judge-cache <dir>]
+               [--judge-cache <dir>] [--escalate-to <spec>] [--defer-judge]
+markscheme rejudge --results <results.json> [--config markscheme.yml] [--out .markscheme] [--judge <spec>]
+                   [--require-judge] [--judge-cache <dir>] [--escalate-to <spec>]
 markscheme badge --results <results.json> [--label markscheme]
 markscheme report --results <results.json> [--out report.html]
 markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
@@ -546,6 +550,7 @@ markscheme taxonomy --labels <labels.jsonl> [--min-count 2]
 markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
 markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
+                [--escalate-to <spec>]
 markscheme export-promptfoo [--config markscheme.yml]
 markscheme --version | --help
 ```
@@ -553,6 +558,7 @@ markscheme --version | --help
 | Command | What it does |
 |---|---|
 | `run` | Runs a suite and writes `results.json`, `score.json`, `summary.md` and `report.html` to `--out` |
+| `rejudge` | Judges the stored outputs in a `results.json` again, then applies the threshold. Runs no agent code, so it suits a job that holds the judge key |
 | `badge` | Prints a Shields endpoint badge for a `results.json` |
 | `report` | Renders the HTML report for a `results.json` |
 | `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
@@ -565,6 +571,8 @@ markscheme --version | --help
 | `export-promptfoo` | One-way, best-effort conversion of a suite to a promptfoo config |
 
 Judge specs: `anthropic:<model>`, `openai-compatible:<model>`, `claude-cli[:<model>]`, `mock[:<fixture.json>]`, `none`. `MARKSCHEME_JUDGE` in the environment overrides `--judge` and any judge in a config file.
+
+`run --defer-judge` builds no judge: judged checks are left for `rejudge`, and the run exits 0 once results are written. `--escalate-to <spec>` (or `judge.escalate_to` in the suite) asks a second, stronger judge once when the first answers `unclear` or `unknown`. The calibration gate measures the first judge only, so an escalated answer comes from a judge that calibration did not check.
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped (or a regression gate failed), 2 usage or config error.
 
@@ -614,12 +622,14 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 
 ## Security notes
 
-- Only the badge step gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. Git gets the token through environment variables, never on a command line, and ignores global and system git config. That step still runs in the same job as your agent. For an agent you do not trust, run the eval in a read-only job and publish from a second job that runs no agent code, as [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) and [`.github/workflows/self-eval.yml`](.github/workflows/self-eval.yml) do. Use `persist-credentials: false` on checkouts in jobs that run agents.
+- **Secrets and untrusted agents.** markscheme hides secrets from the agent's environment (below), but hiding is not isolation. The agent runs as the same user as markscheme, so it can read any secret in its job, for example from `/proc`. For an agent you do not trust, keep secrets out of the job that runs it. The template [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) uses three jobs. The `eval` job runs the agent with a read-only token and no judge key (`defer-judge`). The `judge` job holds the key and runs no agent code (mode `rejudge`). The `publish` job is the only one that can write, and it runs no agent code either. Locally, run the agent as a separate user with no access to your keys. What the split does not do: `results.json` comes from the job that ran the agent, so a hostile agent can still change its own outputs. The split keeps your secrets and the badge branch out of its reach. It does not make the score of an untrusted agent trustworthy.
+- Only the publish step gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. Git gets the token through environment variables, never on a command line, and ignores global and system git config. Use `persist-credentials: false` on checkouts in jobs that run agents.
 - The action does not use `pull_request_target`. `markscheme.yml` runs a shell command, so review changes to it as you would any CI script.
 - **Secrets are kept from the agent.** The command does not see `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, `MARKSCHEME_JUDGE*`, `ACTIONS_*`, `AWS_*`, `AZURE_*` or `NPM_*TOKEN`. Nor does it see any variable whose name ends in `API_KEY`, `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIALS`, `AUTH`, `PAT` or `DSN`, or whose value is a URL with a password. To let one through, list it in `run.env_passthrough`.
 - **`run.env: minimal`** is the safer mode for an agent you do not trust. The agent then gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `TMP`, `TEMP` and `CI` (plus what Windows needs to start a process), `MARKSCHEME_*`, and the names in `run.env_passthrough`. The default, `inherit`, passes everything except the variables above, as v1 did.
 - **Outputs are redacted.** Before results, summaries, reports and badges are written, `***` replaces the values (8 characters or more) of secret-looking variables and the password in any `scheme://user:password@host` URL. This catches exact copies only, which is why secrets are kept from the agent in the first place. `results.json` stores trace paths relative to the suite or results folder, never as absolute paths. It reaches the badge branch only if you publish it.
 - **Summaries are escaped.** In `summary.md`, the job summary and the comparison comment, agent output, case ids and messages show as text: no HTML, images, code spans or links render.
+- **Rubric and calibration files stay inside the suite folder.** `rubric_file` and `judge.calibration` refuse absolute paths, `..` and symbolic links that lead outside it, so a suite cannot make the judge job read other files.
 - **No planted judge answers.** `markscheme run` uses no judge cache unless you pass `--judge-cache <dir>`. A cached answer is trusted as it is, so choose a folder the agent cannot write to.
 - Case input reaches the command only on stdin and in `MARKSCHEME_INPUT`, never on the command line, so a case cannot inject shell syntax. All action inputs reach shell scripts through environment variables, never interpolated into the script.
 - **Traces and agent output are untrusted data.** They are parsed, never executed, with file, line, error and span counts capped and tool results truncated. Traces never reach a judge: trajectory checks are deterministic. Trace folders are named from a hash of the case id and never leave the output folder.

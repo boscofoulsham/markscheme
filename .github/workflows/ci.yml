@@ -79,6 +79,43 @@ jobs:
           test "$PASS_HAT_K" = "0.2"
           test -f examples/flaky-agent/.markscheme/report.html
 
+  action-defer-judge:
+    name: Action judge separation (defer-judge, then rejudge)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - id: run
+        uses: ./
+        with:
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          defer-judge: "true"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-deferred
+      - id: rejudge
+        uses: ./
+        with:
+          mode: rejudge
+          working-directory: examples/agent-suite
+          config: markscheme.yml
+          # A fixture judge that passes every rubric stands in for a real one, so this job needs no key.
+          judge: mock:../../evals/self/fixtures/rubric-pass.json
+          require-judge: "true"
+          publish-badge: "false"
+          artifact-name: markscheme-ci-rejudged
+      - name: Check the rejudged result
+        env:
+          PASSED: ${{ steps.rejudge.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.rejudge.outputs.judge-skipped }}
+        run: |
+          echo "passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" = "0"
+          grep -q '"judged": *true' examples/agent-suite/.markscheme/results.json
+
   self-eval:
     name: markscheme grades itself (evals/self)
     runs-on: ubuntu-latest

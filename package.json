@@ -7,7 +7,7 @@
   "type": "module",
   "engines": { "node": ">=22.18" },
   "bin": { "markscheme": "./src/cli.ts" },
-  "files": ["src", "action.yml", "README.md", "LICENSE"],
+  "files": ["src", "scripts/publish-badge.sh", "action.yml", "README.md", "LICENSE"],
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

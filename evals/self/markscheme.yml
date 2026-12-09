@@ -193,3 +193,13 @@ cases:
                 corrected: { minimum: 0.5, maximum: 0.7 }
                 lo: { maximum: 0.55 }
                 hi: { minimum: 0.55 }
+
+  # Judge separation: the agent runs with no judge (deferred), then rejudge judges the stored outputs
+  # without running any agent code. A fixture judge stands in for a real one.
+  - id: defer-judge-then-rejudge
+    vars: { cmd: "node ../../src/cli.ts run --config ../../examples/agent-suite/markscheme.yml --out ../../.markscheme/self/deferred --defer-judge 2>&1; echo \"exit=$?\"; node ../../src/cli.ts rejudge --results ../../.markscheme/self/deferred/results.json --config ../../examples/agent-suite/markscheme.yml --judge mock:fixtures/rubric-pass.json --out ../../.markscheme/self/rejudged --require-judge 2>&1; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "judging deferred"
+      - type: regex
+        value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"

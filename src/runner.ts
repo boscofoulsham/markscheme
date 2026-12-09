@@ -142,6 +142,11 @@ function failedChecks(c: SuiteCase, message: string): CheckResult[] {
   }));
 }
 
+function markAttempt(check: CheckResult, attempt: number): void {
+  check.id = `${check.id}@${attempt}`;
+  check.details = { ...(check.details ?? {}), attempt };
+}
+
 /** Everything one attempt produced, before it is folded into a CaseResult. */
 interface AttemptRun {
   output: string;
@@ -281,12 +286,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
     if (gate !== undefined) ctx.calibration = gate;
-    const check = await evaluateAssertion(a, ctx);
-    if (repeat > 1) {
-      check.id = `${check.id}@${attempt}`;
-      check.details = { ...(check.details ?? {}), attempt };
-    }
-    checks.push(check);
+    checks.push(await evaluateAssertion(a, ctx));
   }
   return { output, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
 }
@@ -309,7 +309,13 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate
   const repeat = c.repeat ?? config.repeat ?? 1;
   const runs: AttemptRun[] = [];
   // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
-  for (let attempt = 1; attempt <= repeat; attempt++) runs.push(await runAttempt(c, attempt, repeat, config, opts, gate));
+  for (let attempt = 1; attempt <= repeat; attempt++) {
+    const run = await runAttempt(c, attempt, repeat, config, opts, gate);
+    // Every check of a repeated case, including those of an attempt that failed before its checks ran, carries
+    // its attempt: an "@<attempt>" id suffix and details.attempt, so ids stay unique across attempts.
+    if (repeat > 1) for (const check of run.checks) markAttempt(check, attempt);
+    runs.push(run);
+  }
   const first = runs[0] as AttemptRun;
   const result: CaseResult = { caseId: c.id, output: first.output, exitCode: first.exitCode, durationMs: first.durationMs, checks: runs.flatMap((r) => r.checks), input: c.input };
 

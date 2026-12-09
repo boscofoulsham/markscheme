@@ -51,7 +51,7 @@ inputs:
     description: 'Run every case this many times (1 to the maximum the CLI allows) to measure reliability. Optional. Empty uses the suite file.'
     default: ""
   compare-to:
-    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped.'
+    description: 'Baseline to compare this run with. A path to a results.json (relative to working-directory), or the literal "badge-branch" to read results.json from the badge branch of this repository with a read-only git fetch (the run on the default branch must set publish-results: "true"). Empty skips the comparison. A missing baseline, for example on the first run, is a warning and the comparison is skipped. Compare judged results only: with defer-judge, set compare-to on the rejudge step, not on the run step.'
     default: ""
   fail-on-regression:
     description: 'When compare-to is set: "none" never fails on the comparison, "significant" fails on a statistically significant regression, "any" fails when any case went from pass to fail or the overall score dropped.'

@@ -1,9 +1,9 @@
 // Loads and validates markscheme.yml into a SuiteConfig.
 // YAML keys are snake_case (require_judge, timeout_ms, cases_file); the result uses camelCase.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, extname, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { isTrajectoryType, TRAJECTORY_TYPES, validateTrajectoryValue } from "./assertions/trajectory.ts";
@@ -44,6 +44,31 @@ export class ConfigError extends Error {
     this.name = "ConfigError";
     this.issues = issues;
   }
+}
+
+/**
+ * v2 path keys (rubric_file, judge.calibration) must stay inside the suite's folder, so a suite cannot make
+ * the judge job read files such as /proc/self/environ. Returns a problem message, or null when the path is fine.
+ * Symbolic links are followed when the target exists. (v1's cases_file is left as it was, for compatibility.)
+ */
+export function outsideSuite(baseDir: string, path: string): string | null {
+  if (isAbsolute(path)) return `must be a path inside the suite's folder, not an absolute path (${path})`;
+  const root = resolve(baseDir);
+  let target = resolve(root, path);
+  try {
+    target = realpathSync(target);
+  } catch {
+    // Missing files are reported where they are read.
+  }
+  let realRoot = root;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    // Keep the resolved path.
+  }
+  return target === realRoot || target.startsWith(realRoot + sep) || target.startsWith(root + sep)
+    ? null
+    : `must stay inside the suite's folder (${path} is outside it)`;
 }
 
 /** Parses "/pattern/flags" into a RegExp, or treats the whole string as a pattern with no flags. Throws on bad patterns. */
@@ -269,6 +294,11 @@ function toAssertion(a: RawCase["assert"][number], baseDir: string, issues: stri
   if (a.type === "retrieval") {
     out.value = toRetrievalSpec(a);
   } else if (a.type === "llm-rubric" && a.rubric_file !== undefined) {
+    const outside = outsideSuite(baseDir, a.rubric_file);
+    if (outside) {
+      issues.push(`${label}.rubric_file: ${outside}`);
+      return out;
+    }
     try {
       out.value = readFileSync(resolve(baseDir, a.rubric_file), "utf8").trim();
       if (out.value === "") issues.push(`${label}.rubric_file: ${a.rubric_file} is empty`);
@@ -396,6 +426,8 @@ export function parseSuite(text: string, baseDir: string, source = "markscheme.y
       throw new ConfigError(source, ["judge.require_calibration: needs judge.calibration, the calibration.json file or directory to check against"]);
     }
     if (s.judge.calibration !== undefined && req !== undefined) {
+      const outside = outsideSuite(baseDir, s.judge.calibration);
+      if (outside) throw new ConfigError(source, [`judge.calibration: ${outside}`]);
       const cal: CalibrationRequirement = { path: s.judge.calibration };
       if (req !== true) {
         if (req.min_tpr !== undefined) cal.minTpr = req.min_tpr;
