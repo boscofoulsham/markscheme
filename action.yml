@@ -4,8 +4,8 @@ description: Run a markscheme eval suite in CI, write a score badge, and fail th
 #   run      runs the suite (and the agent). With defer-judge it builds no judge, so the job needs no judge key.
 #   rejudge  judges the llm-rubric checks of .markscheme/results.json from an earlier run, then applies the gates.
 #            It runs no agent code: the suite file is only read, for the rubric text and the threshold.
-#   publish  pushes .markscheme/score.json (and results.json with publish-results, report.html with publish-report) to the
-#            badge branch. Nothing else.
+#   publish  pushes .markscheme/score.json (and results.json with publish-results) to the badge branch. With
+#            publish-report it also renders the report again from results.json and pushes that. It runs no suite.
 author: Bosco Foulsham
 branding:
   icon: check-circle
@@ -13,7 +13,7 @@ branding:
 
 inputs:
   mode:
-    description: '"run" (the default) runs the suite. "rejudge" judges the results of an earlier run, read from .markscheme/results.json under working-directory, and runs no agent code. "publish" pushes .markscheme/score.json (and results.json with publish-results) under working-directory to the badge branch, only on a push to the default branch, and runs nothing else.'
+    description: '"run" (the default) runs the suite. "rejudge" judges the results of an earlier run, read from .markscheme/results.json under working-directory, and runs no agent code. "publish" pushes .markscheme/score.json (and results.json with publish-results) under working-directory to the badge branch, only on a push to the default branch. It runs no suite: with publish-report it only renders the report from results.json.'
     default: run
   defer-judge:
     description: 'Set to "true" in mode run to build no judge, so the job that runs the agent needs no judge key. Judged checks are skipped and the step passes once results are written. Run mode rejudge in a later job, which holds the key and runs no agent code, to judge them and apply the threshold.'
@@ -37,7 +37,7 @@ inputs:
     description: 'Set to "true" to also push results.json (every case input and output) to the badge branch, which compare-to: badge-branch needs. Off by default, because the branch is readable by anyone who can read the repository. Secret values from the environment are redacted, but check that your outputs hold nothing private before you turn this on.'
     default: "false"
   publish-report:
-    description: 'Set to "true" to also push report.html to the badge branch as index.html (with an empty .nojekyll), so GitHub Pages can serve it: set Pages to deploy from the badge branch, root folder (see docs/pages.md). Only acts on a push to the default branch. The report holds every case input and output, like results.json, and is public on a public repository''s Pages site. Check that your outputs hold nothing private before you turn this on.'
+    description: 'Set to "true" to also publish the HTML report to the badge branch as index.html (with an empty .nojekyll), so GitHub Pages can serve it: set Pages to deploy from the badge branch, root folder (see docs/pages.md). Acts wherever the badge is published (mode publish, or publish-badge in mode run or rejudge), only on a push to the default branch. The report is rendered again from .markscheme/results.json: the report.html already in .markscheme is never published. The report holds every case input and output, like results.json, and is public on a public repository''s Pages site. Check that your outputs hold nothing private before you turn this on.'
     default: "false"
   badge-branch:
     description: Orphan branch that holds score.json, and results.json and index.html when published.
@@ -112,6 +112,13 @@ runs:
 
     - name: Install markscheme dependencies
       if: inputs.mode != 'publish'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+    # Mode publish runs no suite. It needs the dependencies only to render the report again from results.json.
+    - name: Install markscheme dependencies for the report
+      if: inputs.mode == 'publish' && inputs.publish-report == 'true'
       shell: bash
       working-directory: ${{ github.action_path }}
       run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
@@ -254,13 +261,19 @@ runs:
         if [ "$MS_PUBLISH_RESULTS" = "true" ] && [ -f "$results_file" ]; then
           files="$files"$'\n'"$results_file"
         fi
-        # With publish-report, report.html is pushed as index.html for GitHub Pages. It holds every case input and output.
-        report_file="$MS_WORKDIR/.markscheme/report.html"
+        # With publish-report, the report is pushed as index.html for GitHub Pages. It holds every case input and output.
+        # The report.html already in .markscheme may have been written by the agent, so it is never published: the report
+        # is rendered again from results.json, which markscheme report checks field by field and escapes.
         if [ "${MS_PUBLISH_REPORT:-false}" = "true" ]; then
-          if [ -f "$report_file" ]; then
+          if [ -f "$results_file" ]; then
+            report_file="$(mktemp -d)/report.html"
+            if ! node "$GITHUB_ACTION_PATH/src/cli.ts" report --results "$results_file" --out "$report_file" > /dev/null; then
+              echo "::error::The report could not be rendered from results.json, so nothing was published."
+              exit 1
+            fi
             files="$files"$'\n'"$report_file"
           else
-            echo "::warning::No report.html was produced, so the report was not published."
+            echo "::warning::No results.json was produced, so the report was not published."
           fi
         fi
         MS_FILES="$files" bash "$GITHUB_ACTION_PATH/scripts/publish-badge.sh"

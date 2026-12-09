@@ -1,12 +1,13 @@
 // S3: optional GitHub Pages publishing of the report. The action pushes report.html to the badge branch as index.html,
 // only on a push to the default branch, with the token in the environment and never interpolated into a script.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { renderHtmlReport } from "../src/report/index.ts";
+import type { RunResult } from "../src/types.ts";
 import { baseRun } from "./report-helpers.ts";
 
 interface Step {
@@ -48,26 +49,72 @@ describe("action.yml publish-report", () => {
     expect(Object.keys(action.outputs)).not.toContain("pages-url");
   });
 
-  it("adds the report to the file list only when asked and present", () => {
-    const run = (publishReport: string, withReport: boolean) => {
-      const dir = mkdtempSync(join(tmpdir(), "ms-pages-step-"));
-      mkdirSync(join(dir, "w/.markscheme"), { recursive: true });
-      mkdirSync(join(dir, "action/scripts"), { recursive: true });
-      writeFileSync(join(dir, "w/.markscheme/score.json"), "{}");
-      if (withReport) writeFileSync(join(dir, "w/.markscheme/report.html"), "<html>");
-      writeFileSync(join(dir, "action/scripts/publish-badge.sh"), `printf '%s' "$MS_FILES" > "${join(dir, "files")}"\n`);
-      const r = spawnSync("bash", ["-c", publishStep.run as string], {
-        cwd: dir,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH, MS_WORKDIR: "w", MS_PUBLISH_RESULTS: "false", MS_PUBLISH_REPORT: publishReport, GITHUB_ACTION_PATH: join(dir, "action") },
-      });
-      return { stdout: r.stdout, files: readFileSync(join(dir, "files"), "utf8").split("\n") };
+  /**
+   * Runs the "Publish badge" script with the real CLI (action/src links to src) and a stand-in publish-badge.sh that
+   * records the files it was given and the report it would publish.
+   */
+  function runStep(publishReport: string, files: Record<string, string>) {
+    const dir = mkdtempSync(join(tmpdir(), "ms-pages-step-"));
+    mkdirSync(join(dir, "w/.markscheme"), { recursive: true });
+    mkdirSync(join(dir, "action/scripts"), { recursive: true });
+    symlinkSync(new URL("src", root).pathname, join(dir, "action/src"));
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, "w/.markscheme", name), content);
+    writeFileSync(
+      join(dir, "action/scripts/publish-badge.sh"),
+      `printf '%s' "$MS_FILES" > "${join(dir, "files")}"\nreport="$(printf '%s' "$MS_FILES" | grep 'report.html$' || true)"\nif [ -n "$report" ]; then cp "$report" "${join(dir, "published.html")}"; fi\n`,
+    );
+    const r = spawnSync("bash", ["-c", publishStep.run as string], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, MS_WORKDIR: "w", MS_PUBLISH_RESULTS: "false", MS_PUBLISH_REPORT: publishReport, GITHUB_ACTION_PATH: join(dir, "action") },
+    });
+    const published = join(dir, "published.html");
+    return {
+      status: r.status,
+      stdout: r.stdout,
+      files: existsSync(join(dir, "files")) ? readFileSync(join(dir, "files"), "utf8").split("\n") : [],
+      report: existsSync(published) ? readFileSync(published, "utf8") : undefined,
     };
-    expect(run("false", true).files).toEqual(["w/.markscheme/score.json"]);
-    expect(run("true", true).files).toEqual(["w/.markscheme/score.json", "w/.markscheme/report.html"]);
-    const missing = run("true", false);
-    expect(missing.files).toEqual(["w/.markscheme/score.json"]);
-    expect(missing.stdout).toContain("::warning::No report.html was produced");
+  }
+
+  const FORGED = "<!DOCTYPE html><html><body><img src=x onerror=alert(1)></body></html>";
+  const RESULTS = JSON.stringify(baseRun({ suite: "regenerated suite" }));
+
+  it("publishes no report unless asked", () => {
+    const r = runStep("false", { "score.json": "{}", "results.json": RESULTS, "report.html": FORGED });
+    expect(r.files).toEqual(["w/.markscheme/score.json"]);
+    expect(r.report).toBeUndefined();
+  });
+
+  it("renders the report again from results.json and never hands on the report.html it found", () => {
+    const r = runStep("true", { "score.json": "{}", "results.json": RESULTS, "report.html": FORGED });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.files[0]).toBe("w/.markscheme/score.json");
+    expect(r.files).toHaveLength(2);
+    expect(r.files[1]).toMatch(/\/report\.html$/);
+    expect(r.files[1]).not.toContain(".markscheme");
+    expect(r.report).toBe(renderHtmlReport(JSON.parse(RESULTS) as RunResult));
+  });
+
+  it("warns and publishes the rest when there is no results.json", () => {
+    const r = runStep("true", { "score.json": "{}", "report.html": FORGED });
+    expect(r.status).toBe(0);
+    expect(r.files).toEqual(["w/.markscheme/score.json"]);
+    expect(r.stdout).toContain("::warning::No results.json was produced, so the report was not published.");
+  });
+
+  it("publishes nothing when results.json cannot be rendered", () => {
+    const r = runStep("true", { "score.json": "{}", "results.json": JSON.stringify({ schema: "markscheme.run/v1" }), "report.html": FORGED });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("::error::The report could not be rendered from results.json, so nothing was published.");
+    expect(r.files).toEqual([]);
+  });
+
+  it("installs the CLI's dependencies in mode publish only when the report is wanted", () => {
+    const install = action.runs.steps.find((s) => s.name === "Install markscheme dependencies for the report") as Step;
+    expect(install.if).toBe("inputs.mode == 'publish' && inputs.publish-report == 'true'");
+    expect(install.run).toBe("npm ci --omit=dev --ignore-scripts --no-audit --no-fund");
+    expect(action.runs.steps.indexOf(install)).toBeLessThan(action.runs.steps.indexOf(publishStep));
   });
 });
 
@@ -77,6 +124,17 @@ describe("workflows", () => {
     expect(text).toContain('# publish-report: "true"');
     const wf = parse(text) as Workflow;
     expect(wf.jobs.publish?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme"))?.with).not.toHaveProperty("publish-report");
+  });
+
+  it("the v2 example publishes only when the judge job wrote its judged results", () => {
+    const wf = parse(read("examples/workflows/agent-repo-v2.yml")) as { jobs: Record<string, { if?: string; outputs?: Record<string, string>; steps: Step[] }> };
+    const judge = wf.jobs.judge;
+    const rejudge = judge?.steps.find((s) => s.with?.mode === "rejudge") as Step & { id?: string };
+    expect(rejudge.id).toBe("rejudge");
+    // judge-skipped is written with the score only once markscheme has written results, so it is empty after an early stop.
+    expect(judge?.outputs).toEqual({ "results-written": "${{ steps.rejudge.outputs.judge-skipped != '' }}" });
+    expect(action.outputs).toHaveProperty("judge-skipped");
+    expect(wf.jobs.publish?.if).toContain("needs.judge.outputs.results-written == 'true'");
   });
 
   it("self-eval publishes its own report in the job that runs no suite code", () => {

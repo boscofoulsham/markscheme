@@ -13,12 +13,15 @@
 #            scores (alpha 0.05). McNemar and a bootstrap interval are shown for information.
 #   publish  pushes to main only. The only job with write access. It runs no agent code and holds no judge key:
 #            it downloads the judged results and pushes score.json and results.json to the "badges" branch, which
-#            the next pull request compares against. A failing score is published too, so the badge is never stale.
+#            the next pull request compares against. A failing score is published too, so the badge is never stale,
+#            but only when the judge job wrote its results: if it stopped early, nothing is published.
 # The first run has no baseline, so the comparison is skipped with a warning.
 #
 # What the split does not do: results.json comes from the job that ran the agent, so a hostile agent can still
-# change its own outputs and deterministic results there. The split keeps your secrets and the badges branch out of
-# its reach. It does not make the score of an agent you do not trust a score you can trust.
+# change its own outputs and deterministic results there, and so what is published on the badges branch: the score,
+# results.json and the report. The split keeps your secrets and the token that can push out of its reach, and the
+# report is rendered again from results.json, so the agent's own report.html is never published. It does not make
+# the score of an agent you do not trust a score you can trust.
 name: Agent evals
 
 on:
@@ -58,6 +61,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # "true" once markscheme has written the judged results (judge-skipped is set only then), even when the job
+    # then fails on the threshold or the comparison. "false" if it stopped early, for example on a bad results.json.
+    outputs:
+      results-written: ${{ steps.rejudge.outputs.judge-skipped != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,7 +73,8 @@ jobs:
         with:
           name: markscheme-eval
           path: .markscheme
-      - uses: boscofoulsham/markscheme@v2
+      - id: rejudge
+        uses: boscofoulsham/markscheme@v2
         with:
           mode: rejudge
           config: markscheme.yml
@@ -85,8 +93,9 @@ jobs:
   # The only job with write access. No checkout, no agent code, no judge key.
   publish:
     needs: judge
-    # Also after a failed judge job, so a failing score is published; never when the judge job did not run.
-    if: ${{ !cancelled() && needs.judge.result != 'skipped' && github.event_name == 'push' }}
+    # Also after a judge job that failed its gates, so a failing score is published. Never when the judge job did not
+    # run, or stopped before markscheme wrote the judged results.
+    if: ${{ !cancelled() && needs.judge.result != 'skipped' && needs.judge.outputs.results-written == 'true' && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
