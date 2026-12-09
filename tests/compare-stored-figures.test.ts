@@ -199,7 +199,7 @@ describe("a forged summary cannot change the result", () => {
     const forged = await compare([baseFile, t.write("f.json", { ...cand, summary: { ...cand.summary, overall: 1 } })], ["--fail-on-regression", "any"]);
     expect(real.code).toBe(1);
     expect(forged.code).toBe(1);
-    expect(forged.err).toContain("the overall score dropped");
+    expect(forged.err).toContain("1 case kept its pass or fail but scored lower");
     expect(withoutWarnings(forged.json)).toEqual(withoutWarnings(real.json));
     expect(forged.json.warnings).toContain(`in the candidate file, summary.overall is 1, but the checks give ${cand.summary.overall}; compare uses the value recomputed from the checks`);
   });
