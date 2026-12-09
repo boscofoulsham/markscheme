@@ -38,7 +38,13 @@ Diversity of the 22 kept inputs
 Wrote 22 candidates to synth-review.yml. Review them before you copy any into markscheme.yml.
 ```
 
-The two removed inputs show a common problem: the model wrote the "ambiguous" message almost word for word like the "plain" one, so the difficulty dimension made no difference there. Add `--count 12` to see sampling instead of the full cross product.
+The two removed inputs show a common problem: the model wrote the "ambiguous" message almost word for word like the "plain" one, so the difficulty dimension made no difference there. To see sampling instead of the full cross product, run it again with a smaller count and a different output file:
+
+```text
+$ node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --count 12 --out synth-review-12.yml
+```
+
+The first run wrote `synth-review.yml`, so `--count 12` alone would stop with exit 2 because that file exists. Add `--force` to replace it instead.
 
 ## Usage
 
@@ -54,8 +60,8 @@ markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>
 | `--seed <n>` | Seed for sampling (default 1). The same file, count and seed give the same combinations. |
 | `--judge <spec>` | The model that writes the inputs, as a judge spec (default `anthropic:claude-haiku-5-5`). `MARKSCHEME_JUDGE` in the environment overrides it, as for every command. |
 | `--dedupe <t>` | Similarity at or above which a later input is removed, above 0 and at most 1 (default 0.8). |
-| `--out <file>` | The review file (default `synth-review.yml`). Any file named `markscheme.yml` or `markscheme.yaml`, in any case, is refused, and so is the dimensions file. |
-| `--force` | Replace `--out` if it exists. A symbolic link is never replaced. |
+| `--out <file>` | The review file (default `synth-review.yml`). A missing parent folder is created before any model call. Any file named `markscheme.yml` or `markscheme.yaml`, in any case, is refused, and so is the dimensions file. |
+| `--force` | Replace `--out` if it exists. A symbolic link is never replaced, and neither is a file with a top-level `cases:` key (a suite), unless it is an earlier synth review file (`schema: markscheme.synth/v1`). |
 | `--json` | Print the report as JSON (`markscheme.synth-report/v1`) instead of text. |
 
 Exit codes: 0 when the review file is written, 1 when it is written but some generation calls failed, 2 for a usage or file error. Skipped generation (no judge) is not a failure: it exits 0.
@@ -96,11 +102,13 @@ The coverage report gives the count of each value and how many of the possible v
 
 ## Generation
 
-synth asks the model for one input per combination through the same judge adapters as the rest of markscheme (`anthropic`, `openai-compatible`, `claude-cli` and `mock`). The combination, with its descriptions and the `context`, is sent as material, which every adapter escapes and marks as data. The answer must be JSON of the form `{"input": "..."}`. Calls run four at a time and are not cached. The adapters ask for temperature 0, so variety comes from the combinations, not from sampling the model.
+synth asks the model for one input per combination through the same judge adapters as the rest of markscheme (`anthropic`, `openai-compatible`, `claude-cli` and `mock`). The combination, with its descriptions and the `context`, is sent as material, which every adapter escapes and marks as data. The answer must be JSON of the form `{"input": "..."}`. Calls run four at a time and are not cached. The `anthropic` and `openai-compatible` adapters ask for temperature 0, and the `claude-cli` adapter sets no temperature, so variety comes mainly from the combinations. Do not expect identical output from run to run with `claude-cli`.
 
+- synth reuses the judge module as it is, so the model is told "You are an evaluation judge" even though it is writing inputs. The task instructions that follow explain what to do, but the preamble is a known mismatch and may colour the output. Read the inputs with that in mind.
+- synth has only been run against a mock judge (`mock:examples/synth/fixture.json`). It has not been tried against a live model, so the quality of real generated inputs is untested.
 - With `--judge none`, or with no API key for the chosen judge, no call is made. Every combination is still written, with an empty input and the comment `generation skipped: no judge`, so you can write the inputs yourself.
 - A failed call leaves that input empty, with a comment, and lists the reason under `failures:` at the end of the file.
-- Generated text is untrusted. Control characters and invisible formatting characters (zero-width, bidirectional and tag characters) are removed, inputs are cut to 2000 characters (the file then says so), and the text is only ever stored as YAML data. The terminal report shows ids and counts, never the generated text.
+- Generated text is untrusted. Control characters, invisible formatting characters (zero-width, bidirectional and tag characters) and line separators are removed, inputs are cut to 2000 characters (the file then says so), and the text is only ever stored as YAML data. The terminal report shows ids and counts, never the generated text.
 
 ### Mock fixtures
 

@@ -13,7 +13,7 @@ import { synthesise } from "./pipeline.ts";
 import type { SynthResult } from "./pipeline.ts";
 import { renderTextReport, toJsonReport } from "./report.ts";
 import type { ReportContext } from "./report.ts";
-import { DEFAULT_REVIEW_FILE, renderReviewFile, reviewTargetProblem, writeReviewFile } from "./review-file.ts";
+import { DEFAULT_REVIEW_FILE, ensureReviewFolder, renderReviewFile, reviewTargetProblem, writeReviewFile } from "./review-file.ts";
 import { countProblem, minimumCount } from "./sample.ts";
 
 export const DEFAULT_COUNT = 30;
@@ -147,6 +147,8 @@ export async function cmdSynth(args: string[], io: CliIo): Promise<number> {
   checkCount(spec, opts.count);
   const problem = await reviewTargetProblem(opts.outPath, opts.force, [opts.dimensionsPath]);
   if (problem !== undefined) throw new UsageError(problem);
+  const folderProblem = await ensureReviewFolder(opts.outPath);
+  if (folderProblem !== undefined) throw new UsageError(folderProblem);
   const judge = buildJudge(opts.judgeSpec, io);
 
   const result = await synthesise(spec, judge, { count: opts.count, seed: opts.seed, dedupeThreshold: opts.dedupe });

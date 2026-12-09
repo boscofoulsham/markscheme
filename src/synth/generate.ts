@@ -6,6 +6,7 @@
 
 import type { Judge, JsonSchema } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
+import { stripUnsafeChars } from "../util/text.ts";
 import type { Dimension, DimensionsSpec } from "./dimensions.ts";
 import type { Tuple } from "./sample.ts";
 
@@ -61,13 +62,9 @@ export function generationMaterial(spec: DimensionsSpec, tuple: Tuple): string {
   return lines.join("\n");
 }
 
-// Control characters except tab and newline, and format characters (zero-width, bidirectional and tag characters,
-// which can hide or reorder text in a terminal or editor). The zero-width joiner stays, as emoji need it.
-const UNSAFE_CHARS = /(?![\n\t\u200D])[\p{Cc}\p{Cf}]/gu;
-
 /** Removes unsafe characters, normalises line endings and trims. */
 export function cleanText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(UNSAFE_CHARS, "").trim();
+  return stripUnsafeChars(text.replace(/\r\n?/g, "\n")).trim();
 }
 
 /** Cleans a generated input and cuts it to `limit` characters (never splitting a surrogate pair). */
