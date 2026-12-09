@@ -19,7 +19,6 @@ export { createMockJudge, loadMockFixture } from "./mock.ts";
 /** Environment variable that overrides any configured judge spec. */
 export const JUDGE_ENV_VAR = "MARKSCHEME_JUDGE";
 export const DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5";
-export const DEFAULT_ESCALATION_SPEC = "anthropic:claude-sonnet-5-5";
 
 export interface CreateJudgeOptions {
   /** Directory for the disk cache. No caching when undefined. */
