@@ -1,7 +1,7 @@
 // Reading and writing labels.jsonl. Labels are untrusted files: every line is validated, and writes are atomic.
 
 import { randomBytes } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { UsageError } from "../errors.ts";
 import type { LabelRecord } from "../types.ts";
@@ -63,10 +63,39 @@ export async function readLabels(path: string, mustExist: boolean): Promise<Labe
   return parseLabels(text, path);
 }
 
-/** Rewrites the whole file: writes a temporary file beside it, then renames it over the original. */
+/** Mode for a labels file that does not exist yet: labels hold agent inputs and outputs, so only the owner reads them. */
+export const NEW_LABELS_MODE = 0o600;
+
+/** Permission bits of an existing file, or the default for a new one. */
+async function modeFor(path: string): Promise<number> {
+  try {
+    return (await stat(path)).mode & 0o777;
+  } catch {
+    return NEW_LABELS_MODE;
+  }
+}
+
+/**
+ * Rewrites the whole file: writes a new temporary file beside it (never an existing one), then renames it over
+ * the original. The file keeps its permissions (0600 when new), and the temporary file is removed if anything fails.
+ */
 export async function writeLabels(path: string, records: readonly LabelRecord[]): Promise<void> {
   const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   const body = records.map((r) => JSON.stringify(r)).join("\n");
-  await writeFile(tmp, body === "" ? "" : `${body}\n`, "utf8");
-  await rename(tmp, path);
+  const mode = await modeFor(path);
+  try {
+    // "wx" fails if the name is taken, so a file planted at the temporary name is never written to.
+    await writeFile(tmp, body === "" ? "" : `${body}\n`, { encoding: "utf8", flag: "wx", mode });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") await rm(tmp, { force: true });
+    throw err;
+  }
+  try {
+    // writeFile's mode is filtered by the umask; set it exactly so a rewrite never widens or narrows access.
+    await chmod(tmp, mode);
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
 }

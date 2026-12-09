@@ -9,6 +9,12 @@ import { renderHtmlReport } from "./index.ts";
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
+// Every field the renderer reads is checked here, numbers as numbers, so a crafted results file is refused
+// with a clear message instead of reaching the HTML. Unknown keys are allowed (looseObject) for forward compatibility.
+
+const nullableNumber = z.number().nullable();
+const interval = z.looseObject({ lo: z.number(), hi: z.number() });
+
 const check = z.looseObject({
   id: z.string(),
   kind: z.string(),
@@ -16,6 +22,40 @@ const check = z.looseObject({
   score: z.number(),
   judged: z.boolean(),
   message: z.string(),
+  location: z.looseObject({ file: z.string(), line: z.number(), column: z.number().optional() }).optional(),
+});
+
+const usage = z.looseObject({
+  llmCalls: z.number(),
+  toolCalls: z.number(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  costUsd: nullableNumber,
+  latencyMs: z.number(),
+  unpricedModels: z.array(z.string()).optional(),
+});
+
+const attempt = z.looseObject({
+  attempt: z.number(),
+  output: z.string(),
+  exitCode: nullableNumber,
+  durationMs: z.number(),
+  score: nullableNumber,
+  passed: z.boolean().nullable(),
+  usage: usage.optional(),
+  traceFiles: z.array(z.string()).optional(),
+});
+
+const caseReliability = z.looseObject({
+  n: z.number(),
+  passes: z.number(),
+  passRate: z.number(),
+  wilson: interval,
+  k: z.number(),
+  passAtK: z.number(),
+  passHatK: z.number(),
+  meanScore: nullableNumber,
+  scoreVariance: nullableNumber,
 });
 
 const caseResult = z.looseObject({
@@ -25,9 +65,33 @@ const caseResult = z.looseObject({
   durationMs: z.number(),
   checks: z.array(check),
   input: z.string().optional(),
+  attempts: z.array(attempt).optional(),
+  reliability: caseReliability.optional(),
+  usage: usage.optional(),
+  traceFiles: z.array(z.string()).optional(),
 });
 
-const nullableNumber = z.number().nullable();
+const suiteReliability = z.looseObject({
+  k: z.number(),
+  cases: z.number(),
+  passAtK: z.number(),
+  passHatK: z.number(),
+  passRate: z.number(),
+  wilson: interval,
+  meanScore: nullableNumber,
+  scoreVariance: nullableNumber,
+  usage,
+  perAttempt: z.looseObject({ costUsd: nullableNumber, latencyMs: z.number(), inputTokens: z.number(), outputTokens: z.number() }),
+});
+
+const retrieval = z.looseObject({
+  checks: z.number(),
+  errored: z.number(),
+  k: nullableNumber,
+  recall_at_k: z.number(),
+  mrr: z.number(),
+  ndcg_at_k: z.number(),
+});
 
 const runSchema = z.looseObject({
   schema: z.literal("markscheme.run/v1"),
@@ -47,6 +111,8 @@ const runSchema = z.looseObject({
     judgeSkipped: z.number(),
   }),
   cases: z.array(caseResult),
+  retrieval: retrieval.optional(),
+  reliability: suiteReliability.optional(),
 });
 
 const metrics = z.looseObject({

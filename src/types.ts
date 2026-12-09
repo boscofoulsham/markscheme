@@ -51,6 +51,12 @@ export interface JudgeRequest {
   /** JSON schema the answer must satisfy (objects use additionalProperties: false). */
   schema: JsonSchema;
   maxTokens?: number;
+  /**
+   * True when `input` is a frame built by markscheme (llm-rubric) whose untrusted parts are already
+   * HTML-escaped, so the judge wraps it without escaping it again. Absent or false: `input` is raw
+   * untrusted text and the judge escapes all of it.
+   */
+  inputEscaped?: boolean;
 }
 
 export interface JudgeUsage {
@@ -166,7 +172,11 @@ export interface SuiteConfig {
   judge?: string;
   /** When true, a skipped judge fails the run (use on the default branch). */
   requireJudge?: boolean;
-  run?: { command: string; timeoutMs?: number; cwd?: string };
+  /**
+   * envPassthrough (suite key run.env_passthrough): names of variables the agent may see even though they
+   * look like secrets (API keys, tokens, judge settings), which are otherwise removed from its environment.
+   */
+  run?: { command: string; timeoutMs?: number; cwd?: string; envPassthrough?: string[] };
   cases: SuiteCase[];
   /** v2: run every case k times (default 1) for reliability metrics. */
   repeat?: number;
@@ -215,8 +225,12 @@ export interface AttemptResult {
   durationMs: number;
   /** Mean score of this attempt's non-skipped checks (errors count 0); null if none ran. */
   score: number | null;
-  /** True when every non-skipped check passed and at least one ran. */
-  passed: boolean;
+  /**
+   * True when every non-skipped check passed and at least one ran; false when a check failed or errored.
+   * null when no check ran (all were skipped, for example judged checks with no judge): such an attempt is
+   * neither a pass nor a fail, and reliability and comparison leave it out.
+   */
+  passed: boolean | null;
   usage?: Usage;
   traceFiles?: string[];
 }

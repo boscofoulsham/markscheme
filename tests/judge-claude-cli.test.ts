@@ -81,7 +81,10 @@ describe("claude-cli judge", () => {
     expect(argv).toEqual(expect.arrayContaining(["-p", "--no-session-persistence"]));
     expect(argv[argv.indexOf("--output-format") + 1]).toBe("json");
     expect(JSON.parse(argv[argv.indexOf("--json-schema") + 1] as string)).toEqual(schema);
-    expect(argv[argv.indexOf("--system-prompt") + 1]).toContain("Decide if the claim is supported.");
+    // The system prompt goes in a private file, never on argv.
+    expect(argv).not.toContain("--system-prompt");
+    expect(argv[argv.indexOf("--system-prompt-file") + 1]).toMatch(/system-prompt\.txt$/);
+    expect(argv.join(" ")).not.toContain("Decide if the claim is supported.");
     expect(argv[argv.indexOf("--tools") + 1]).toBe("");
     expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("dontAsk");
     expect(argv[argv.indexOf("--model") + 1]).toBe("claude-haiku-5-5");

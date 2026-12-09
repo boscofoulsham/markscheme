@@ -162,7 +162,7 @@ export function createAnthropicJudge(opts: AnthropicJudgeOptions): Judge {
         max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
         temperature: 0,
         system: buildSystemPrompt(req.rubric),
-        messages: [{ role: "user", content: wrapMaterial(req.input) }],
+        messages: [{ role: "user", content: wrapMaterial(req.input, req.inputEscaped === true) }],
         output_config: { format: { type: "json_schema", schema: req.schema } },
       };
       const headers = {

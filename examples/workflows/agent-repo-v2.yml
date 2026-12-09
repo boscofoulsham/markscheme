@@ -4,7 +4,8 @@
 # What it does:
 #   - On pull requests it runs every case 3 times, then compares the result with the last run on the main branch
 #     and fails the job only when the candidate is significantly worse (McNemar or paired bootstrap, alpha 0.05).
-#   - On pushes to main it runs the suite again and publishes score.json and results.json to the "badges" branch.
+#   - On pushes to main it runs the suite again and publishes score.json and (with publish-results) results.json
+#     to the "badges" branch.
 #     The next pull request compares against that results.json.
 # The first run has no baseline, so the comparison is skipped with a warning.
 name: Agent evals
@@ -61,5 +62,8 @@ jobs:
           # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
           require-judge: "true"
           publish-badge: "true"
+          # Also publish results.json (every case input and output) so pull requests can compare against it.
+          # It is readable by anyone who can read the repository; secret values from the environment are redacted.
+          publish-results: "true"
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

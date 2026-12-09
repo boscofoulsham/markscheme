@@ -1,4 +1,6 @@
 // Disk cache for judge answers. Only successful answers are stored; a hit returns cached: true.
+// A cached answer is trusted as it is, so the cache folder must not be writable by anything being judged.
+// markscheme run uses no cache unless --judge-cache names one; calibrate, copy and weekly (no agent runs) do.
 
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -22,15 +24,18 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** Cache key: sha256 over model, rubric id, rubric hash, input hash, schema and harness version. */
+/**
+ * Cache key: sha256 over model, rubric id, rubric hash, input hash, schema and harness version, plus a marker
+ * when the input is a pre-escaped frame (it is then sent without a second escape, so the prompt differs).
+ */
 export function cacheKey(
   model: string,
-  req: { rubricId: string; rubric: string; input: string; schema: JsonSchema },
+  req: { rubricId: string; rubric: string; input: string; schema: JsonSchema; inputEscaped?: boolean },
   harnessVersion: string = HARNESS_VERSION,
 ): string {
-  return sha256(
-    stableStringify([model, req.rubricId, sha256(req.rubric), sha256(req.input), stableStringify(req.schema), harnessVersion]),
-  );
+  const parts: unknown[] = [model, req.rubricId, sha256(req.rubric), sha256(req.input), stableStringify(req.schema), harnessVersion];
+  if (req.inputEscaped === true) parts.push("input-escaped");
+  return sha256(stableStringify(parts));
 }
 
 interface CacheEntry {
@@ -40,10 +45,12 @@ interface CacheEntry {
   response: { status: "ok"; output: unknown; model: string; usage?: JudgeUsage };
 }
 
-async function readEntry(file: string): Promise<CacheEntry | undefined> {
+/** Reads an entry, or undefined when it is missing, corrupt or written for another rubric or harness version. */
+async function readEntry(file: string, rubricId: string): Promise<CacheEntry | undefined> {
   try {
     const entry = JSON.parse(await readFile(file, "utf8")) as CacheEntry;
-    if (entry?.response?.status === "ok" && typeof entry.response.model === "string") return entry;
+    const matches = entry?.harnessVersion === HARNESS_VERSION && entry.rubricId === rubricId;
+    if (matches && entry.response?.status === "ok" && typeof entry.response.model === "string") return entry;
   } catch {
     // Missing or corrupt entry: treat as a miss.
   }
@@ -65,7 +72,7 @@ export function withCache(judge: Judge, cacheDir: string | undefined, scope: str
       if (!judge.available()) return judge.judge<T>(req);
       const key = cacheKey(scope, req);
       const file = join(cacheDir, `${key}.json`);
-      const hit = await readEntry(file);
+      const hit = await readEntry(file, req.rubricId);
       if (hit) {
         const { output, model, usage } = hit.response;
         return { status: "ok", output: output as T, model, cached: true, ...(usage ? { usage } : {}) };

@@ -1,8 +1,13 @@
 // Judge that runs the Claude Code CLI headless ("claude -p"), so people with a Claude subscription
-// and no API key can still use a judge. Meant for local use. The material goes in on stdin, never argv.
+// and no API key can still use a judge. Meant for local use. Nothing untrusted goes on argv: the material
+// goes in on stdin, and the system prompt (which can hold few-shot agent outputs) goes in a private file.
+// Each call runs in a fresh temporary folder with no tools, no MCP servers, no settings files and no
+// CLAUDE.md, and a timeout kills the whole process group.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Judge, JudgeRequest, JudgeResponse, JudgeUsage } from "../types.ts";
 import { buildSystemPrompt, validateAgainstSchema, wrapMaterial } from "./prompt.ts";
@@ -51,14 +56,22 @@ export function claudeBinaryAvailable(env: Env = process.env): boolean {
   return dirs.some((dir) => extensions.some((ext) => isExecutableFile(join(dir, bin + ext))));
 }
 
-/** Argument array for the CLI. The untrusted material is deliberately absent: it goes on stdin. */
+/**
+ * Argument array for the CLI, without the system prompt (the judge adds --system-prompt-file) and without the
+ * material (it goes on stdin). The flags turn off tools, MCP servers (--strict-mcp-config with no --mcp-config),
+ * settings files and their hooks (--setting-sources ""), CLAUDE.md, skills and plugins (--safe-mode) and slash
+ * commands. Only the schema, which markscheme writes, is on argv.
+ */
 export function buildClaudeArgs(req: JudgeRequest, model: string | undefined, env: Env): string[] {
   const args = [
     "-p",
     "--output-format", "json",
     "--json-schema", JSON.stringify(req.schema),
-    "--system-prompt", buildSystemPrompt(req.rubric),
     "--tools", "",
+    "--strict-mcp-config",
+    "--setting-sources", "",
+    "--safe-mode",
+    "--disable-slash-commands",
     "--no-session-persistence",
     "--permission-mode", "dontAsk",
   ];
@@ -78,9 +91,34 @@ function definedOnly(env: Env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined));
 }
 
-function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: Env): Promise<RunResult> {
+/** Kills the child and everything it started: the whole process group on POSIX, the child itself on Windows. */
+function killGroup(child: ChildProcess): void {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      // The group is already gone; fall back to the direct child.
+    }
+  }
+  child.kill("SIGKILL");
+}
+
+function startErrorResult(err: NodeJS.ErrnoException): RunResult {
+  return err.code === "ENOENT" ? { kind: "not-found" } : { kind: "failed", reason: `claude CLI could not be started (${err.code ?? "unknown error"})` };
+}
+
+function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: Env, cwd: string): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { shell: false, env: definedOnly(env), stdio: ["pipe", "pipe", "ignore"] });
+    let child: ChildProcess & { stdout: NonNullable<ChildProcess["stdout"]>; stdin: NonNullable<ChildProcess["stdin"]> };
+    try {
+      // detached gives the CLI its own process group, so a timeout can stop anything it started too.
+      child = spawn(bin, args, { shell: false, cwd, env: definedOnly(env), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
+    } catch (err) {
+      // spawn throws synchronously for some failures (for example E2BIG); report them like any other start failure.
+      resolve(startErrorResult(err as NodeJS.ErrnoException));
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
@@ -91,21 +129,19 @@ function run(bin: string, args: string[], stdin: string, timeoutMs: number, env:
       resolve(result);
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      killGroup(child);
       finish({ kind: "timeout" });
     }, timeoutMs);
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_STDOUT_BYTES) {
-        child.kill("SIGKILL");
+        killGroup(child);
         finish({ kind: "failed", reason: "claude CLI output was too large" });
         return;
       }
       chunks.push(chunk);
     });
-    child.on("error", (err: NodeJS.ErrnoException) => {
-      finish(err.code === "ENOENT" ? { kind: "not-found" } : { kind: "failed", reason: `claude CLI could not be started (${err.code ?? "unknown error"})` });
-    });
+    child.on("error", (err: NodeJS.ErrnoException) => finish(startErrorResult(err)));
     child.on("close", (code) => finish({ kind: "exited", code, stdout: Buffer.concat(chunks).toString("utf8") }));
     // A process that exits early closes stdin; that surfaces through the exit code, not here.
     child.stdin.on("error", () => {});
@@ -153,6 +189,30 @@ function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model:
   return { status: "ok", output: checked.value as T, model: modelOf(result, model), cached: false, ...(usage ? { usage } : {}) };
 }
 
+/**
+ * Runs one judgement in a fresh private folder (mode 0700 from mkdtemp) that holds the system prompt in a 0600
+ * file. The CLI runs with that folder as its working directory, so no project settings or CLAUDE.md are found.
+ * The folder is removed afterwards, whatever happened.
+ */
+async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, env: Env, timeoutMs: number): Promise<RunResult> {
+  let dir: string;
+  try {
+    dir = await mkdtemp(join(tmpdir(), "markscheme-judge-"));
+  } catch (err) {
+    return { kind: "failed", reason: `could not create a temporary folder for the claude CLI (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
+  }
+  try {
+    const promptFile = join(dir, "system-prompt.txt");
+    await writeFile(promptFile, buildSystemPrompt(req.rubric), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const args = [...buildClaudeArgs(req, model, env), "--system-prompt-file", promptFile];
+    return await run(binaryName(env), args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, env, dir);
+  } catch (err) {
+    return { kind: "failed", reason: `could not prepare the claude CLI call (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** Judge backed by the Claude Code CLI. Its id is "claude-cli:<model>", or "claude-cli:default". */
 export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
   const env = opts.env ?? process.env;
@@ -161,7 +221,7 @@ export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
     id: `claude-cli:${opts.model ?? "default"}`,
     available: () => claudeBinaryAvailable(env),
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
-      const ran = await run(binaryName(env), buildClaudeArgs(req, opts.model, env), wrapMaterial(req.input), timeoutMs, env);
+      const ran = await runInPrivateFolder(req, opts.model, env, timeoutMs);
       switch (ran.kind) {
         case "not-found": return { status: "skipped", reason: NOT_FOUND };
         case "timeout": return { status: "error", reason: `claude CLI timed out after ${Math.round(timeoutMs / 1000)} s` };

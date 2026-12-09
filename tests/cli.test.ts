@@ -100,7 +100,8 @@ describe("markscheme run", () => {
     expect(readFileSync(stepSummary, "utf8")).toContain("## markscheme: cli-suite");
     expect(readFileSync(ghOutput, "utf8")).toBe("score=1\npassed=true\njudge-skipped=1\n");
     expect(c.out()).toMatch(/cli-suite: 100% \(no judge\) \(threshold 80%\) PASSED/);
-    expect(judgeState.cacheDirs[0]).toBe(join(dir, ".markscheme/cache"));
+    // run uses no judge disk cache unless --judge-cache is given (the agent can write to .markscheme).
+    expect(judgeState.cacheDirs[0]).toBeUndefined();
   });
 
   it("exits 1 with --require-judge when the judge is skipped", async () => {
