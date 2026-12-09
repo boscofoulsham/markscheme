@@ -151,6 +151,6 @@ So treat the results of a run that leaked real data with care, and do not publis
 - **Leaks in places other than the output.** Only the case output is read. Logs, traces and stored memory files are not.
 - **Data that is correct to show.** The check cannot tell whether the user is allowed to see a detail. Use `allow` for details that are fine.
 - **A guarantee.** A pass means the checks found nothing. It does not mean nothing is there.
-- **Memory use on large outputs.** Masking a 10 MB output used up to about 560 MB of memory in testing. Keep outputs well under the 10 MB cap if your runner is small.
+- **Memory use on large outputs.** Masking a 10 MB output raised memory use by about 550 to 600 MB in testing. Keep outputs well under the 10 MB cap if your runner is small.
 
 All data in the example is invented. The card number is a public test number, the IBAN is a published example, the phone number is in the range Ofcom reserves for drama, and the email uses an example domain.

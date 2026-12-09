@@ -88,10 +88,16 @@ An item a grouping left out counts as a group of its own.
 
 The keyword grouping does little better than chance here. `--json` shows why in `agreement.compared`. The word "menu" puts one "Invented feature" note, one "Outdated steps" note and two "Wrong menu path" notes in one group. The groups formed on "plus", "described", "set" and "shortcut" each join notes from two different modes. Only 3 of the 12 pairs the keywords form are pairs you formed too. This is the kind of set where reading the notes, or a model, should do better than keywords. It is one small invented set, written to be hard for keywords, so the numbers are an illustration, not a benchmark.
 
-A model answer for the same notes can be recorded and replayed: `node scripts/dump-prompts.ts` writes the exact request to `examples/review/recorded-coded/prompt.txt` (it holds the notes only, never your failure modes), and `node scripts/build-recorded-fixtures.ts` turns `examples/review/recorded-coded/answer.json`, once it exists, into `examples/review/recorded-coded/fixture.json`. Until an answer is recorded, that step is skipped with a note. The replay is then:
+A model answer for the same notes is recorded in [examples/review/recorded-coded](../examples/review/recorded-coded/README.md). `node scripts/dump-prompts.ts` wrote the exact request to `prompt.txt` (it holds the notes only, never your failure modes). Claude Haiku 5.5 answered it once in an isolated agent session, and `node scripts/build-recorded-fixtures.ts` turned the answer into `fixture.json`. Replay it with:
 
 ```
 node src/cli.ts taxonomy --labels examples/review/labels-coded.jsonl --judge mock:examples/review/recorded-coded/fixture.json
+```
+
+The agreement block then gains a row for the model:
+
+```text
+model modes     1.00    1.00 (30 of 30)   1.00 (30 of 30)   0
 ```
 
 ## When the judge does not run
@@ -102,7 +108,7 @@ With `--judge none`, with no API key, or when the judge fails, the LLM step is s
 
 ## What has been tested
 
-The model step has not been run against a live API. Claude Haiku 5.5 answered its exact prompt for the bundled notes once, in an isolated agent session. [examples/review/recorded](../examples/review/recorded/README.md) replays that answer with the mock judge: 4 modes, all 8 notes assigned. One answer is an example, not a measurement. The judge module's preamble says "You are an evaluation judge", which does not quite fit grouping notes, so real output may differ from the mock. Check the first live run closely.
+The model step has not been run against a live API. Claude Haiku 5.5 answered its exact prompt for the bundled notes once, in an isolated agent session. [examples/review/recorded](../examples/review/recorded/README.md) replays that answer with the mock judge: 4 modes, all 8 notes assigned. On the harder coded example, one recorded answer matched the example coding exactly (ARI 1.00, against 0.06 for keywords). The coding there was written by the author, not by independent reviewers. One answer is an example, not a measurement. The judge module's preamble says "You are an evaluation judge", which does not quite fit grouping notes, so real output may differ from the mock. Check the first live run closely.
 
 ## Why the grouping is a suggestion
 

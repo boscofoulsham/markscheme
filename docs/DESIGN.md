@@ -293,6 +293,18 @@ The lead wrote the contracts first: `src/types.ts`, `src/config.ts`, `src/cli.ts
 
 After integration, fresh reviewers run in this order: rubric review (Opus), a statistics correctness review (Opus) and a quick-start dry run (Sonnet).
 
+v2.1 was built the same way, on its own branch, after v2 passed its review:
+
+| Builder | Owns | Model |
+|---|---|---|
+| synth | `src/synth/*`, `examples/synth/` | Opus |
+| memory pack | `src/assertions/memory.ts`, the masking step in `src/runner.ts`, `examples/memory-pack/` | Sonnet, then Opus for the hardening rounds |
+| Pages report | `scripts/publish-badge.sh`, the publish step in `action.yml`, `src/report/` header | Sonnet, then Opus |
+| axial coding | `src/review/axial.ts`, `src/review/taxonomy.ts`, `src/stats/partition.ts` | Sonnet, then Opus for the agreement measure |
+| recorded runs | `scripts/dump-prompts.ts`, `scripts/build-recorded-fixtures.ts`, `examples/*/recorded*/` | Opus; answers from Claude Haiku 5.5 agent sessions |
+
+v2.1 went through four fresh rubric reviews and four quick-start dry runs before it passed.
+
 ### 7.11 Security model
 
 The agent under test is untrusted. So is everything it produces: stdout, trace files, files it writes, and anything it can change in its working tree. Labels, results files and calibration files read back from disk are untrusted input too. The person running markscheme, the suite file and markscheme itself are trusted.
