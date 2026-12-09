@@ -2,7 +2,7 @@
 // markscheme command line. Runs under Node >= 22.18 with native type stripping, so only erasable
 // TypeScript syntax is used here. Other loops (judge, handbacks, copy) are imported lazily.
 
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -302,6 +302,9 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
+/** Files writeResults derives from results.json. */
+const DERIVED_FILES = ["score.json", "summary.md", "report.html"] as const;
+
 async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({
     args,
@@ -318,12 +321,15 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
     allowPositionals: false,
   });
   if (!values.results) throw new UsageError("rejudge needs --results <results.json>");
+  // The out folder may hold the score, summary and report of the run that the agent's job wrote. Remove them first,
+  // so a rejudge that stops early (for example on tampered results) leaves nothing that could be published as judged.
+  const outDir = resolve(io.cwd, values.out);
+  for (const name of DERIVED_FILES) rmSync(join(outDir, name), { force: true });
   const { loadResults, rejudgeRun } = await import("./rejudge/index.ts");
   const { loadCalibrationGate } = await import("./assertions/rubric.ts");
   const run = loadResults(resolve(io.cwd, values.results), values.results);
   const configPath = resolve(io.cwd, values.config);
   const config = await loadSuite(configPath);
-  const outDir = resolve(io.cwd, values.out);
   const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
   const requireJudge = values["require-judge"] || config.requireJudge === true;
