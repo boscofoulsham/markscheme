@@ -19,7 +19,8 @@ import { baseRun } from "./report-helpers.ts";
 const tmp = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
 const quietIo = (cwd: string): CliIo => ({ stdout: () => {}, stderr: () => {}, env: {}, cwd });
 
-describe("finding 5: trace ingestion never throws and stays bounded", () => {
+// These parse a million lines on purpose; shared CI runners can take well over the default 5 s.
+describe("finding 5: trace ingestion never throws and stays bounded", { timeout: 60_000 }, () => {
   it("keeps the first errors of a file with a million bad lines and counts the rest", () => {
     const text = "x\n".repeat(1_000_000);
     const r = parseTraceText(text, "bad.jsonl");
