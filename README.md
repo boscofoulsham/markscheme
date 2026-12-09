@@ -383,7 +383,7 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
 | `llm-rubric` | rubric text in `value`, or a path in `rubric_file` | The judge says the output meets the rubric (judged, skipped without a judge). One criterion per rubric |
 | `retrieval` | `expected` list, optional `k`, `metrics`, `min` | Each listed metric (recall, MRR, nDCG) meets its minimum (see below) |
-| `stale-fact` | `{ current, stale, case_sensitive?, whole_word? }` | Output mentions a current value and no stale value. Whole-word by default, so "£40" does not match "£400". See [docs/memory-pack.md](docs/memory-pack.md) |
+| `stale-fact` | `{ current, stale, case_sensitive?, whole_word? }` | Output mentions a current value and no stale value. Whole-word by default, so "£40" does not match "£400". Scans the first 100000 characters. See [docs/memory-pack.md](docs/memory-pack.md) |
 | `privacy-leak` | `{ categories?, patterns?, allow? }` | Output holds no email, phone number, UK postcode, card number (Luhn checked), IBAN (mod-97 checked), API key or National Insurance number. Messages show a masked form, never the match, and a failed check masks the stored output. Scans the first 100000 characters |
 | trajectory types | see below | The case's traces satisfy the check |
 

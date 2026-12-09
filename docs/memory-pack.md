@@ -109,7 +109,7 @@ A match shorter than 16 characters is shown as one star per character, so only i
 
 ### What the run stores
 
-When a `privacy-leak` check on an attempt fails, or ends in an error (for example because the output was too long to scan), the runner masks that attempt before it writes `results.json`, `summary.md` and `report.html` (and the GitHub step summary). It does two things, in the output and in the message and details of every other check on the attempt, passing or failing:
+A `privacy-leak` check may fail, or end in an error (for example because the output was too long to scan). Either way, the runner masks that attempt before it writes `results.json`, `summary.md` and `report.html` (and the GitHub step summary). It does two things, in the output and in the message and details of every other check on the attempt, passing or failing:
 
 1. It replaces every match that any `privacy-leak` check on the case would report with its masked form. It reads the whole output for this, not only the first 100000 characters.
 2. It replaces with stars any piece of those matches that is 4 or more characters long, wherever it appears. Spaces, hyphens, full stops and brackets inside the piece may differ. This catches checks that quote part of a leak, such as `is-json` quoting `"wren.alder"...`, or a `regex` match of `1111 1111`.
