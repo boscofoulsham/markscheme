@@ -68,7 +68,9 @@ export function planCase(c: CaseResult, suiteCase: SuiteCase): Slot[][] {
     const assertion = suiteCase.assert[index] as Assertion;
     const expected = `case:${c.caseId}/${assertion.type}#${index}`;
     const id = splitId(check.id);
-    if (check.kind !== assertion.type || id.base !== expected) throw mismatch(`check ${j + 1} is "${check.id}", the suite expects "${expected}"`);
+    if (id.base !== expected) throw mismatch(`check ${j + 1} is "${check.id}", the suite expects "${expected}"`);
+    // The id is right but the kind is not, so name the kinds: the ids would read the same.
+    if (check.kind !== assertion.type) throw mismatch(`check ${j + 1} has kind "${check.kind}", the suite expects kind "${assertion.type}"`);
     if (id.attempt !== null && id.attempt !== attempt) throw mismatch(`check ${j + 1} is "${check.id}", but it is in the place of attempt ${attempt}`);
     (groups[attempt - 1] as Slot[]).push({ check, assertion, index, attempt });
   });

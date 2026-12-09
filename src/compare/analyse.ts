@@ -1,5 +1,7 @@
 // Compares two runs case by case and applies the statistical tests. Pure functions, no I/O.
+import { attemptScore } from "../runner.ts";
 import { mcnemar, pairedBootstrap, seededRng, signFlipTest } from "../stats/index.ts";
+import type { CheckResult } from "../types.ts";
 import type { ComparableRun } from "./load.ts";
 
 /** A score change smaller than this counts as no change. */
@@ -70,21 +72,18 @@ export interface Comparison {
 
 type RunCase = ComparableRun["cases"][number];
 
-/** Weighted mean check score as in summarise: skipped checks are left out, errors score 0, weights of 0 or less count 0. */
-function weightedCheckScore(checks: RunCase["checks"]): number | null {
-  let total = 0;
-  let weight = 0;
-  for (const k of checks) {
-    const w = k.weight > 0 ? k.weight : 0;
-    total += (k.status === "error" ? 0 : k.score) * w;
-    weight += w;
-  }
-  return weight === 0 ? null : total / weight;
+/**
+ * A stored check in the shape the runner's scoring functions (summarise, attemptScore) take. They read only status,
+ * score, weight and judged, so the other fields are left empty. A check without judged counts as deterministic.
+ */
+export function asCheckResult(k: RunCase["checks"][number]): CheckResult {
+  return { id: "", kind: "", message: "", status: k.status, score: k.score, weight: k.weight, judged: k.judged ?? false };
 }
 
 /**
- * Case score and pass status. Several attempts use the pass rate over attempts where a check ran. Otherwise the score is the mean check
- * score weighted by check weight, as in the run summary, and the case passes when every check that ran passed.
+ * Case score and pass status. Several attempts use the pass rate over attempts where a check ran. Otherwise the
+ * runner's attemptScore gives them: the mean check score weighted by check weight, as in the run summary, and a pass
+ * when every check that ran passed.
  */
 export function caseOutcome(c: RunCase): CaseOutcome {
   if (c.attempts !== undefined && c.attempts.length > 0) {
@@ -94,9 +93,9 @@ export function caseOutcome(c: RunCase): CaseOutcome {
     const rate = scored.filter((a) => a.passed === true).length / scored.length;
     return { score: rate, passed: rate >= ATTEMPT_PASS_RATE, fromAttempts: true };
   }
-  const ran = c.checks.filter((k) => k.status !== "skipped");
-  if (ran.length === 0) return { score: null, passed: false, fromAttempts: false };
-  return { score: weightedCheckScore(ran), passed: ran.every((k) => k.status === "pass"), fromAttempts: false };
+  const { score, passed } = attemptScore(c.checks.map(asCheckResult));
+  // When no check ran, score and passed are null: the case has no score and does not pass.
+  return { score, passed: passed === true, fromAttempts: false };
 }
 
 export function classify(baseline: CaseOutcome | null, candidate: CaseOutcome | null): Change {
@@ -173,6 +172,18 @@ function warningsFor(base: ComparableRun, cand: ComparableRun, shared: number): 
   return warnings;
 }
 
+/** At most this many stored figures that differ from the checks are listed for each run; the rest are counted. */
+export const MAX_MISMATCH_WARNINGS = 10;
+
+/** One warning for each stored figure that differed from the one recomputed from the checks (see verify.ts). */
+function mismatchWarnings(run: ComparableRun, side: "baseline" | "candidate"): string[] {
+  const mismatches = run.storedMismatches ?? [];
+  const shown = mismatches.slice(0, MAX_MISMATCH_WARNINGS).map((m) => `in the ${side} file, ${m}; compare uses the value recomputed from the checks`);
+  const more = mismatches.length - shown.length;
+  if (more > 0) shown.push(`${more} more stored ${plural(more, "figure", "figures")} in the ${side} file ${plural(more, "differs", "differ")} from the checks`);
+  return shown;
+}
+
 function runReliability(run: ComparableRun): RunReliability | null {
   return run.reliability === undefined ? null : { k: run.reliability.k, passHatK: run.reliability.passHatK };
 }
@@ -237,7 +248,7 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     candidateOverall: cand.summary.overall,
     baselinePassed: cases.filter((c) => c.baseline?.passed === true).length,
     candidatePassed: cases.filter((c) => c.candidate?.passed === true).length,
-    warnings: [...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
+    warnings: [...mismatchWarnings(base, "baseline"), ...mismatchWarnings(cand, "candidate"), ...warningsFor(base, cand, both.length), ...scoringWarnings(both, scored), ...reliabilityWarnings(reliability.baseline, reliability.candidate)],
     reliability,
   };
 }

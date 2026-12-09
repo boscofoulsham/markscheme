@@ -1,12 +1,23 @@
 // Reads a results file for comparison. Only the fields the comparison uses are validated; other keys are ignored.
+// The file is untrusted, so the figures it stores are not used as given: verify.ts recomputes them from its checks.
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { UsageError } from "../errors.ts";
+import { recomputeFigures } from "./verify.ts";
 
 export const MAX_RESULTS_BYTES = 50 * 1024 * 1024;
 
-// weight is optional so hand-written files without it still load; it defaults to 1, as in the runner.
-const check = z.object({ status: z.enum(["pass", "fail", "skipped", "error"]), score: z.number().min(0).max(1), weight: z.number().default(1) });
+const check = z.object({
+  status: z.enum(["pass", "fail", "skipped", "error"]),
+  score: z.number().min(0).max(1),
+  // Optional so hand-written files without it still load; it defaults to 1, as in the runner. Never negative, as in
+  // the suite file: a negative weight could hide a failed check from the case score.
+  weight: z.number().min(0).default(1),
+  // judged and details.attempt are read only to recompute the stored figures. A file without judged counts every
+  // check as deterministic.
+  judged: z.boolean().optional(),
+  details: z.object({ attempt: z.number().int().positive().optional() }).optional(),
+});
 
 const caseSchema = z.object({
   caseId: z.string(),
@@ -19,16 +30,23 @@ const runSchema = z.object({
   schema: z.literal("markscheme.run/v1"),
   suite: z.string(),
   judge: z.object({ id: z.string().nullable() }),
-  summary: z.object({ overall: z.number().nullable(), judgeSkipped: z.number() }),
+  summary: z.object({ overall: z.number().min(0).max(1).nullable(), judgeSkipped: z.number().int().min(0) }),
   cases: z.array(caseSchema),
   // Present when the run used repeat; compare shows pass^k from it, for information.
   reliability: z.object({ k: z.number().int().positive(), passHatK: z.number().min(0).max(1) }).optional(),
 });
 
 /** The parts of a markscheme.run/v1 file that the comparison reads. */
-export type ComparableRun = z.infer<typeof runSchema>;
+export type ComparableRun = z.infer<typeof runSchema> & {
+  /** Set by loadRun: each stored figure that differed from the one recomputed from the checks. compare warns about each. */
+  storedMismatches?: string[];
+};
 
-/** Reads and validates one results file. Throws a UsageError with a short, specific message. */
+/**
+ * Reads and validates one results file, and returns it with each attempt's pass or fail, its summary and its
+ * reliability recomputed from its checks (see verify.ts), and the stored figures that differed in storedMismatches.
+ * Throws a UsageError with a short, specific message.
+ */
 export function loadRun(path: string, label: string): ComparableRun {
   let text: string;
   try {
@@ -55,5 +73,6 @@ export function loadRun(path: string, label: string): ComparableRun {
     if (seen.has(c.caseId)) throw new UsageError(`${label} file ${path} has the case id "${c.caseId}" more than once`);
     seen.add(c.caseId);
   }
-  return parsed.data;
+  const { run, mismatches } = recomputeFigures(parsed.data, `${label} file ${path}`);
+  return { ...run, storedMismatches: mismatches };
 }
