@@ -280,3 +280,32 @@ cases:
         value: "Suggested failure modes from mock:examples/review/recorded/fixture.json (8 notes sent)."
       - type: contains
         value: "Wrong menu path: 2 (25%)"
+
+  # GitHub Pages: scripts/publish-badge.sh publishes a report markscheme rendered, and refuses the same report with
+  # its skip link pointed at another site. Real pushes to a local bare repository: no network and no token.
+  - id: pages-publishes-only-markscheme-reports
+    vars:
+      cmd: |
+        d=../../.markscheme/self/pages
+        rm -rf "$d" && mkdir -p "$d/genuine" "$d/crafted" && git init --quiet --bare "$d/srv/owner/repo.git" || exit 1
+        srv="file://$(cd "$d" && pwd)/srv"
+        printf '%s' '{"schemaVersion":1,"label":"markscheme","message":"90%","color":"green"}' > "$d/score.json"
+        node ../../src/cli.ts report --results ../../examples/compare/baseline.json --out "$d/genuine/report.html" > /dev/null || exit 1
+        sed 's|<a class="skip" href="#main">|<a class="skip" href="https://evil.example/login">|' "$d/genuine/report.html" > "$d/crafted/report.html"
+        publish() {
+          MS_FILES="$(printf '%s\n%s' "$d/score.json" "$d/$1/report.html")" MS_BADGE_BRANCH=badges MS_TOKEN=not-a-token \
+            GITHUB_SERVER_URL="$srv" GITHUB_REPOSITORY=owner/repo bash ../../scripts/publish-badge.sh 2>&1
+          echo "$1 exit=$?"
+        }
+        on_branch() { git --git-dir "$d/srv/owner/repo.git" show badges:index.html | cmp -s - "$d/genuine/report.html"; }
+        publish genuine
+        on_branch && echo "the branch holds the genuine report"
+        publish crafted
+        on_branch && echo "the branch still holds the genuine report"
+    assert:
+      - type: regex
+        value: "/Published to branch badges\\.\\s+genuine exit=0\\s+the branch holds the genuine report/"
+      - type: contains
+        value: "::error::report.html is not a markscheme report (a link goes somewhere other than a section of the report"
+      - type: regex
+        value: "/so nothing was published\\.\\s+crafted exit=1\\s+the branch still holds the genuine report/"
