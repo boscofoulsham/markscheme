@@ -17,6 +17,9 @@
 #   to check several rubrics at once. A report whose test TPR or TNR is under a minimum is refused with
 #   "calibration below threshold: test TPR ... is under 0.80".
 # The deterministic checks pass, which shows the judged errors are what fails the run.
+#
+# calibration.json was made from recorded verdicts (calibrate --verdicts), not by running a judge. The gate trusts
+# such a report only with allow_recorded: true, and then every check it lets through says so in its message.
 version: 2
 name: tickly-calibration-gate
 threshold: 0.8
@@ -26,6 +29,7 @@ judge:
   require_calibration:
     min_tpr: 0.8
     min_tnr: 0.8
+    allow_recorded: true
 
 cases:
   - id: bin-retention
