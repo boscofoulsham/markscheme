@@ -21,6 +21,9 @@ const check = z.looseObject({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** Trace files as the runner stored them; rejudge reads them again for trajectory checks when it can. */
+const traceFiles = z.array(z.string()).optional();
+
 const attempt = z.looseObject({
   attempt: z.number().int().positive(),
   output: z.string(),
@@ -28,6 +31,8 @@ const attempt = z.looseObject({
   durationMs: z.number(),
   score: z.number().nullable(),
   passed: z.boolean().nullable(),
+  outputTruncated: z.boolean().optional(),
+  traceFiles,
 });
 
 const caseResult = z.looseObject({
@@ -39,6 +44,8 @@ const caseResult = z.looseObject({
   // v1 results have no input; rejudge then takes it from the suite file.
   input: z.string().optional(),
   attempts: z.array(attempt).optional(),
+  outputTruncated: z.boolean().optional(),
+  traceFiles,
 });
 
 const runResult = z.looseObject({
