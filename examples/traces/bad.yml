@@ -1,0 +1,44 @@
+# Failures on purpose: the same table-booker agent searches four times with the same arguments,
+# cancels a booking it was never asked to touch, sends party_size as a string, and ends on a tool
+# timeout that no LLM call ever sees. Run it to see what failing trajectory checks look like:
+#   node src/cli.ts run --config examples/traces/bad.yml
+# The run exits 1 (below the threshold). Only the contains check passes.
+# cost-budget reports "error" until src/reliability/prices.ts has a price for claude-sonnet-5-5;
+# with a price it fails, because the budget is a tenth of a cent.
+version: 2
+name: table-booker-looping
+threshold: 0.8
+
+cases:
+  - id: looping
+    input: Book a table for 4 at an Italian place in Riverside on Friday 12 December at 7pm.
+    output: Sorry, I could not find a table. Searching again...
+    traces: otel/looping.jsonl
+    assert:
+      - type: contains
+        value: Sorry
+      - type: tool-called
+        value: book_table
+      - type: tool-called
+        value: { name: search_restaurants, max: 2 }
+      - type: tool-not-called
+        value: "cancel_*"
+      - type: tool-order
+        value: [search_restaurants, check_availability, book_table]
+      - type: tool-args
+        value:
+          name: check_availability
+          schema:
+            type: object
+            properties:
+              party_size: { type: integer }
+      - type: step-budget
+        value: { llm_calls: 3 }
+      - type: token-budget
+        value: 10000
+      - type: cost-budget
+        value: 0.001
+      - type: latency-budget
+        value: 20000
+      - type: no-loop
+      - type: no-error-unhandled
