@@ -92,7 +92,7 @@ The exit code is 1, so a pull request fails. A candidate with small, noisy chang
 
 Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. Nothing here is copied from those sources. I built markscheme with Claude Code agents working to a written design and reviewed by separate agents; [docs/DESIGN.md](docs/DESIGN.md) section 7.10 lists who built what.
 
-**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` refuses to run an untrusted judge. A judged check becomes an error if the rubric has no calibration, or a stale one (the rubric text or the judge changed). It is also an error if the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. Details are in [docs/judges.md](docs/judges.md).
+**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error if the rubric has no calibration, or a stale one (the rubric text or the judge changed). It is also an error if the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. A calibration made from recorded verdicts is refused unless the suite sets `allow_recorded: true`, because anyone can write a verdicts file. The gate reads calibration files as given, so review them like the suite file. Details are in [docs/judges.md](docs/judges.md).
 
 **2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
@@ -325,7 +325,7 @@ badge: pass_hat_k         # badge shows pass^k instead of the overall score (def
 judge:                    # a plain string such as anthropic:claude-haiku-5-5 still works
   spec: anthropic:claude-haiku-5-5
   calibration: calibration/          # a calibration.json, or a directory of them
-  require_calibration: { min_tpr: 0.8, min_tnr: 0.8 }   # or true: needs a fresh calibration, no minimums
+  require_calibration: { min_tpr: 0.8, min_tnr: 0.8 }   # or true: needs a fresh calibration, no minimums; allow_recorded: true trusts a calibration made with --verdicts
 require_judge: false      # true: a skipped judge fails the run
 run:
   command: node agent.mjs # input on stdin and in MARKSCHEME_INPUT
@@ -384,7 +384,7 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 
 ### Trajectory assertions
 
-These need traces for the case, from `traces:` or from the agent. A case with no readable traces gets an `error` with a message, never a pass. In tool names, `*` is allowed only at the end, as a prefix wildcard (`cancel_*`).
+These need traces for the case, from `traces:` or from the agent. A case with no readable traces gets an `error` with a message, never a pass. In tool names, `*` is allowed only at the end, as a prefix wildcard (`cancel_*`). Names match case-sensitively, so `cancel_*` does not match `Cancel_order`. An OTel span with `gen_ai.tool.name` but no `gen_ai.operation.name` counts as a tool call, and the check notes the missing operation name.
 
 | Type | Value | Passes when |
 |---|---|---|
@@ -558,7 +558,7 @@ markscheme --version | --help
 | Command | What it does |
 |---|---|
 | `run` | Runs a suite and writes `results.json`, `score.json`, `summary.md` and `report.html` to `--out` |
-| `rejudge` | Judges the stored outputs in a `results.json` again, then applies the threshold. Runs no agent code, so it suits a job that holds the judge key |
+| `rejudge` | Judges the stored outputs in a `results.json` again, then applies the threshold. Runs no agent code, so it suits a job that holds the judge key. It refuses a `results.json` that is missing a case, a check or an attempt of the suite file, or has an extra case |
 | `badge` | Prints a Shields endpoint badge for a `results.json` |
 | `report` | Renders the HTML report for a `results.json` |
 | `compare` | Compares two `results.json` files with a paired sign-flip test (McNemar and a bootstrap interval for information), and can fail on regression |
