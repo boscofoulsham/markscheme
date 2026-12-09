@@ -275,7 +275,7 @@ cases:
     vars: { cmd: "cd ../.. && node scripts/dump-prompts.ts --check; echo \"check=$?\"; node src/cli.ts synth --dimensions examples/synth/dimensions.yml --count 12 --seed 1 --judge mock:examples/synth/recorded/fixture.json --out .markscheme/self/synth-recorded.yml --force >/dev/null; echo \"synth=$?\"; diff -q .markscheme/self/synth-recorded.yml examples/synth/recorded/review.yml && echo same-review; node src/cli.ts taxonomy --labels examples/review/labels.jsonl --judge mock:examples/review/recorded/fixture.json" }
     assert:
       - type: contains
-        value: "All 13 prompt files match the code."
+        value: "All 14 prompt files match the code."
       - type: regex
         value: "/check=0\\nsynth=0\\nsame-review\\n/"
       - type: contains
@@ -311,3 +311,17 @@ cases:
         value: "::error::report.html is not a markscheme report (a link goes somewhere other than a section of the report"
       - type: regex
         value: "/so nothing was published\\.\\s+crafted exit=1\\s+the branch still holds the genuine report/"
+
+  # Axial coding measured against hand coding: keyword groups do little better than chance on the hard example,
+  # the recorded model answer matches the hand coding.
+  - id: taxonomy-agreement-with-hand-coding
+    vars: { cmd: "cd ../.. && node src/cli.ts taxonomy --labels examples/review/labels-coded.jsonl --judge mock:examples/review/recorded-coded/fixture.json; echo \"exit=$?\"" }
+    assert:
+      - type: contains
+        value: "Agreement with your failure modes (20 failed items, 5 modes)."
+      - type: regex
+        value: "/keyword groups +0\\.06 +0\\.25 \\(3 of 12\\) +0\\.10 \\(3 of 30\\) +4/"
+      - type: regex
+        value: "/model modes +1\\.00 +1\\.00 \\(30 of 30\\) +1\\.00 \\(30 of 30\\) +0/"
+      - type: contains
+        value: "exit=0"
