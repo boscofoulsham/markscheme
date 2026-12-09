@@ -103,7 +103,7 @@ In CI, `judge.require_calibration` refuses a judge that has not been measured. A
 - the calibration was made from recorded verdicts and the suite does not set `allow_recorded: true`, because anyone can write a verdicts file;
 - the file's rates or totals do not agree with its own counts.
 
-Otherwise the gate reads calibration files as given, so review them like the suite file. Details are in [docs/judges.md](docs/judges.md).
+Otherwise the gate reads calibration files as given, including the source a file states, so a file edited to say `live` passes that check. Review calibration files like the suite file. Details are in [docs/judges.md](docs/judges.md).
 
 **2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run. When every case ran the same number of times, it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
