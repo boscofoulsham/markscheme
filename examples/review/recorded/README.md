@@ -10,7 +10,7 @@ The run is `taxonomy` with a live judge and the default `--max-modes` (8):
 node src/cli.ts taxonomy --labels examples/review/labels.jsonl --judge anthropic:claude-haiku-5-5
 ```
 
-It sends one request: the notes of the 8 failed items in `examples/review/labels.jsonl`, under handles n1 to n8. `scripts/dump-prompts.ts` builds that request with markscheme's own code: it runs the real axial coding step against a judge that only records what it is asked. `prompt.txt` holds the system prompt, the user message (escaped and wrapped in `<material>` tags, as the adapters send it), the JSON schema of the answer, and the line "Answer with only the JSON object."
+It sends one request: the notes of the 8 failed items in `examples/review/labels.jsonl`, under handles n1 to n8. The script `scripts/dump-prompts.ts` builds that request with markscheme's own code: it runs the real axial coding step against a judge that only records what it is asked. The file `prompt.txt` holds the system prompt, the user message (escaped and wrapped in `<material>` tags, as the adapters send it), the JSON schema of the answer, and the line "Answer with only the JSON object."
 
 The answer came from Claude Haiku 5.5 on 9 December 2026, in a fresh agent session. The session was told to read `prompt.txt`, answer it as the model it addresses would, and save only the JSON answer, with no other file or context: no labels file and no repository. It saved its reply to `answer.json`, which was kept as given.
 

@@ -10,9 +10,9 @@ The run is this command, with a live judge:
 node src/cli.ts synth --dimensions examples/synth/dimensions.yml --count 12 --seed 1
 ```
 
-It samples 12 of the 24 combinations in `examples/synth/dimensions.yml` and sends one request per combination. `scripts/dump-prompts.ts` builds those 12 requests with markscheme's own code: it runs the real synth pipeline against a judge that only records what it is asked. Each request is written to `prompts/<case id>.txt` with the system prompt, the user message (escaped and wrapped in `<material>` tags, as the adapters send it), the JSON schema of the answer, and the line "Answer with only the JSON object."
+It samples 12 of the 24 combinations in `examples/synth/dimensions.yml` and sends one request per combination. The script `scripts/dump-prompts.ts` builds those 12 requests with markscheme's own code: it runs the real synth pipeline against a judge that only records what it is asked. Each request goes to `prompts/<case id>.txt`. The file holds the system prompt, the user message (escaped and wrapped in `<material>` tags, as the adapters send it), the JSON schema of the answer, and the line "Answer with only the JSON object."
 
-The answers came from Claude Haiku 5.5 on 9 December 2026. Each prompt went to its own fresh agent session. Each session was told to read its prompt file, answer it as the model it addresses would, and save only the JSON answer, with no other file or context: no other prompt and no other answer. Each session saved its reply to `answers/<case id>.json`, which was kept as given.
+The answers came from Claude Haiku 5.5 on 9 December 2026. Each prompt went to its own fresh agent session. Each session was told to read its prompt file and answer it as the model it addresses would. It saved only the JSON answer, and saw no other file, prompt or answer. Each session saved its reply to `answers/<case id>.json`, which was kept as given.
 
 This is close to a live call, but not the same:
 
