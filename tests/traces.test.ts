@@ -114,10 +114,10 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
     expect(tool.tool?.name).toBe("lookup");
   });
 
-  it("parses JSON tool arguments, keeps other strings raw, and keeps objects as they are", () => {
+  it("parses JSON tool arguments, leaves out strings that are not JSON, and keeps objects as they are", () => {
     const toolLine = (args: unknown) => flat({ name: "execute_tool x" }, { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "x", "gen_ai.tool.call.arguments": args });
     expect(only(spansOf(toolLine('{"a":[1,2]}'))).tool?.args).toEqual({ a: [1, 2] });
-    expect(only(spansOf(toolLine("not json"))).tool?.args).toBe("not json");
+    expect(only(spansOf(toolLine("not json"))).tool).not.toHaveProperty("args");
     expect(only(spansOf(toolLine({ nested: { b: true } }))).tool?.args).toEqual({ nested: { b: true } });
   });
 

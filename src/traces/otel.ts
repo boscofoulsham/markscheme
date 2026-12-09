@@ -15,9 +15,14 @@
 // tool span by gen_ai.tool.call.id, or the load reports it (see links.ts).
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
+// The deprecated names gen_ai.usage.prompt_tokens and gen_ai.usage.completion_tokens (the semconv attribute registry says
+// to use gen_ai.usage.input_tokens and output_tokens instead) are read when the current name is missing, since many
+// instrumentations still send them. When both names are given with different counts, the current one is used, with a
+// problem.
+// Tool arguments that are text but not JSON count as not recorded (see readToolArgs in json.ts).
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { count, describeValue, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, parseToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { count, describeValue, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import type { MessageToolCall } from "./links.ts";
 
 /** A normalised span and the trace it belongs to. */
@@ -28,6 +33,8 @@ export interface ParsedSpan {
   idFromSource?: boolean;
   /** tool_call parts of the span's input and output messages, which must each match a tool span (see links.ts). */
   messageToolCalls?: MessageToolCall[];
+  /** Why the tool call's recorded arguments could not be read, so they count as not recorded (see readToolArgs). */
+  unreadArgs?: string;
 }
 
 /** The message attributes whose tool_call parts are checked against the tool spans (see links.ts). */
@@ -233,14 +240,16 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   // gen_ai.system is the deprecated name of gen_ai.provider.name.
   const provider = nonEmptyString(attrs["gen_ai.provider.name"]) ?? nonEmptyString(attrs["gen_ai.system"]);
   if (provider !== undefined) span.provider = provider;
-  const inputTokens = tokenCount(attrs["gen_ai.usage.input_tokens"], "gen_ai.usage.input_tokens", problems);
+  const inputTokens = usageCount(attrs, "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", problems);
   if (inputTokens !== undefined) setInputTokens(span, inputTokens, attrs);
-  const outputTokens = tokenCount(attrs["gen_ai.usage.output_tokens"], "gen_ai.usage.output_tokens", problems);
+  const outputTokens = usageCount(attrs, "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", problems);
   if (outputTokens !== undefined) span.outputTokens = outputTokens;
-  if (toolName !== undefined) span.tool = toolFromAttributes(attrs, toolName);
+  const tool = toolName === undefined ? undefined : toolFromAttributes(attrs, toolName);
+  if (tool !== undefined) span.tool = tool.tool;
   const error = errorFrom(attrs["error.type"], raw.status);
   if (error !== null) span.error = error;
   const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
+  if (tool?.unreadArgs !== undefined) parsed.unreadArgs = tool.unreadArgs;
   const calls = MESSAGE_ATTRIBUTES.flatMap((attribute) => messageToolCalls(attrs[attribute], attribute, problems));
   if (calls.length > 0) parsed.messageToolCalls = calls;
   return parsed;
@@ -289,15 +298,30 @@ function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord)
   if (write !== undefined) span.cacheWriteTokens = Math.min(write, inputTokens - (span.cacheReadTokens ?? 0));
 }
 
-function toolFromAttributes(attrs: JsonRecord, name: string): NonNullable<TraceSpan["tool"]> {
+/**
+ * A token count under its current name, or else under its deprecated name. Both are read as tokenCount reads them. When
+ * both are given and differ, the current one is used and a problem says so.
+ */
+function usageCount(attrs: JsonRecord, current: string, deprecated: string, problems: string[]): number | undefined {
+  const now = tokenCount(attrs[current], current, problems);
+  const old = tokenCount(attrs[deprecated], deprecated, problems);
+  if (now !== undefined && old !== undefined && now !== old) problems.push(`${current} is ${now} but the deprecated ${deprecated} is ${old}, so ${current} was used`);
+  return now ?? old;
+}
+
+/** A tool span's tool, and why its arguments could not be read when they could not (they are then left out). */
+function toolFromAttributes(attrs: JsonRecord, name: string): { tool: NonNullable<TraceSpan["tool"]>; unreadArgs?: string } {
   const tool: NonNullable<TraceSpan["tool"]> = { name };
   const callId = nonEmptyString(attrs["gen_ai.tool.call.id"]);
   if (callId !== undefined) tool.callId = callId;
-  const args = attrs["gen_ai.tool.call.arguments"];
-  if (args !== undefined && args !== null) tool.args = parseToolArgs(args);
   const result = attrs["gen_ai.tool.call.result"];
   if (result !== undefined && result !== null) tool.result = resultText(result);
-  return tool;
+  const raw = attrs["gen_ai.tool.call.arguments"];
+  if (raw === undefined || raw === null) return { tool };
+  const args = readToolArgs(raw);
+  if (!args.known) return { tool, unreadArgs: `gen_ai.tool.call.arguments ${args.reason}` };
+  tool.args = args.value;
+  return { tool };
 }
 
 const STATUS_ERROR = new Set<unknown>([2, "2", "ERROR", "STATUS_CODE_ERROR"]);

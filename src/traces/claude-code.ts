@@ -13,7 +13,11 @@
 //   same message (web_search_tool_result, mcp_tool_result, ...), paired by tool_use_id, and no user line repeats them.
 // - Subagents: lines with an agentId (Claude Code subagent transcripts) or a parent_tool_use_id (Agent SDK) are read
 //   like any other line, so the subagent's calls and tokens count for the run. A tool_result line whose toolUseResult
-//   is a subagent rollup asks the load to read that subagent's lines too (see links.ts).
+//   is a subagent rollup asks the load to read that subagent's lines too, and a subagent line asks for the call that
+//   ran it (see links.ts). Every other assistant or user line belongs to a main session, which the collector names
+//   (mainSessions), so a load can refuse a folder that would merge several sessions.
+// - A tool_use input that is text is read as tool arguments sent as a JSON string (see readToolArgs in json.ts). Text
+//   that does not hold them counts as not recorded.
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are written by Claude Code, not by the model, so they
 //   give no "llm" span and no tokens. They should hold no tool_use block. If one does, the call is still counted (a
 //   ban or a budget sees it) and a problem is recorded, because markscheme cannot tell whether the tool really ran.
@@ -24,8 +28,8 @@
 //   loaded (dedupe.ts).
 
 import type { TraceSpan } from "../types.ts";
-import { addTokens, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_TOKEN_COUNT, nonEmptyString, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
-import type { TraceLinks } from "./links.ts";
+import { addTokens, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_TOKEN_COUNT, nonEmptyString, readToolArgs, readToolName, resultText, tokenCount, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import type { SubagentMarks, TraceLinks } from "./links.ts";
 import type { ParsedSpan } from "./otel.ts";
 
 /** Content block types that are tool calls. */
@@ -48,6 +52,8 @@ export class TranscriptCollector {
   readonly #toolById = new Map<string, TraceSpan>();
   /** Fingerprint of the first tool_use block with each id; null when it cannot be compared safely. */
   readonly #toolPrints = new Map<string, string | null>();
+  /** The trace ids (session ids) of the lines that are not a subagent's. */
+  readonly #mainSessions = new Set<string>();
   #unnamed = 0;
 
   constructor(fallbackTraceId: string, label: string, links: TraceLinks) {
@@ -61,10 +67,21 @@ export class TranscriptCollector {
     return [...this.#spans];
   }
 
+  /** The session ids of the assistant and user lines that are not a subagent's, in the order first seen. */
+  mainSessions(): string[] {
+    return [...this.#mainSessions];
+  }
+
   /** Reads one line. Returns problems (empty when the line was used or skipped on purpose). */
   add(line: JsonRecord): string[] {
     if (line.type !== "assistant" && line.type !== "user") return [];
-    this.#links.sawSubagentLine(nonEmptyString(line.agentId), nonEmptyString(line.parent_tool_use_id));
+    const marks: SubagentMarks = {};
+    const agentId = nonEmptyString(line.agentId);
+    const parentToolUseId = nonEmptyString(line.parent_tool_use_id);
+    if (agentId !== undefined) marks.agentId = agentId;
+    if (parentToolUseId !== undefined) marks.parentToolUseId = parentToolUseId;
+    if (agentId === undefined && parentToolUseId === undefined && line.isSidechain !== true) this.#mainSessions.add(this.#traceId(line));
+    else this.#links.sawSubagentLine(this.#label, marks);
     return line.type === "assistant" ? this.#addAssistant(line) : this.#addUser(line);
   }
 
@@ -150,11 +167,14 @@ export class TranscriptCollector {
     }
     const name = readable ?? UNNAMED_TOOL;
     const tool: NonNullable<TraceSpan["tool"]> = { name, callId: id };
-    if (block.input !== undefined) tool.args = block.input;
+    const args = block.input === undefined ? undefined : readToolArgs(block.input);
+    if (args?.known === true) tool.args = args.value;
     const span: TraceSpan = { id, kind: "tool", name: `execute_tool ${name}`, startMs: ts, endMs: null, tool };
     if (messageId !== undefined) span.parentId = messageId;
     this.#toolById.set(id, span);
-    this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
+    const parsed: ParsedSpan = { traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined };
+    if (args?.known === false) parsed.unreadArgs = `the tool_use input ${args.reason}`;
+    this.#spans.push(parsed);
   }
 
   #addUser(line: JsonRecord): string[] {

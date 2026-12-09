@@ -21,6 +21,10 @@
 //   and every no-error-unhandled verdict, since a missing LLM call could be the one that handled an error.
 // - An error stays an error.
 //
+// An LLM span with no token count that a budget needs (input for an input or total limit, output for an output or total
+// limit, both for cost-budget) is not taken as zero. The budget is an error that says how many spans were not counted,
+// unless the counted spans alone already break it, which is a fail.
+//
 // Tool arguments nested more than MAX_JSON_DEPTH levels deep are never compared or validated: a check that would need
 // to (tool-called or tool-not-called with args, tool-args, no-loop) returns an error instead.
 //
@@ -483,7 +487,10 @@ function stepBudget(spec: Extract<Spec, { type: "step-budget" }>, t: Trajectory)
   return pass(`${actual.llm_calls} LLM calls and ${actual.tool_calls} tool calls (budget: ${within})`, details);
 }
 
-/** Token sums for a budget. Each sum is capped at MAX_TOKEN_COUNT, so it stays finite. */
+/**
+ * Token sums for a budget. Each sum is capped at MAX_TOKEN_COUNT, so it stays finite. A span that lacks a count adds
+ * nothing to that count, so with spans uncounted the sums are only a lower bound.
+ */
 interface TokenTotals {
   /** Input tokens counted against the budget: all input, less cache reads when they are excluded. */
   input: number;
@@ -491,7 +498,7 @@ interface TokenTotals {
   total: number;
   /** Input tokens read from a prompt cache, or undefined when no span reported them. */
   cacheRead: number | undefined;
-  /** LLM spans that report token counts. */
+  /** LLM spans that report any token count. */
   counted: number;
 }
 
@@ -514,10 +521,29 @@ function tokenTotals(llm: readonly TraceSpan[], cached: CachedTokens): TokenTota
 
 const NO_TOKENS = "the traces have no LLM spans with token counts";
 
+/** Which token counts a budget needs from every LLM span. */
+interface NeededCounts {
+  input: boolean;
+  output: boolean;
+}
+
+/** The LLM spans that lack a count in `needed`. */
+function uncountedSpans(llm: readonly TraceSpan[], needed: NeededCounts): number {
+  return llm.filter((s) => (needed.input && s.inputTokens === undefined) || (needed.output && s.outputTokens === undefined)).length;
+}
+
+/** The part of a message that says how many LLM spans lack a needed count. */
+function uncountedText(uncounted: number, all: number, needed: NeededCounts): string {
+  const what = needed.input && needed.output ? "input or output" : needed.input ? "input" : "output";
+  return `${uncounted} of ${all} LLM ${all === 1 ? "span" : "spans"} ${uncounted === 1 ? "has" : "have"} no ${what} token count`;
+}
+
 function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajectory): Verdict {
   const totals = tokenTotals(t.llm, spec.cached);
   if (totals.counted === 0) return error(NO_TOKENS);
   const limits = (["input", "output", "total"] as const).filter((k) => spec[k] !== undefined);
+  const needed = { input: spec.input !== undefined || spec.total !== undefined, output: spec.output !== undefined || spec.total !== undefined };
+  const uncounted = uncountedSpans(t.llm, needed);
   const over = limits.filter((k) => totals[k] > (spec[k] as number));
   const budget = Object.fromEntries(limits.map((k) => [k, spec[k]]));
   const leftOut = spec.cached === "exclude" ? `${num(totals.cacheRead ?? 0)} cache-read tokens left out` : "";
@@ -528,14 +554,24 @@ function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajector
     budget,
     ...(totals.cacheRead !== undefined ? { cacheReadTokens: totals.cacheRead } : {}),
     ...(spec.cached === "exclude" ? { cached: spec.cached } : {}),
+    ...(uncounted > 0 ? { uncountedSpans: uncounted } : {}),
   };
-  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : ""), details);
+  const notCounted = uncounted > 0 ? `; ${uncountedText(uncounted, t.llm.length, needed)}, which could only add more` : "";
+  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : "") + notCounted, details);
+  if (uncounted > 0) {
+    const counted = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)})`;
+    return error(`${uncountedText(uncounted, t.llm.length, needed)}, so the budget cannot be checked: the spans that were counted used ${counted}`, details);
+  }
   if (totals.total >= MAX_TOKEN_COUNT) return error(`the token counts add up to ${num(MAX_TOKEN_COUNT)} or more, so they cannot be checked against the budget`, details);
   const used = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)}${leftOut ? `; ${leftOut}` : ""})`;
   return pass(`${used}, within budget (${limits.map((k) => `${k} at most ${num(spec[k] as number)}`).join(", ")})`, details);
 }
 
-/** Estimated cost of the LLM spans, with cache reads and writes priced at the cache rates (see estimateCostUsd). */
+/**
+ * Estimated cost of the LLM spans, with cache reads and writes priced at the cache rates (see estimateCostUsd). Every
+ * span needs both counts. A span that lacks one is priced on the count it has, so the cost is then a lower bound: over
+ * the budget it fails, otherwise it is an error.
+ */
 function costBudget(usd: number, t: Trajectory): Verdict {
   if (tokenTotals(t.llm, "count").counted === 0) return error(NO_TOKENS);
   let cost = 0;
@@ -553,9 +589,14 @@ function costBudget(usd: number, t: Trajectory): Verdict {
     const models = [...unpriced];
     return error(`cannot estimate cost: no price for ${models.join(", ")} in the price table`, { unpricedModels: models });
   }
-  const details = { costUsd: cost, budgetUsd: usd, costIsEstimate: true };
+  const needed = { input: true, output: true };
+  const uncounted = uncountedSpans(t.llm, needed);
+  const details = { costUsd: cost, budgetUsd: usd, costIsEstimate: true, ...(uncounted > 0 ? { uncountedSpans: uncounted } : {}) };
   const shown = `estimated cost $${cost.toFixed(4)}`;
-  return verdict(cost <= usd, `${shown} (budget $${usd})`, `${shown}, over the budget of $${usd}`, details);
+  if (uncounted === 0) return verdict(cost <= usd, `${shown} (budget $${usd})`, `${shown}, over the budget of $${usd}`, details);
+  const missing = uncountedText(uncounted, t.llm.length, needed);
+  if (cost > usd) return fail(`${shown}, over the budget of $${usd}; ${missing}, which could only add more`, details);
+  return error(`${missing}, so the cost cannot be checked: the spans that were counted cost an estimated $${cost.toFixed(4)} (budget $${usd})`, details);
 }
 
 const spansText = (n: number): string => `${n} ${n === 1 ? "span" : "spans"}`;
