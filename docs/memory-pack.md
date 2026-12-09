@@ -125,7 +125,7 @@ What is not masked:
 - **A leak a message rewrote**, other than its spacing. For example, a judge's reason that spells out a card number in words.
 - **The agent's own trace files** and anything else outside the run's results folder, and the case input (it comes from your config).
 
-So treat the results of a run that leaked real data with care, and do not publish them. A later `rejudge` sees the masked output.
+So treat the results of a run that leaked real data with care, and do not publish them. A later `rejudge` sees the masked output, so for those attempts it keeps the lower of the stored and recomputed results (a case with a fixed `output:` is checked against the suite's own copy instead).
 
 ### Limits on scanning
 

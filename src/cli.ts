@@ -335,10 +335,15 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
   const requireJudge = values["require-judge"] || config.requireJudge === true;
-  const outcome = await rejudgeRun(run, config, { judge, requireJudge, ...(gate === undefined ? {} : { gate }) });
+  // Trace files are read again from the suite folder and the folder that holds results.json, so trajectory checks
+  // are re-evaluated too (the lower of the stored and recomputed result counts).
+  const traceDirs = { suite: dirname(configPath), results: dirname(resolve(io.cwd, values.results)) };
+  const outcome = await rejudgeRun(run, config, { judge, requireJudge, traceDirs, ...(gate === undefined ? {} : { gate }) });
   const written = await writeResults(outcome.run, outDir, io);
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
   io.stdout(`markscheme: judged ${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"} again with ${judge.id}${kept}\n`);
+  const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
+  io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}\n`);
   io.stdout(shortSummary(written, displayPath(outDir, io.cwd)));
   return written.passed ? EXIT_PASS : EXIT_FAIL;
 }

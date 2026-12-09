@@ -39,11 +39,13 @@ describe("calibration gate sample-size floor", () => {
       reason: "too few test items to trust: 4 passes, 2 fails in the test split (needs at least 10 human passes to check the TPR minimum and 10 human fails to check the TNR minimum)",
     });
   });
-  it("checks only the classes that have a minimum", () => {
+  it("needs 10 of each class whatever minimums are set, and says what each class is needed for", () => {
     const fewFails = report({ tp: 20, fn: 0, tn: 3, fp: 0 });
-    expect(check(fewFails, { minTpr: 0.8 }).ok).toBe(true);
-    expect(check(fewFails, { minTnr: 0.8 }).ok).toBe(false);
-    expect(check(fewFails, {}).ok).toBe(true);
+    const refused = (purpose: string) => ({ ok: false, reason: `too few test items to trust: 20 passes, 3 fails in the test split (needs at least 10 human fails ${purpose})` });
+    expect(check(fewFails, { minTpr: 0.8 })).toEqual(refused("to measure TNR"));
+    expect(check(fewFails, { minTnr: 0.8 })).toEqual(refused("to check the TNR minimum"));
+    expect(check(fewFails, {})).toEqual(refused("to measure TNR"));
+    expect(check(report({ tp: 20, fn: 0, tn: 10, fp: 0 }), {}).ok).toBe(true);
   });
   it("accepts exactly 10 of each and then compares the point estimates", () => {
     expect(check(report({ tp: 10, fn: 0, tn: 10, fp: 0 }), { minTpr: 0.8, minTnr: 0.8 }).ok).toBe(true);

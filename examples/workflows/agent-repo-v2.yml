@@ -18,7 +18,8 @@
 # The first run has no baseline, so the comparison is skipped with a warning.
 #
 # What the split does not do: results.json comes from the job that ran the agent, so a hostile agent can still
-# change its own outputs and deterministic results there, and so what is published on the badges branch: the score,
+# change its own outputs and trace files there. Rejudge checks every non-rubric check again on those outputs, with
+# weights from the suite file, but forged outputs still change what is published on the badges branch: the score,
 # results.json and the report. The split keeps your secrets and the token that can push out of its reach, and the
 # report is rendered again from results.json, so the agent's own report.html is never published. It does not make
 # the score of an agent you do not trust a score you can trust.

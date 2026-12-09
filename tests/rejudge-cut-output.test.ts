@@ -9,9 +9,10 @@ import type { RunResult } from "../src/types.ts";
 const FIXTURE = resolve("evals/self/fixtures/rubric-pass.json");
 const SUITE = `name: cut
 threshold: 0.5
+run:
+  command: echo some answer
 cases:
   - id: long
-    output: "some answer"
     assert:
       - { type: llm-rubric, name: polite, value: "Is polite." }
 `;
@@ -37,7 +38,7 @@ describe("rejudge on cut output", () => {
 describe("rejudge input", () => {
   it("gives the judge the suite file's input, not the copy in results.json", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-rejudge-input-"));
-    writeFileSync(join(dir, "markscheme.yml"), SUITE.replace('output: "some answer"', 'input: "the real question"\n    output: "some answer"'));
+    writeFileSync(join(dir, "markscheme.yml"), SUITE.replace("  - id: long\n", '  - id: long\n    input: "the real question"\n'));
     writeFileSync(
       join(dir, "fixture.json"),
       JSON.stringify({ bySubstring: { FORGED: { pass: true, score: 1, reason: "forged" } }, default: { pass: false, score: 0, reason: "real" } }),
