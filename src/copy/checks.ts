@@ -47,13 +47,190 @@ function blank(chars: string[], from: number, to: number): void {
   for (let i = from; i < to && i < chars.length; i++) if (chars[i] !== "\n") chars[i] = " ";
 }
 
-function blankMatches(chars: string[], source: string, re: RegExp, group = 0): void {
+function blankMatches(chars: string[], source: string, re: RegExp): void {
   for (const m of source.matchAll(re)) {
-    const full = m.index ?? 0;
-    const part = m[group] ?? "";
-    const offset = group === 0 ? 0 : m[0].indexOf(part);
-    blank(chars, full + offset, full + offset + part.length);
+    const start = m.index ?? 0;
+    blank(chars, start, start + m[0].length);
   }
+}
+
+/** A half-open range [start, end) of string indices. */
+export type Span = [start: number, end: number];
+
+function blankSpans(chars: string[], spans: readonly Span[]): void {
+  for (const [start, end] of spans) blank(chars, start, end);
+}
+
+// The span finders below scan agent output, so each one is linear in the text length. A backtracking regular
+// expression would retry from every start position and take quadratic time on input such as a long run of word
+// characters. Each finder documents the regular expression whose matches it returns.
+
+/** HTML comments, as /<!--[\s\S]*?-->/g finds them. */
+export function htmlCommentSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  for (let open = text.indexOf("<!--"); open >= 0; ) {
+    const close = text.indexOf("-->", open + 4);
+    if (close < 0) break; // no later comment can be closed either
+    spans.push([open, close + 3]);
+    open = text.indexOf("<!--", close + 3);
+  }
+  return spans;
+}
+
+interface BacktickRun {
+  start: number;
+  length: number;
+}
+
+function backtickRuns(text: string): BacktickRun[] {
+  const runs: BacktickRun[] = [];
+  for (let i = text.indexOf("`"); i >= 0; ) {
+    let end = i;
+    while (text[end] === "`") end++;
+    runs.push({ start: i, length: end - i });
+    i = text.indexOf("`", end);
+  }
+  return runs;
+}
+
+/** Indices of each "\n" that starts a paragraph break: the next line holds only spaces or tabs. */
+function paragraphBreaks(text: string): number[] {
+  const breaks: number[] = [];
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) {
+    let j = i + 1;
+    while (text[j] === " " || text[j] === "\t") j++;
+    if (text[j] === "\n") breaks.push(i);
+  }
+  return breaks;
+}
+
+/**
+ * Inline code, as /(`+)(?!`)(?:[^\n]|\n(?![ \t]*\n))*?[^`]\1(?!`)/g finds it: a run of backticks closed by the
+ * next run of the same length in the same paragraph. When a run has no such closer, the regular expression tries
+ * the shorter openers inside it (the run less its first backticks), longest first; so does this.
+ */
+export function inlineCodeSpans(text: string): Span[] {
+  const runs = backtickRuns(text);
+  // For each run length, the indices of the runs with that length and a cursor to the next one to consider.
+  const byLength = new Map<number, { indices: number[]; next: number }>();
+  runs.forEach((run, index) => {
+    const entry = byLength.get(run.length) ?? { indices: [], next: 0 };
+    entry.indices.push(index);
+    byLength.set(run.length, entry);
+  });
+  const breaks = paragraphBreaks(text);
+  let breakIndex = 0;
+  let consumedTo = 0;
+  const spans: Span[] = [];
+  for (const [index, run] of runs.entries()) {
+    if (run.start < consumedTo) continue;
+    const bodyStart = run.start + run.length;
+    while ((breaks[breakIndex] ?? Infinity) < bodyStart) breakIndex++;
+    const paragraphEnd = breaks[breakIndex] ?? text.length;
+    for (let length = run.length; length >= 1; length--) {
+      const closer = nextRunOfLength(byLength.get(length), runs, index);
+      if (closer === undefined || closer.start >= paragraphEnd) continue;
+      spans.push([bodyStart - length, closer.start + length]);
+      consumedTo = closer.start + length;
+      break;
+    }
+  }
+  return spans;
+}
+
+/** The first run after runs[after] in a same-length list. Calls come in increasing `after` order, so the cursor only moves forward. */
+function nextRunOfLength(entry: { indices: number[]; next: number } | undefined, runs: BacktickRun[], after: number): BacktickRun | undefined {
+  if (entry === undefined) return undefined;
+  while ((entry.indices[entry.next] ?? Infinity) <= after) entry.next++;
+  const found = entry.indices[entry.next];
+  return found === undefined ? undefined : runs[found];
+}
+
+const LINK_TITLE_RE = /\s+"[^"]*"\)/y;
+
+/**
+ * Link destinations (the part inside the brackets), as group 1 of /\]\(([^)\s]*(?:\s+"[^"]*")?)\)/g. Every "](" up
+ * to the end of a destination reaches the same end and succeeds or fails there in the same way, so a failed
+ * destination is skipped as a whole.
+ */
+export function linkDestinationSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  let from = 0;
+  for (let open = text.indexOf("](", from); open >= 0; open = text.indexOf("](", from)) {
+    const start = open + 2;
+    let end = start;
+    while (end < text.length && !/[)\s]/.test(text[end] ?? "")) end++;
+    if (text[end] === ")") {
+      spans.push([start, end]);
+      from = end + 1;
+      continue;
+    }
+    LINK_TITLE_RE.lastIndex = end;
+    if (end < text.length && LINK_TITLE_RE.test(text)) {
+      spans.push([start, LINK_TITLE_RE.lastIndex - 1]);
+      from = LINK_TITLE_RE.lastIndex;
+    } else {
+      from = end;
+    }
+  }
+  return spans;
+}
+
+const LINE_TERMINATOR_RE = /[\n\r\u2028\u2029]/;
+
+/** Reference link definitions ("[id]: url"), as /^ {0,3}\[[^\]]+\]:\s*\S+.*$/gm finds them. */
+export function referenceDefinitionSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  let from = 0;
+  for (let lineStart = 0; lineStart <= text.length; lineStart = nextLineStart(text, lineStart)) {
+    if (lineStart < from) continue;
+    let open = lineStart;
+    while (open < lineStart + 3 && text[open] === " ") open++;
+    if (text[open] !== "[") continue;
+    const close = text.indexOf("]", open + 1);
+    if (close < 0) break; // no later definition can be closed either
+    if (close === open + 1 || text[close + 1] !== ":") {
+      from = close + 1; // every line start before the "]" reaches the same "]" and fails the same way
+      continue;
+    }
+    let target = close + 2;
+    while (target < text.length && /\s/.test(text[target] ?? "")) target++;
+    if (target >= text.length) break;
+    let end = target;
+    while (end < text.length && !LINE_TERMINATOR_RE.test(text[end] ?? "")) end++;
+    spans.push([lineStart, end]);
+    from = end;
+  }
+  return spans;
+}
+
+/** The index after the next line terminator (where a multiline ^ matches), or past the end. */
+function nextLineStart(text: string, from: number): number {
+  let i = from;
+  while (i < text.length && !LINE_TERMINATOR_RE.test(text[i] ?? "")) i++;
+  return i + 1;
+}
+
+const EMAIL_LOCAL_RE = /[\w.+-]/;
+const EMAIL_DOMAIN_RE = /[\w-]+(?:\.[\w-]+)+/y;
+
+/**
+ * E-mail addresses, as /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g finds them. It looks only around each "@": the address is
+ * the run of local-part characters before it (not reaching into the previous address) and the domain after it.
+ */
+export function emailSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  let previousEnd = 0;
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+    let start = at;
+    while (start > previousEnd && EMAIL_LOCAL_RE.test(text[start - 1] ?? "")) start--;
+    if (start === at) continue;
+    EMAIL_DOMAIN_RE.lastIndex = at + 1;
+    if (!EMAIL_DOMAIN_RE.test(text)) continue;
+    previousEnd = EMAIL_DOMAIN_RE.lastIndex;
+    spans.push([start, previousEnd]);
+  }
+  return spans;
 }
 
 /**
@@ -92,15 +269,15 @@ export function maskNonProse(text: string, opts: MaskOptions = {}): string {
 
   // Work on the partly masked text from here, so code fences cannot confuse later patterns.
   let current = chars.join("");
-  blankMatches(chars, current, /<!--[\s\S]*?-->/g);
+  blankSpans(chars, htmlCommentSpans(current));
   current = chars.join("");
-  blankMatches(chars, current, /(`+)(?!`)(?:[^\n]|\n(?![ \t]*\n))*?[^`]\1(?!`)/g);
+  blankSpans(chars, inlineCodeSpans(current));
   current = chars.join("");
-  blankMatches(chars, current, /\]\(([^)\s]*(?:\s+"[^"]*")?)\)/g, 1);
-  blankMatches(chars, current, /^ {0,3}\[[^\]]+\]:\s*\S+.*$/gm);
+  blankSpans(chars, linkDestinationSpans(current));
+  blankSpans(chars, referenceDefinitionSpans(current));
   blankMatches(chars, current, /<\/?[A-Za-z][^<>\n]*>/g);
   blankMatches(chars, current, /\b(?:https?|ftp):\/\/[^\s<>()]+|\bwww\.[^\s<>()]+/gi);
-  blankMatches(chars, current, /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g);
+  blankSpans(chars, emailSpans(current));
   blankMatches(chars, current, /!(?=\[)/g);
 
   if (opts.headings) {
@@ -157,6 +334,12 @@ const ABBREVIATIONS = new Set([
   "n.b", "nb", "a.m", "p.m", "ph.d", "b.sc", "m.sc", "mg", "ml", "kg",
 ]);
 
+/**
+ * Characters before a full stop read to decide whether it ends an abbreviation or an initial. Far longer than
+ * any entry in ABBREVIATIONS, so a longer word is never mistaken for one.
+ */
+const ABBREVIATION_WINDOW = 32;
+
 type LineKind = "blank" | "list" | "quote" | "table" | "plain";
 
 function lineKind(line: string): LineKind {
@@ -167,9 +350,32 @@ function lineKind(line: string): LineKind {
   return "plain";
 }
 
+/**
+ * Replaces Markdown links and images with their text, as s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1") does, but in
+ * linear time: that regular expression retries from every "[" and is quadratic on input such as "[a](" repeated.
+ */
+export function unwrapLinks(s: string): string {
+  let out = "";
+  let copied = 0; // s up to here is already in out
+  for (let open = s.indexOf("["); open >= 0; ) {
+    const close = s.indexOf("]", open + 1);
+    if (close < 0) break; // no later link can be closed either
+    if (s[close + 1] !== "(") {
+      open = s.indexOf("[", close + 1); // every "[" before the "]" reaches the same "]" and fails the same way
+      continue;
+    }
+    const end = s.indexOf(")", close + 2);
+    if (end < 0) break;
+    const start = open > copied && s[open - 1] === "!" ? open - 1 : open;
+    out += s.slice(copied, start) + s.slice(open + 1, close);
+    copied = end + 1;
+    open = s.indexOf("[", copied);
+  }
+  return out + s.slice(copied);
+}
+
 function cleanMarkdown(s: string): string {
-  return s
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  return unwrapLinks(s)
     .replace(/(\*\*|__)(.+?)\1/g, "$2")
     .replace(/`/g, "")
     .replace(/\s+/g, " ")
@@ -254,9 +460,11 @@ export function splitSentences(text: string): Sentence[] {
       const next = prose[k] ?? "";
       let boundary = k >= bEnd || !/\p{Ll}/u.test(next);
       if (boundary && ch === "." && j - i === 1) {
-        const before = /([\p{L}.]+)$/u.exec(prose.slice(sStart, i))?.[1]?.toLowerCase() ?? "";
-        const prevWord = /(\S+)\s+\S+$/.exec(prose.slice(sStart, i))?.[1]?.toLowerCase() ?? "";
-        if (ABBREVIATIONS.has(before) || (prevWord === "et" && before === "al")) boundary = false;
+        // Only the last few characters can make an abbreviation or an initial, so only they are read: reading the
+        // whole sentence so far at every full stop would take quadratic time on a long sentence.
+        const tail = prose.slice(Math.max(sStart, i - ABBREVIATION_WINDOW), i);
+        const before = /([\p{L}.]+)$/u.exec(tail)?.[1]?.toLowerCase() ?? "";
+        if (ABBREVIATIONS.has(before)) boundary = false; // "al" is in the list, which covers "et al."
         else if (/^\p{L}$/u.test(before) && /\p{Lu}/u.test(prose[i - 1] ?? "")) boundary = false; // initials
       }
       if (boundary) {
