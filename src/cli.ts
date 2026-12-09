@@ -36,7 +36,7 @@ Usage:
   markscheme badge --results <results.json> [--label markscheme]
   markscheme report --results <results.json> [--out report.html]
   markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-regression none|significant|any]
-                     [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1]
+                     [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1] [--allow-missing]
   markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                        [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
   markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]

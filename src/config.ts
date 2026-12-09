@@ -115,7 +115,7 @@ const assertionSchema = z
   .strictObject({
     type: z.enum(ASSERTION_TYPES, { error: `expected one of: ${ASSERTION_TYPES.join(", ")}` }),
     value: z.unknown().optional(),
-    weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).optional(),
+    weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).max(1_000_000, { error: "must be 1000000 or less" }).optional(),
     name: z.string({ error: "expected a string" }).optional(),
     // retrieval only (contract with mcp-commonplace): expected ids, cut-off, metrics and minimums.
     // Ids are opaque strings compared exactly, so numbers are refused rather than converted (007 would become 7).
