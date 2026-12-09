@@ -1,0 +1,160 @@
+{"id":"tickly-001","input":"How long does the bin keep tasks?","output":"Open Sidebar > Bin. Deleted tasks are kept there for 28 days and you can restore them."}
+{"id":"tickly-002","input":"Can tasks repeat every 3 days?","output":"Yes. Tap Repeat and choose Custom to repeat every 3 days or on the first Monday of each month. Let me know if there is anything else I can help with."}
+{"id":"tickly-003","input":"Can I use a different email for my account?","output":"Open Settings > Account > Email and type in your new address."}
+{"id":"tickly-004","input":"How do I use Tickly on a computer?","output":"Tickly does not have a desktop app. On a computer, open the web app in your browser."}
+{"id":"tickly-005","input":"How many tags can one task have?","output":"On the login screen tap Forgot password and we will email you a reset link. The link is valid for 1 hour."}
+{"id":"tickly-006","input":"How many files can one task have?","output":"Unfortunately Tickly does not have file attachments, so this is not possible."}
+{"id":"tickly-007","input":"How do I download my data?","output":"Go to Settings > Data > Export to download your tasks as a CSV file. PDF export is not available. Just ask if you need more detail."}
+{"id":"tickly-008","input":"Can I share a list with someone?","output":"Sharing is free on every plan, with up to 5 collaborators per list."}
+{"id":"tickly-009","input":"Where do I change the theme?","output":"Thanks for getting in touch! Go to Settings > Appearance > Color scheme and choose Dark."}
+{"id":"tickly-010","input":"How do I change my email address?","output":"Go to Settings > Profile > Email and enter the new address."}
+{"id":"tickly-011","input":"Is sharing free?","output":"Yes, on Plus and Team. Press the Share button at the top right of the list and invite people by email. Plus allows 5 collaborators per list and Team allows 50. The free plan cannot share lists. Let me know if there is anything else I can help with."}
+{"id":"tickly-012","input":"What are the keyboard shortcuts?","output":"The web app has four shortcuts. N is new task, / is search, D is due date and Ctrl+Z is undo."}
+{"id":"tickly-013","input":"Can I attach files to a task?","output":"Yes, on Tickly Plus. A task can have up to 10 files, each up to 25 MB."}
+{"id":"tickly-014","input":"How do I see my tasks in a calendar?","output":"Thanks for getting in touch! Calendar view is on every plan. Open Sidebar > View > Calendar and choose day, week or month."}
+{"id":"tickly-015","input":"Can I undo with a shortcut?","output":"Open Settings > Appearance > Theme and pick Dark, or pick Auto to follow your device."}
+{"id":"tickly-016","input":"Can I set task priority?","output":"Tap the flag icon on the task and pick Low, Medium or High."}
+{"id":"tickly-017","input":"How do I delete my account?","output":"Thanks for getting in touch! Open Settings > Account > Delete account. If you change your mind, you can undo it within 14 days."}
+{"id":"tickly-018","input":"What integrations are there?","output":"Happy to help. Chat app integrations are included with Tickly Team, plus the calendar feed on every plan."}
+{"id":"tickly-019","input":"What is the file size limit for attachments?","output":"Yes, on Tickly Plus. A task can have up to 10 files, each up to 20 MB."}
+{"id":"tickly-020","input":"What happens if I lose signal?","output":"The phone apps work offline and sync when you reconnect. The web app needs an internet connection."}
+{"id":"tickly-021","input":"How do I contact support?","output":"Go to Help > Contact us in the app. We reply within 2 working days, and support runs Monday to Friday, 9am to 5pm UK time. There is no live chat or phone line. Just ask if you need more detail."}
+{"id":"tickly-022","input":"Where do I make a list?","output":"Open the sidebar, go to Lists, then choose New list."}
+{"id":"tickly-023","input":"Does Tickly understand natural language dates?","output":"Type a date such as \"tomorrow 5pm\" in the title and Tickly sets the due date. Only English is understood. Hope that helps!"}
+{"id":"tickly-024","input":"Where did my completed tasks go?","output":"Happy to help. After 7 days completed tasks disappear from your lists but are kept. Look under Sidebar > Completed."}
+{"id":"tickly-025","input":"Can I undo with a shortcut?","output":"On the web app: N creates a task, / opens search, D sets the due date, Ctrl+Z undoes and Ctrl+Enter completes a task."}
+{"id":"tickly-026","input":"How do I delete my account?","output":"Open Settings > Account > Delete account. If you change your mind, you can undo it within 14 days. Let me know if there is anything else I can help with."}
+{"id":"tickly-027","input":"Can I tag tasks?","output":"Type # followed by the tag name in the task title, or use the Tags field. A task can have up to 10 tags."}
+{"id":"tickly-028","input":"Can I see Tickly tasks in my other calendar?","output":"Yes, Settings > Integrations > Calendar feed gives a two-way sync, so edits in your calendar app update Tickly."}
+{"id":"tickly-029","input":"Is sharing free?","output":"Use the Share button at the top left of a list and invite people by email. Plus allows up to 5 collaborators and Team up to 50."}
+{"id":"tickly-030","input":"Can I get notified when a task is due?","output":"Open the task, tap the clock icon and choose Remind me. Reminders are free on every plan."}
+{"id":"tickly-031","input":"Where did my completed tasks go?","output":"Completed tasks are hidden from your lists after 30 days and can be found under Sidebar > Completed."}
+{"id":"tickly-032","input":"How do I set up a repeating task?","output":"Unfortunately Tickly does not have repeating tasks, so this is not possible."}
+{"id":"tickly-033","input":"I deleted a task by accident, can I get it back?","output":"Sure thing. Open Sidebar > Bin. Deleted tasks are kept for 90 days."}
+{"id":"tickly-034","input":"Can tasks repeat every 3 days?","output":"Open the task and tap Repeat. You can choose daily, weekly, monthly or yearly. Custom intervals such as every 3 days are not available."}
+{"id":"tickly-035","input":"Is there a student discount?","output":"Yes. Students with a university email get 40% off Tickly Plus. Apply it under Settings > Billing > Student discount. Just ask if you need more detail."}
+{"id":"tickly-036","input":"Does Tickly work offline?","output":"The phone apps work offline and sync when you reconnect. The web app needs an internet connection."}
+{"id":"tickly-037","input":"Does Tickly work offline?","output":"Happy to help. Tickly works offline on both the phone apps and the web app."}
+{"id":"tickly-038","input":"How many reminders can one task have?","output":"Reminders are part of Tickly Plus. Open the task, tap the bell icon and pick a date and time. Each task can have up to 3 reminders."}
+{"id":"tickly-039","input":"How do I create a new list?","output":"Open the sidebar, go to Lists, then choose New list. Each list can have one of 12 colours."}
+{"id":"tickly-040","input":"Does Tickly have a calendar view?","output":"Yes, on Tickly Plus. A task can have up to 10 files, each up to 25 MB."}
+{"id":"tickly-041","input":"How do I create a new list?","output":"Go to Sidebar > Lists > New list and give it a name. Hope that helps!"}
+{"id":"tickly-042","input":"Is there a Gantt view?","output":"No, Tickly does not have Gantt charts. The Calendar view under Sidebar > View > Calendar is the closest thing. Hope that helps!"}
+{"id":"tickly-043","input":"Is there a widget for today's tasks?","output":"Thanks for getting in touch! The phone apps offer widgets for Today and for a chosen list. Add one from your phone's widget menu."}
+{"id":"tickly-044","input":"How many reminders can one task have?","output":"You need Tickly Plus for reminders. Open a task, tap the bell icon, then choose a date and time. A task can have up to 3 reminders."}
+{"id":"tickly-045","input":"Does Tickly have a home screen widget?","output":"Yes. The phone apps have home screen widgets for Today and for a list you choose. Add one from your phone's widget menu. Just ask if you need more detail."}
+{"id":"tickly-046","input":"price of the paid plan?","output":"Plus is £3.50 per month, or £35 if you pay yearly. It removes the limits on lists and tasks."}
+{"id":"tickly-047","input":"I forgot my password.","output":"Thanks for getting in touch! On the login screen tap Forgot password and we will email you a reset link. The link is valid for 1 hour."}
+{"id":"tickly-048","input":"Is there a calendar feed?","output":"Use the read-only calendar feed under Settings > Integrations > Calendar feed. Copy the link into your calendar app. It is one way, so edits there do not sync back."}
+{"id":"tickly-049","input":"Is there a Gantt view?","output":"Not yet, but a Gantt view is coming next spring. Meanwhile use the Calendar view."}
+{"id":"tickly-050","input":"How do I search quickly on the web app?","output":"Press / on the web app and the search box opens. Ctrl+Z undoes your last action. Let me know if there is anything else I can help with."}
+{"id":"tickly-051","input":"What are your support hours?","output":"Go to Help > Contact us in the app. We reply within 2 working days, and support runs Monday to Friday, 9am to 5pm UK time."}
+{"id":"tickly-052","input":"Can I add tasks by voice?","output":"No, Tickly does not have voice notes or voice input. You can type tasks and use dates like \"tomorrow 5pm\" in the title."}
+{"id":"tickly-053","input":"Is there a widget for today's tasks?","output":"Thanks for getting in touch! Yes. The phone apps have home screen widgets for Today and for a list you choose. Add one from your phone's widget menu."}
+{"id":"tickly-054","input":"Can tasks repeat every 3 days?","output":"Open the task and tap Recurrence. You can choose daily, weekly, monthly or yearly."}
+{"id":"tickly-055","input":"Does Tickly integrate with chat apps?","output":"Happy to help. Unfortunately Tickly does not have integrations, so this is not possible."}
+{"id":"tickly-056","input":"What key opens search?","output":"Sure thing. Press Ctrl+F to open Tickly search."}
+{"id":"tickly-057","input":"Is there a Gantt view?","output":"Sorry, Gantt charts are not available in Tickly. You can use the Calendar view to see tasks by day, week or month. Let me know if there is anything else I can help with."}
+{"id":"tickly-058","input":"What's the price of Tickly Team for a small business?","output":"Tickly Team costs £6 per user per month, with a minimum of 5 users."}
+{"id":"tickly-059","input":"Can I make a task repeat every week?","output":"Open the task and tap Repeat. You can choose daily, weekly, monthly or yearly. Custom intervals such as every 3 days are not available."}
+{"id":"tickly-060","input":"How do I set a reminder?","output":"You need Tickly Plus for reminders. Open a task, tap the bell icon, then choose a date and time. A task can have up to 3 reminders."}
+{"id":"tickly-061","input":"What are your support hours?","output":"Open Help > Contact us in the app. Support is open seven days a week and replies come within 1 hour."}
+{"id":"tickly-062","input":"How do I download my data?","output":"Use Settings > Data > Export. It gives you a CSV file. There is no PDF export."}
+{"id":"tickly-063","input":"How many tags can one task have?","output":"Type # followed by the tag name in the task title, or use the Tags field. A task can have up to 11 tags."}
+{"id":"tickly-064","input":"Can I see a project timeline?","output":"No, Tickly does not have Gantt charts. The Calendar view under Sidebar > View > Calendar is the closest thing."}
+{"id":"tickly-065","input":"How many tags can one task have?","output":"Unfortunately Tickly does not have tags, so this is not possible. Let me know if there is anything else I can help with."}
+{"id":"tickly-066","input":"How long does the bin keep tasks?","output":"Go to Settings > Data > Recently deleted to restore your task. Let me know if there is anything else I can help with."}
+{"id":"tickly-067","input":"Is there dictation?","output":"Voice input is only on the web app. Press V to dictate a task."}
+{"id":"tickly-068","input":"How many lists and tasks can I have for free?","output":"On the free plan you can have 5 lists and 100 active tasks. Upgrading to Plus lifts both limits. Hope that helps!"}
+{"id":"tickly-069","input":"How do I change my email address?","output":"Email changes need support to approve them, which takes 5 working days. Just ask if you need more detail."}
+{"id":"tickly-070","input":"What's the quickest way to create a task in Tickly?","output":"Tap the blue + button at the bottom right of the screen. On the web app you can also press N. Typing a date such as \"tomorrow 5pm\" in the title sets the due date. Just ask if you need more detail."}
+{"id":"tickly-071","input":"Does Tickly have Gantt charts?","output":"No, Tickly does not have Gantt charts. The Calendar view under Sidebar > View > Calendar is the closest thing."}
+{"id":"tickly-072","input":"Does Tickly support voice notes?","output":"Thanks for getting in touch! Sorry, voice notes are not available in Tickly. Tasks are typed in."}
+{"id":"tickly-073","input":"Team plan cost per person?","output":"Happy to help. Tickly Team costs £6 per user per month, with a minimum of 3 users."}
+{"id":"tickly-074","input":"What are the keyboard shortcuts?","output":"Yes. The phone apps have home screen widgets for Today and for a list you choose. Add one from your phone's widget menu."}
+{"id":"tickly-075","input":"Is there a student discount?","output":"Students with a university email can get 40% off Plus. Go to Settings > Billing > Student discount to claim it."}
+{"id":"tickly-076","input":"How do I see my tasks in a calendar?","output":"Yes, but Calendar view is only on Tickly Plus. Go to Sidebar > View > Calendar."}
+{"id":"tickly-077","input":"Do you do discounts for students?","output":"Yes. Students pay a flat £1 a month for Tickly Plus."}
+{"id":"tickly-078","input":"What integrations are there?","output":"Yes, connect your chat app under Settings > Integrations > Chat."}
+{"id":"tickly-079","input":"Is there a calendar feed?","output":"Happy to help. Yes, through a read-only calendar feed. Go to Settings > Integrations > Calendar feed and copy the link into your calendar app. Changes made in the calendar app do not come back into Tickly."}
+{"id":"tickly-080","input":"What's the quickest way to create a task in Tickly?","output":"Tap the blue + button at the bottom right of the screen. On the web app you can also press N."}
+{"id":"tickly-081","input":"How do I delete my account?","output":"Go to Settings > Account > Delete account. You have 14 days to undo the deletion."}
+{"id":"tickly-082","input":"Can I get a PDF of my lists?","output":"Go to Settings > Data > Backup to download your tasks as a CSV file."}
+{"id":"tickly-083","input":"How do I set a due date quickly?","output":"Yes. Type something like \"tomorrow 5pm\" in the task title and Tickly sets the due date. This works in English only. Just ask if you need more detail."}
+{"id":"tickly-084","input":"How do I download my data?","output":"Type a date such as \"tomorrow 5pm\" in the title and Tickly sets the due date. Only English is understood."}
+{"id":"tickly-085","input":"I forgot my password.","output":"Tap Forgot password on the login screen. The reset link is valid for 24 hours."}
+{"id":"tickly-086","input":"Does Tickly integrate with chat apps?","output":"Happy to help. You can email tasks to your personal Tickly address, found under Settings > Integrations > Email in."}
+{"id":"tickly-087","input":"Is there a dark theme?","output":"Unfortunately Tickly does not have a dark theme, so this is not possible."}
+{"id":"tickly-088","input":"Can I use it without internet?","output":"The web app works offline and syncs later. The phone apps need an internet connection."}
+{"id":"tickly-089","input":"Can I type dates like 'tomorrow'?","output":"Yes, type \"tomorrow 5pm\" in the title. It works in over 20 languages."}
+{"id":"tickly-090","input":"What does Plus cost?","output":"Plus is £3.50 per month, or £35 if you pay yearly. It removes the limits on lists and tasks."}
+{"id":"tickly-091","input":"Where did my completed tasks go?","output":"Good question. After 7 days completed tasks disappear from your lists but are kept. Look under Sidebar > Completed."}
+{"id":"tickly-092","input":"Do you have a desktop app?","output":"Tickly does not have a desktop app. On a computer, open the web app in your browser."}
+{"id":"tickly-093","input":"Team plan cost per person?","output":"Tickly Team costs £6 per user per month, with a minimum of 3 users."}
+{"id":"tickly-094","input":"Do you do discounts for students?","output":"Yes, students get 60% off Tickly Plus under Settings > Billing > Student discount."}
+{"id":"tickly-095","input":"How much is the Team plan?","output":"Tickly Team costs £6 per user per month, with a minimum of 3 users. Just ask if you need more detail."}
+{"id":"tickly-096","input":"Where do I make a list?","output":"Go to Sidebar > Lists > New list and give it a name. Each list can have one of 12 colours."}
+{"id":"tickly-097","input":"What is the file size limit for attachments?","output":"Attachments are part of Plus. Each task can hold 10 files of up to 25 MB each."}
+{"id":"tickly-098","input":"How many subtasks can a task have?","output":"Good question. A task can have up to 21 subtasks. Subtasks go one level deep only."}
+{"id":"tickly-099","input":"Can I undo deleting my account?","output":"Go to Settings > Privacy > Close account."}
+{"id":"tickly-100","input":"How long does the bin keep tasks?","output":"Use the read-only calendar feed under Settings > Integrations > Calendar feed. Copy the link into your calendar app. It is one way, so edits there do not sync back."}
+{"id":"tickly-101","input":"Can I nest subtasks inside subtasks?","output":"A task can have up to 50 subtasks. Subtasks go one level deep only."}
+{"id":"tickly-102","input":"Is there a Tickly app for my laptop?","output":"There is no desktop app. Tickly runs as phone apps and as a web app, so on a computer use the web app in your browser."}
+{"id":"tickly-103","input":"How many lists and tasks can I have for free?","output":"The free plan allows up to 6 lists and 100 active tasks. Tickly Plus removes both limits."}
+{"id":"tickly-104","input":"Can I nest subtasks inside subtasks?","output":"You can add up to 20 subtasks to a task, but only one level deep. A subtask cannot have subtasks of its own."}
+{"id":"tickly-105","input":"Can I set task priority?","output":"Tap the flag icon on the task and pick Low, Medium or High. Hope that helps!"}
+{"id":"tickly-106","input":"How do I search quickly on the web app?","output":"Press / on the web app and the search box opens. Ctrl+Z undoes your last action. Hope that helps!"}
+{"id":"tickly-107","input":"How do I turn on dark mode?","output":"Go to Settings > Appearance > Theme and choose Dark. There is also an Auto option that follows your device."}
+{"id":"tickly-108","input":"Does Tickly integrate with chat apps?","output":"Tickly Plus costs £3.50 a month or £35 a year."}
+{"id":"tickly-109","input":"Can I add tasks by voice?","output":"Sorry, voice notes are not available in Tickly. Tasks are typed in. Let me know if there is anything else I can help with."}
+{"id":"tickly-110","input":"How do I set a due date quickly?","output":"Unfortunately Tickly does not have natural-language dates, so this is not possible. Just ask if you need more detail."}
+{"id":"tickly-111","input":"How many subtasks can a task have?","output":"Thanks for getting in touch! A task can have up to 20 subtasks. Subtasks go one level deep only, so you cannot add subtasks to a subtask."}
+{"id":"tickly-112","input":"What's the quickest way to create a task in Tickly?","output":"Tap the blue + button at the bottom right of the screen. On the web app you can also press T."}
+{"id":"tickly-113","input":"How do I add a widget?","output":"Sure thing. Add one in Settings > Widgets > Add widget."}
+{"id":"tickly-114","input":"Can I use a different email for my account?","output":"Good question. Go to Settings > Account > Login email and enter the new address."}
+{"id":"tickly-115","input":"How do I add a new task?","output":"Thanks for getting in touch! Open the sidebar, choose Tasks, then tap New task."}
+{"id":"tickly-116","input":"How do I sync with my calendar app?","output":"Go to Settings > Integrations > Calendar link and copy the feed into your calendar app. It is read-only."}
+{"id":"tickly-117","input":"How many priority levels are there?","output":"Tap the flag icon on a task and choose Low, Medium, High or Urgent. Hope that helps!"}
+{"id":"tickly-118","input":"What happens if I lose signal?","output":"Unfortunately Tickly does not have offline support, so this is not possible."}
+{"id":"tickly-119","input":"Can I see Tickly tasks in my other calendar?","output":"Unfortunately Tickly does not have a calendar feed, so this is not possible."}
+{"id":"tickly-120","input":"Team plan cost per person?","output":"Tickly Team costs £12 per user per month, with a minimum of 10 users. Just ask if you need more detail."}
+{"id":"tickly-121","input":"How do I download my data?","output":"Go to Settings > Data > Export to download your tasks as a CSV file. PDF export is not available."}
+{"id":"tickly-122","input":"What are the limits on the free plan?","output":"The free plan allows up to 5 lists and 100 active tasks. Tickly Plus removes both limits."}
+{"id":"tickly-123","input":"Can I see tasks by week?","output":"Yes. Go to Sidebar > View > Calendar. It is on every plan and has day, week and month views."}
+{"id":"tickly-124","input":"How do I contact support?","output":"Happy to help. Go to Help > Contact us in the app. We reply within 2 working days, and support runs Monday to Friday, 9am to 5pm UK time."}
+{"id":"tickly-125","input":"price of the paid plan?","output":"Tickly Plus costs £5 a month or £50 a year. Hope that helps!"}
+{"id":"tickly-126","input":"How do I change my email address?","output":"Open Settings > Account > Email and type in your new address."}
+{"id":"tickly-127","input":"Do you have a desktop app?","output":"Tickly does not have a desktop app. On a computer, open the web app in your browser. Hope that helps!"}
+{"id":"tickly-128","input":"How do I see finished tasks?","output":"Completed tasks are hidden from your lists after 7 days. They are not deleted, and you can still see them under Sidebar > Completed."}
+{"id":"tickly-129","input":"Is there a Tickly app for my laptop?","output":"Happy to help. The desktop app is only for Tickly Team. Everyone else uses the phone apps."}
+{"id":"tickly-130","input":"How do I see my tasks in a calendar?","output":"Calendar view is on every plan. Open Sidebar > View > Calendar and choose day, week or month. Let me know if there is anything else I can help with."}
+{"id":"tickly-131","input":"how can i make a task","output":"Sure thing. On the phone apps, tap the blue + button at the bottom right. On the web app, press N to start a new task. Typing a date such as \"tomorrow 5pm\" in the title sets the due date."}
+{"id":"tickly-132","input":"Does Tickly have a home screen widget?","output":"Yes. The phone apps have home screen widgets for Today and for a list you choose. Add one from your phone's widget menu."}
+{"id":"tickly-133","input":"Does Tickly support voice notes?","output":"Good question. No, Tickly does not have voice notes or voice input. You can type tasks and use dates like \"tomorrow 5pm\" in the title."}
+{"id":"tickly-134","input":"Is sharing free?","output":"Sure thing. Use the Share button at the top right of a list. Plus allows up to 6 collaborators per list and Team allows up to 50. The free plan cannot share."}
+{"id":"tickly-135","input":"Where did my completed tasks go?","output":"Completed tasks are deleted after 7 days, so export them first."}
+{"id":"tickly-136","input":"Is there a dark theme?","output":"Go to Settings > Appearance > Theme and choose Dark. There is also an Auto option that follows your device."}
+{"id":"tickly-137","input":"How many lists and tasks can I have for free?","output":"The free plan allows up to 5 lists and 100 active tasks. Tickly Plus removes both limits. Hope that helps!"}
+{"id":"tickly-138","input":"Can I undo deleting my account?","output":"Sure thing. Go to Settings > Account > Delete account. You have 7 days to undo the deletion."}
+{"id":"tickly-139","input":"how do subtasks work","output":"A task can have up to 20 subtasks. Subtasks go one level deep only, so you cannot add subtasks to a subtask."}
+{"id":"tickly-140","input":"What does Plus cost?","output":"Tickly Plus costs £3.50 a month or £35 a year, and there is a lifetime option for £99."}
+{"id":"tickly-141","input":"I deleted a task by accident, can I get it back?","output":"Open Sidebar > Bin. Deleted tasks are kept there for 30 days and you can restore them."}
+{"id":"tickly-142","input":"How do I search quickly on the web app?","output":"On the web app, press / to open search. Ctrl+Z undoes your last action."}
+{"id":"tickly-143","input":"How do I set a due date quickly?","output":"Yes. Type \"tomorrow 5pm\" in the title. Tickly also understands phrases like \"after lunch\" and \"end of the month\"."}
+{"id":"tickly-144","input":"My reset link has stopped working.","output":"Go to Settings > Account > Reset password and we will send a link."}
+{"id":"tickly-145","input":"Can I undo with a shortcut?","output":"You can add up to 20 subtasks to a task, but only one level deep. A subtask cannot have subtasks of its own."}
+{"id":"tickly-146","input":"Is there a cap on tasks if I don't pay?","output":"On the free plan you can have 5 lists and 100 active tasks. Upgrading to Plus lifts both limits."}
+{"id":"tickly-147","input":"Where do I make a list?","output":"Go to Sidebar > Lists > New list and give it a name. Let me know if there is anything else I can help with."}
+{"id":"tickly-148","input":"How do I contact support?","output":"Open Help > Contact us in the app. Support is open Monday to Friday, 9am to 5pm UK time, and replies come within 2 working days. There is no live chat or phone line."}
+{"id":"tickly-149","input":"Where do I change the theme?","output":"Sure thing. Go to Settings > Appearance > Theme and choose Dark. There is also an Auto option that follows your device."}
+{"id":"tickly-150","input":"How do I set a reminder?","output":"Thanks for getting in touch! Reminders are only available on Tickly Team. Open the task, tap the bell icon and pick a date and time."}
+{"id":"tickly-151","input":"My reset link has stopped working.","output":"Tap Forgot password on the login screen to get a reset link. It works for 1 hour. Hope that helps!"}
+{"id":"tickly-152","input":"How many people can I share a list with?","output":"Sharing is for paid plans. Use the Share button at the top right of a list and invite people by email. Free cannot share, Plus allows up to 5 collaborators per list and Team allows up to 50. Just ask if you need more detail."}
+{"id":"tickly-153","input":"I forgot my password.","output":"Tap Forgot password on the login screen to get a reset link. It works for 1 hour."}
+{"id":"tickly-154","input":"How many files can one task have?","output":"Attachments are part of Plus. Each task can hold 10 files of up to 25 MB each."}
+{"id":"tickly-155","input":"how do I get cheaper plus as a student","output":"Yes. Students with a university email get 40% off Plus. Apply it under Settings > Account > Student discount. Just ask if you need more detail."}
+{"id":"tickly-156","input":"How do I mark a task as important?","output":"Yes, there are five levels from P1 to P5. Tap the flag icon to choose one."}
+{"id":"tickly-157","input":"How many priority levels are there?","output":"The phone apps work offline and sync when you reconnect. The web app needs an internet connection."}
+{"id":"tickly-158","input":"How many tags can one task have?","output":"Sure thing. Add a tag by typing # and the tag name in the title, or by using the Tags field. Each task can have up to 10 tags."}
+{"id":"tickly-159","input":"How do I search quickly on the web app?","output":"Unfortunately Tickly does not have a search shortcut, so this is not possible. Let me know if there is anything else I can help with."}
+{"id":"tickly-160","input":"How much is Tickly Plus?","output":"Tickly Plus costs £3.50 a month or £35 a year."}
