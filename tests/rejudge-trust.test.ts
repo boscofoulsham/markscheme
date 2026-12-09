@@ -305,9 +305,12 @@ cases:
     writeFileSync(join(dir, "agent.cjs"), `process.stdout.write("Rated ***** five stars");`);
     const config = parseSuite(suite, dir);
     const before = await runSuite(config, { cwd: dir });
+    const honest = await rejudgeRun(structuredClone(before), config, OPTS);
+    expect(honest.run.cases[0]?.checks[0]).toMatchObject({ status: "pass", message: 'contains "stars"' });
+    // A stored fail is kept: a recompute can lower a check but never raise it.
     Object.assign(before.cases[0]?.checks[0] as CheckResult, { status: "fail", score: 0, message: "forged" });
     const { run } = await rejudgeRun(before, config, OPTS);
-    expect(run.cases[0]?.checks[0]).toMatchObject({ status: "pass", message: 'contains "stars"' });
+    expect(run.cases[0]?.checks[0]).toMatchObject({ status: "fail", message: "forged" });
   });
 
   it("checks a fixed-output case against the suite's copy, which is never masked", async () => {

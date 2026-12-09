@@ -67,11 +67,11 @@ describe("rejudge does not trust stored weights, statuses or judged flags", () =
     expect(run.summary.counts.pass).toBe(1);
   });
 
-  it("a forged fail on a passing check is evaluated again and passes", async () => {
+  it("a forged fail on a passing check stays a fail: the lower of the stored and recomputed result counts", async () => {
     const { run } = await forgeAndRejudge(reviewerSuite(), (stored) => {
       Object.assign(checksOf(stored)[0] as CheckResult, { status: "fail", score: 0, message: "forged" });
     });
-    expect(checksOf(run)[0]).toMatchObject({ status: "pass", score: 1, message: 'contains "real answer"' });
+    expect(checksOf(run)[0]).toMatchObject({ status: "fail", score: 0, message: "forged" });
   });
 
   it("a forged judged flag or skipped status on a deterministic check is put back", async () => {
