@@ -87,6 +87,8 @@ function move(step) {
 function save(label) {
   var item = items[index];
   if (!item) return;
+  // A critique says why an output failed, so labelling it a pass clears the critique (notes are kept).
+  if (label === "pass") $("critique").value = "";
   var body = { id: item.id, label: label, critique: $("critique").value, notes: $("notes").value };
   fetch("/api/label", {
     method: "POST",
@@ -160,7 +162,8 @@ export function renderPage(token: string, nonce: string): string {
     <button type="button" id="btn-unknown" class="unknown" aria-pressed="false">Unknown (u)</button>
   </div>
   <label for="critique">Critique: why it failed, in your words</label>
-  <input type="text" id="critique" autocomplete="off">
+  <input type="text" id="critique" autocomplete="off" aria-describedby="critique-hint">
+  <p id="critique-hint" class="muted">Only for failures: labelling an item a pass clears its critique. Notes are kept.</p>
   <label for="notes">Notes: what went wrong, in your own words (open coding)</label>
   <textarea id="notes"></textarea>
   <div class="row"><button type="button" id="save">Save notes (Ctrl+Enter)</button></div>

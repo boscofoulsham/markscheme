@@ -13,13 +13,16 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 // with a clear message instead of reaching the HTML. Unknown keys are allowed (looseObject) for forward compatibility.
 
 const nullableNumber = z.number().nullable();
-const interval = z.looseObject({ lo: z.number(), hi: z.number() });
+/** A score, rate or interval end: a share from 0 to 1. Anything else would render as a nonsense percentage. */
+const unit = z.number().min(0, { error: "must be between 0 and 1" }).max(1, { error: "must be between 0 and 1" });
+const nullableUnit = unit.nullable();
+const interval = z.looseObject({ lo: unit, hi: unit });
 
 const check = z.looseObject({
   id: z.string(),
   kind: z.string(),
   status: z.enum(["pass", "fail", "skipped", "error"]),
-  score: z.number(),
+  score: unit,
   judged: z.boolean(),
   message: z.string(),
   location: z.looseObject({ file: z.string(), line: z.number(), column: z.number().optional() }).optional(),
@@ -40,7 +43,7 @@ const attempt = z.looseObject({
   output: z.string(),
   exitCode: nullableNumber,
   durationMs: z.number(),
-  score: nullableNumber,
+  score: nullableUnit,
   passed: z.boolean().nullable(),
   usage: usage.optional(),
   traceFiles: z.array(z.string()).optional(),
@@ -49,12 +52,12 @@ const attempt = z.looseObject({
 const caseReliability = z.looseObject({
   n: z.number(),
   passes: z.number(),
-  passRate: z.number(),
+  passRate: unit,
   wilson: interval,
   k: z.number(),
-  passAtK: z.number(),
-  passHatK: z.number(),
-  meanScore: nullableNumber,
+  passAtK: unit,
+  passHatK: unit,
+  meanScore: nullableUnit,
   scoreVariance: nullableNumber,
 });
 
@@ -74,11 +77,12 @@ const caseResult = z.looseObject({
 const suiteReliability = z.looseObject({
   k: z.number(),
   cases: z.number(),
-  passAtK: z.number(),
-  passHatK: z.number(),
-  passRate: z.number(),
+  passAtK: unit,
+  passHatK: unit,
+  passRate: unit,
   wilson: interval,
-  meanScore: nullableNumber,
+  passRateInterval: interval.optional(),
+  meanScore: nullableUnit,
   scoreVariance: nullableNumber,
   usage,
   perAttempt: z.looseObject({ costUsd: nullableNumber, latencyMs: z.number(), inputTokens: z.number(), outputTokens: z.number() }),
@@ -88,9 +92,9 @@ const retrieval = z.looseObject({
   checks: z.number(),
   errored: z.number(),
   k: nullableNumber,
-  recall_at_k: z.number(),
-  mrr: z.number(),
-  ndcg_at_k: z.number(),
+  recall_at_k: unit,
+  mrr: unit,
+  ndcg_at_k: unit,
 });
 
 const runSchema = z.looseObject({
@@ -100,13 +104,13 @@ const runSchema = z.looseObject({
   finishedAt: z.string(),
   harnessVersion: z.string(),
   judge: z.looseObject({ id: z.string().nullable(), available: z.boolean() }),
-  threshold: z.number(),
+  threshold: unit,
   passed: z.boolean(),
   failureReasons: z.array(z.string()),
   summary: z.looseObject({
-    deterministic: nullableNumber,
-    judged: nullableNumber,
-    overall: nullableNumber,
+    deterministic: nullableUnit,
+    judged: nullableUnit,
+    overall: nullableUnit,
     counts: z.looseObject({ pass: z.number(), fail: z.number(), skipped: z.number(), error: z.number() }),
     judgeSkipped: z.number(),
   }),
@@ -122,9 +126,9 @@ const metrics = z.looseObject({
   tn: z.number(),
   fn: z.number(),
   unknown: z.number(),
-  tpr: nullableNumber,
-  tnr: nullableNumber,
-  accuracy: nullableNumber,
+  tpr: nullableUnit,
+  tnr: nullableUnit,
+  accuracy: nullableUnit,
   kappa: nullableNumber,
 });
 
@@ -135,7 +139,7 @@ const calibrationSchema = z.looseObject({
   judge: z.looseObject({ id: z.string(), source: z.enum(["live", "verdicts-file"]) }),
   metrics: z.looseObject({ dev: metrics, test: metrics }),
   correctedPassRate: z
-    .looseObject({ observed: z.number(), corrected: z.number(), lo: z.number(), hi: z.number(), n: z.number() })
+    .looseObject({ observed: unit, corrected: unit, lo: unit, hi: unit, n: z.number() })
     .nullable(),
   warnings: z.array(z.string()),
 });

@@ -211,7 +211,7 @@ describe("findings 2c, 3 and 12: action and workflows", () => {
 
   it("the v2 example workflow publishes results for the comparison it makes", () => {
     const wf = parse(read("examples/workflows/agent-repo-v2.yml")) as { jobs: Record<string, { steps: Step[] }> };
-    const main = wf.jobs["eval-main"]?.steps.find((s) => s.uses?.startsWith("boscofoulsham/markscheme@v2"));
-    expect(main?.with?.["publish-results"]).toBe("true");
+    const push = wf.jobs.publish?.steps.find((s) => s.run?.includes("git push"));
+    expect(push?.run).toContain("git add results.json");
   });
 });

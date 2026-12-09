@@ -2,6 +2,7 @@
 
 import { calibratedRubricRequest, readRubricAnswer, type FewShotExample, type RubricVerdict } from "../assertions/rubric.ts";
 import type { Judge, LabelRecord } from "../types.ts";
+import { mapLimit } from "../util/concurrency.ts";
 
 /** Judge calls in flight at once. */
 export const JUDGE_CONCURRENCY = 4;
@@ -9,20 +10,6 @@ export const JUDGE_CONCURRENCY = 4;
 const MAX_LISTED = 5;
 
 export type LiveResult = { ok: true; verdicts: Map<string, RubricVerdict> } | { ok: false; message: string };
-
-/** Runs fn over items with at most `limit` calls in flight; results keep the input order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  async function worker(): Promise<void> {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index] as T);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 
 type Graded = { id: string; verdict: RubricVerdict } | { id: string; problem: string };
 

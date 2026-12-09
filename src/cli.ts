@@ -15,6 +15,7 @@ import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
 import { redactDeep, secretValues } from "./secrets.ts";
+import { markdownCell } from "./util/markdown.ts";
 import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -79,15 +80,17 @@ function cachedLine(run: RunResult): string | undefined {
   return n === 0 ? undefined : `${n} judged answer${n === 1 ? "" : "s"} came from the cache`;
 }
 
-function cell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+/** A check's name in the summary: its id without the exact "case:<caseId>/" prefix, so case ids with "/" work. */
+export function checkName(checkId: string, caseId: string): string {
+  const prefix = `case:${caseId}/`;
+  return checkId.startsWith(prefix) ? checkId.slice(prefix.length) : checkId;
 }
 
 /** Markdown report: headline, scores, failure reasons, then one row per check. */
 export function renderSummary(run: RunResult): string {
   const s = run.summary;
   const lines: string[] = [];
-  lines.push(`## markscheme: ${cell(run.suite)}`, "");
+  lines.push(`## markscheme: ${markdownCell(run.suite)}`, "");
   const verdict = run.passed ? "passed" : "failed";
   lines.push(
     `**${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""}** against a threshold of ${formatPercent(run.threshold)}: **${verdict}**`,
@@ -99,23 +102,23 @@ export function renderSummary(run: RunResult): string {
     "",
   );
   const judge = run.judge.id ? `${run.judge.id} (${run.judge.available ? "available" : "not available"})` : "none";
-  lines.push(`Judge: ${cell(judge)}. Harness ${run.harnessVersion}.`, "");
+  lines.push(`Judge: ${markdownCell(judge)}. Harness ${run.harnessVersion}.`, "");
   const fromCache = cachedLine(run);
   if (fromCache) lines.push(`${fromCache.charAt(0).toUpperCase()}${fromCache.slice(1)}.`, "");
   if (run.retrieval) lines.push(`Retrieval: ${retrievalLine(run)}.`, "");
-  for (const line of reliabilityLines(run)) lines.push(`${cell(line.charAt(0).toUpperCase() + line.slice(1))}.`, "");
+  for (const line of reliabilityLines(run)) lines.push(`${markdownCell(line.charAt(0).toUpperCase() + line.slice(1))}.`, "");
   if (run.failureReasons.length > 0) {
     lines.push("Why it failed:", "");
-    for (const r of run.failureReasons) lines.push(`- ${cell(r)}`);
+    for (const r of run.failureReasons) lines.push(`- ${markdownCell(r)}`);
     lines.push("");
   }
   lines.push("| Case | Check | Status | Score | Message |", "|---|---|---|---|---|");
   for (const c of run.cases) {
-    if (c.checks.length === 0) lines.push(`| ${cell(c.caseId)} | (none) | | | |`);
+    if (c.checks.length === 0) lines.push(`| ${markdownCell(c.caseId)} | (none) | | | |`);
     for (const k of c.checks) {
       const score = k.status === "pass" || k.status === "fail" ? formatPercent(k.score) : "";
-      const name = k.location ? `${k.kind} (${k.location.file}:${k.location.line})` : k.id.replace(/^case:[^/]*\//, "");
-      lines.push(`| ${cell(c.caseId)} | ${cell(name)} | ${k.status} | ${score} | ${cell(k.message)} |`);
+      const name = k.location ? `${k.kind} (${k.location.file}:${k.location.line})` : checkName(k.id, c.caseId);
+      lines.push(`| ${markdownCell(c.caseId)} | ${markdownCell(name)} | ${k.status} | ${score} | ${markdownCell(k.message)} |`);
     }
   }
   return `${lines.join("\n")}\n`;
@@ -154,8 +157,8 @@ function shortSummary(run: RunResult, outDir: string): string {
 
 /**
  * Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available.
- * The values of secret-looking environment variables (names containing KEY, TOKEN, SECRET or PASSWORD) are replaced
- * with "***" everywhere in the run first. Returns the redacted run, which is what callers should print.
+ * Secrets are replaced with "***" everywhere in the run first: the values of secret-looking environment variables
+ * and the password of any URL with a password (see src/secrets.ts). Returns the redacted run, which callers print.
  */
 export async function writeResults(raw: RunResult, outDir: string, io: CliIo): Promise<RunResult> {
   const run = redactDeep(raw, secretValues({ ...process.env, ...io.env }));

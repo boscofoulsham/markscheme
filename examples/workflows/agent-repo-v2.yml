@@ -3,9 +3,10 @@
 #
 # What it does:
 #   - On pull requests it runs every case 3 times, then compares the result with the last run on the main branch
-#     and fails the job only when the candidate is significantly worse (McNemar or paired bootstrap, alpha 0.05).
-#   - On pushes to main it runs the suite again and publishes score.json and (with publish-results) results.json
-#     to the "badges" branch.
+#     and fails the job only when the candidate is significantly worse. The verdict comes from a paired sign-flip
+#     permutation test on case scores (alpha 0.05). McNemar and a bootstrap interval are shown for information.
+#   - On pushes to main it runs the suite again in a read-only job and uploads score.json and results.json as an
+#     artifact. A second job, which runs no agent code, downloads them and pushes them to the "badges" branch.
 #     The next pull request compares against that results.json.
 # The first run has no baseline, so the comparison is skipped with a warning.
 name: Agent evals
@@ -43,12 +44,12 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
-  # Pushes to main: the only job with write access, used to update the badges branch.
+  # Pushes to main: runs the agent with a read-only token. The action uploads its results as an artifact.
   eval-main:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -61,9 +62,59 @@ jobs:
           repeat: "3"
           # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
           require-judge: "true"
-          publish-badge: "true"
-          # Also publish results.json (every case input and output) so pull requests can compare against it.
-          # It is readable by anyone who can read the repository; secret values from the environment are redacted.
-          publish-results: "true"
+          # The publish job below pushes the badge, so this job never needs write access.
+          publish-badge: "false"
+          artifact-name: markscheme-main
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # The only job with write access. It runs no agent code and checks nothing out: it downloads the artifact and
+  # pushes score.json and results.json to the badges branch.
+  publish:
+    needs: eval-main
+    # Publish a failing score too, so the badge never shows a stale pass. Never on pull requests.
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: markscheme-main
+          path: markscheme-main
+      # results.json holds every case input and output, so the badges branch shows them to anyone who can read
+      # the repository. Secret values from the environment were redacted when it was written. Pull requests
+      # need it for compare-to: badge-branch; delete the results.json lines below to publish the badge only.
+      - name: Push score.json and results.json to the badges branch
+        env:
+          MS_TOKEN: ${{ github.token }}
+          MS_BADGE_BRANCH: badges
+        run: |
+          set -euo pipefail
+          if [ ! -f markscheme-main/score.json ]; then
+            echo "::warning::No score.json was produced, so the badge was not updated."
+            exit 0
+          fi
+          # The files came from the job that ran the agent, so check they are what markscheme writes.
+          jq -e '.schemaVersion == 1' markscheme-main/score.json > /dev/null
+          tmp="$(mktemp -d)"
+          cp markscheme-main/score.json "$tmp/score.json"
+          if [ -f markscheme-main/results.json ]; then
+            jq -e '.schema == "markscheme.run/v1"' markscheme-main/results.json > /dev/null
+            cp markscheme-main/results.json "$tmp/results.json"
+          fi
+          cd "$tmp"
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          git init --quiet
+          git switch --quiet --orphan "$MS_BADGE_BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add score.json
+          if [ -f results.json ]; then git add results.json; fi
+          git commit --quiet -m "Update markscheme badge"
+          auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          # The token reaches git through its environment, never on a command line.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$MS_BADGE_BRANCH"
+          echo "Published to branch $MS_BADGE_BRANCH."
