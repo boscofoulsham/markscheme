@@ -3,13 +3,15 @@
 # force-pushed. Used by the action (publish-badge, and mode: publish) and by this repository's workflows.
 #
 # Inputs come from the environment, never from arguments:
-#   MS_FILES           the files to publish, one path per line: score.json, and results.json if wanted
+#   MS_FILES           the files to publish, one path per line: score.json, and results.json or report.html if wanted
+#                      (report.html is pushed as index.html, with an empty .nojekyll, so GitHub Pages can serve the branch)
 #   MS_BADGE_BRANCH    the branch to push, for example badges
 #   MS_TOKEN           a token that may push to the repository (contents: write)
 #   GITHUB_SERVER_URL, GITHUB_REPOSITORY   set by GitHub Actions; the push goes to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git
 #
 # The files may come from a job that ran agent code, so they are checked first: score.json must be a shields.io
-# endpoint badge and results.json a markscheme results file. The token reaches git through its environment
+# endpoint badge, results.json a markscheme results file and report.html a markscheme report (one file, no script,
+# with its Content-Security-Policy). The token reaches git through its environment
 # (GIT_CONFIG_*), never on a command line, where other processes could see it. Global and system git config are
 # ignored, so a hook or proxy written there earlier in the job has no effect.
 set -euo pipefail
@@ -31,9 +33,9 @@ while IFS= read -r file; do
   if [ -z "$file" ]; then continue; fi
   name="$(basename -- "$file")"
   case "$name" in
-    score.json | results.json) ;;
+    score.json | results.json | report.html) ;;
     *)
-      echo "::error::Only score.json and results.json are published, not $name."
+      echo "::error::Only score.json and results.json are published, not $name (and report.html, for Pages)."
       exit 1
       ;;
   esac
@@ -41,6 +43,8 @@ while IFS= read -r file; do
     echo "::error::$file does not exist."
     exit 1
   fi
+  # The report is served as index.html, the page GitHub Pages opens for the site root.
+  if [ "$name" = "report.html" ]; then name="index.html"; fi
   cp -- "$file" "$tmp/$name"
 done <<< "$MS_FILES"
 if [ ! -f "$tmp/score.json" ]; then
@@ -70,6 +74,15 @@ MS_DIR="$tmp" node -e '
     console.log("::error::results.json is not a markscheme results file, so nothing was published.");
     process.exit(1);
   }
+  if (existsSync(join(dir, "index.html"))) {
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    const isReport = statSync(join(dir, "index.html")).size <= 20 * 1024 * 1024 && /^<!DOCTYPE html>/i.test(html)
+      && html.includes("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src \x27none\x27;") && !/<script/i.test(html);
+    if (!isReport) {
+      console.log("::error::report.html is not a markscheme report, so nothing was published.");
+      process.exit(1);
+    }
+  }
 '
 
 cd "$tmp"
@@ -80,6 +93,11 @@ git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git add -- score.json
 if [ -f results.json ]; then git add -- results.json; fi
+if [ -f index.html ]; then
+  # An empty .nojekyll tells GitHub Pages to serve the files as they are.
+  : > .nojekyll
+  git add -- index.html .nojekyll
+fi
 git commit --quiet -m "Update markscheme badge"
 auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
 echo "::add-mask::$auth"

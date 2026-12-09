@@ -102,3 +102,6 @@ jobs:
           # the repository. Secret values from the environment were redacted when it was written. Pull requests
           # need it for compare-to: badge-branch; set this to "false" to publish the badge only.
           publish-results: "true"
+          # Also publish the HTML report to GitHub Pages (docs/pages.md). It holds every case input and output and is
+          # public on a public repository, so check your outputs first, then remove the "#" to switch it on.
+          # publish-report: "true"
