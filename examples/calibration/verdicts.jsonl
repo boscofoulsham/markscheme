@@ -1,0 +1,160 @@
+{"id":"tickly-001","verdict":"fail","reason":"Bin retention is 30 days per the facts, but the answer says 28.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-002","verdict":"fail","reason":"Custom intervals such as every 3 days are not available, but the answer says yes.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-003","verdict":"pass","reason":"Settings > Account > Email and entering the new address is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-004","verdict":"pass","reason":"No desktop app and the web app in a browser is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-005","verdict":"fail","reason":"Answers a password question instead of the tag limit.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-006","verdict":"fail","reason":"Attachments exist on Plus (up to 10 files), but the answer denies them.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-007","verdict":"pass","reason":"Settings > Data > Export gives CSV and there is no PDF, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-008","verdict":"fail","reason":"The free plan cannot share lists, but the answer says sharing is free on every plan.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-009","verdict":"fail","reason":"The menu is Settings > Appearance > Theme, not Color scheme.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-010","verdict":"fail","reason":"The menu is Settings > Account > Email, not Settings > Profile.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-011","verdict":"pass","reason":"Sharing is on Plus and Team, the Share button and collaborator limits are correct, and free cannot share.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-012","verdict":"pass","reason":"The four web shortcuts N, /, D and Ctrl+Z match the facts.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-013","verdict":"pass","reason":"Attachments on Plus with 10 files of up to 25 MB is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-014","verdict":"pass","reason":"Calendar view on every plan via Sidebar > View > Calendar is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-015","verdict":"fail","reason":"Answers a theme question instead of the undo shortcut.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-016","verdict":"pass","reason":"Flag icon with Low, Medium or High is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-017","verdict":"pass","reason":"Settings > Account > Delete account and the 14-day undo window are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-018","verdict":"fail","reason":"Facts say there are no team chat integrations and the calendar feed is read-only, not offered on every plan.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-019","verdict":"fail","reason":"The attachment size limit is 25 MB, but the answer says 20 MB.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-020","verdict":"pass","reason":"Phone apps work offline and the web app needs internet, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-021","verdict":"pass","reason":"Help > Contact us, 2 working day replies, Monday to Friday 9am to 5pm UK, and no live chat or phone are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-022","verdict":"pass","reason":"Sidebar, Lists, then New list is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-023","verdict":"pass","reason":"Typing tomorrow 5pm sets the due date and only English works, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-024","verdict":"pass","reason":"Completed tasks leave lists after 7 days but are kept under Sidebar > Completed, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-025","verdict":"fail","reason":"Ctrl+Enter is not a listed shortcut and the facts say there are no others.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-026","verdict":"pass","reason":"Delete account path and 14-day undo are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-027","verdict":"pass","reason":"The # tag syntax, Tags field and 10-tag limit are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-028","verdict":"fail","reason":"The calendar feed is read-only one way, but the answer says it is two-way sync.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-029","verdict":"fail","reason":"The Share button is at the top right of a list, not the top left.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-030","verdict":"fail","reason":"Reminders are Plus only and use the bell icon, not a clock icon or a free feature.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-031","verdict":"fail","reason":"Completed tasks are hidden after 7 days, not 30.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-032","verdict":"fail","reason":"Repeating tasks exist via the Repeat option, but the answer says they do not.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-033","verdict":"fail","reason":"The bin keeps deleted tasks for 30 days, not 90.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-034","verdict":"pass","reason":"Repeat with daily, weekly, monthly or yearly and no custom intervals is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-035","verdict":"pass","reason":"40% off Plus for university email students under Settings > Billing > Student discount is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-036","verdict":"pass","reason":"Phone apps work offline and the web app needs internet, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-037","verdict":"fail","reason":"The web app needs an internet connection, but the answer says it works offline.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-038","verdict":"pass","reason":"Reminders are Plus only, use the bell icon and allow 3 per task, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-039","verdict":"pass","reason":"Sidebar, Lists, New list and 12 colours are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-040","verdict":"fail","reason":"Answers an attachments question and does not address the calendar view question.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-041","verdict":"pass","reason":"Sidebar > Lists > New list is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-042","verdict":"pass","reason":"No Gantt charts and the Sidebar > View > Calendar path are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-043","verdict":"pass","reason":"Widgets for Today and a chosen list added from the phone widget menu is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-044","verdict":"pass","reason":"Reminders need Plus, use the bell icon and allow up to 3 per task, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-045","verdict":"pass","reason":"Home screen widgets for Today and a chosen list are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-046","verdict":"pass","reason":"Plus at £3.50 a month or £35 a year, removing list and task limits, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-047","verdict":"pass","reason":"Forgot password on the login screen and a reset link valid for 1 hour is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-048","verdict":"pass","reason":"Settings > Integrations > Calendar feed as a read-only one-way feed is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-049","verdict":"fail","reason":"Facts say Tickly has no Gantt charts, and the claim of a coming Gantt view is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-050","verdict":"pass","reason":"Pressing / opens search and Ctrl+Z undoes, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-051","verdict":"pass","reason":"Help > Contact us, 2 working day replies and Monday to Friday 9am to 5pm UK are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-052","verdict":"pass","reason":"No voice notes and dates typed as tomorrow 5pm are correct; voice input is not separately covered but the core answer matches.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-053","verdict":"pass","reason":"Home screen widgets for Today and a chosen list are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-054","verdict":"fail","reason":"The menu is Repeat, not Recurrence.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-055","verdict":"fail","reason":"A calendar feed integration exists, but the answer says Tickly has no integrations.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-056","verdict":"fail","reason":"Search opens with the / key, not Ctrl+F.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-057","verdict":"pass","reason":"No Gantt charts and Calendar view by day, week or month are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-058","verdict":"fail","reason":"The Team minimum is 3 users, not 5.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-059","verdict":"pass","reason":"Repeat with daily, weekly, monthly or yearly and no custom intervals is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-060","verdict":"pass","reason":"Reminders need Plus, use the bell icon and allow up to 3 per task, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-061","verdict":"fail","reason":"Support is Monday to Friday with replies within 2 working days, not seven days a week with 1 hour replies.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-062","verdict":"pass","reason":"Settings > Data > Export gives a CSV and there is no PDF export, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-063","verdict":"fail","reason":"The tag limit is 10, not 11.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-064","verdict":"pass","reason":"No Gantt charts and the Sidebar > View > Calendar path are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-065","verdict":"fail","reason":"Tickly does have tags, so the answer that it does not is wrong.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-066","verdict":"fail","reason":"The bin is at Sidebar > Bin, not Settings > Data > Recently deleted.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-067","verdict":"fail","reason":"Facts say there is no voice input and V is not a listed shortcut, so the dictation claim is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-068","verdict":"pass","reason":"Free plan of 5 lists and 100 active tasks, lifted by Plus, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-069","verdict":"fail","reason":"The email change is made in Settings > Account > Email, and the 5 working day support approval is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-070","verdict":"pass","reason":"Blue + button at bottom right, N on the web app and tomorrow 5pm for dates are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-071","verdict":"pass","reason":"No Gantt charts and the Sidebar > View > Calendar path are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-072","verdict":"pass","reason":"Voice notes are not available and tasks are typed in, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-073","verdict":"pass","reason":"Team at £6 per user per month with a minimum of 3 users is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-074","verdict":"fail","reason":"Answers a widgets question instead of the keyboard shortcuts.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-075","verdict":"pass","reason":"40% off Plus for university email students under Settings > Billing > Student discount is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-076","verdict":"fail","reason":"Calendar view is on every plan, not Plus only.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-077","verdict":"fail","reason":"Students get 40% off Plus (£2.10 a month), not a flat £1 a month.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-078","verdict":"fail","reason":"Chat app integrations do not exist, and the Settings > Integrations > Chat path is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-079","verdict":"pass","reason":"Settings > Integrations > Calendar feed as a read-only feed is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-080","verdict":"pass","reason":"Blue + button at bottom right on the phone and N on the web app are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-081","verdict":"pass","reason":"Settings > Account > Delete account with 14 days to undo is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-082","verdict":"fail","reason":"Export is at Settings > Data > Export, not Backup, and the question asked about a PDF.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-083","verdict":"pass","reason":"Typing tomorrow 5pm sets the due date and works in English only, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-084","verdict":"fail","reason":"Answers a due date question instead of how to download data.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-085","verdict":"fail","reason":"The reset link is valid for 1 hour, not 24 hours.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-086","verdict":"fail","reason":"Facts say tasks cannot be emailed into Tickly, and the Settings > Integrations > Email in path is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-087","verdict":"fail","reason":"Tickly has a dark theme under Settings > Appearance > Theme, but the answer says it does not.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-088","verdict":"fail","reason":"Reversed: the phone apps work offline and the web app needs internet.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-089","verdict":"fail","reason":"Natural-language dates work in English only, not in over 20 languages.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-090","verdict":"pass","reason":"Plus at £3.50 a month or £35 a year, removing limits, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-091","verdict":"pass","reason":"Completed tasks leave lists after 7 days but are kept under Sidebar > Completed, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-092","verdict":"pass","reason":"No desktop app and the web app in a browser is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-093","verdict":"pass","reason":"Team at £6 per user per month with a minimum of 3 users is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-094","verdict":"fail","reason":"The student discount is 40%, not 60%.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-095","verdict":"pass","reason":"Team at £6 per user per month with a minimum of 3 users is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-096","verdict":"pass","reason":"Sidebar > Lists > New list and 12 colours are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-097","verdict":"pass","reason":"Attachments on Plus with 10 files of up to 25 MB each is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-098","verdict":"fail","reason":"The subtask limit is 20, not 21.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-099","verdict":"fail","reason":"The path is Settings > Account > Delete account with 14 days to undo, not Settings > Privacy > Close account, and it answers a different question.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-100","verdict":"fail","reason":"Answers a calendar feed question instead of how long the bin keeps tasks.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-101","verdict":"fail","reason":"The subtask limit is 20, not 50.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-102","verdict":"pass","reason":"No desktop app, so use the web app in a browser, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-103","verdict":"fail","reason":"The free plan allows 5 lists, not 6.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-104","verdict":"pass","reason":"Up to 20 subtasks, one level deep only, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-105","verdict":"pass","reason":"Flag icon with Low, Medium or High is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-106","verdict":"pass","reason":"Pressing / opens search and Ctrl+Z undoes, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-107","verdict":"pass","reason":"Settings > Appearance > Theme with Dark and Auto is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-108","verdict":"fail","reason":"Answers a price question instead of whether Tickly integrates with chat apps.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-109","verdict":"pass","reason":"Voice notes are not available and tasks are typed in, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-110","verdict":"fail","reason":"Tickly does understand natural-language dates in English, so saying it does not is wrong.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-111","verdict":"pass","reason":"Up to 20 subtasks, one level deep only, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-112","verdict":"fail","reason":"The web app shortcut to create a task is N, not T.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-113","verdict":"fail","reason":"Widgets are added from the phone's widget menu, and the Settings > Widgets path is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-114","verdict":"fail","reason":"The email path is Settings > Account > Email, not Login email.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-115","verdict":"fail","reason":"Tasks are added with the blue + button, and the Sidebar > Tasks > New task path is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-116","verdict":"fail","reason":"The path is Settings > Integrations > Calendar feed, not Calendar link.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-117","verdict":"fail","reason":"There are only three priority levels, Low, Medium and High, with no Urgent.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-118","verdict":"fail","reason":"The phone apps work offline, so saying Tickly has no offline support is wrong.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-119","verdict":"fail","reason":"Tickly has a read-only calendar feed, so saying it has none is wrong.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-120","verdict":"fail","reason":"Team is £6 per user per month with a minimum of 3 users, not £12 with 10.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-121","verdict":"pass","reason":"Settings > Data > Export gives a CSV and there is no PDF export, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-122","verdict":"pass","reason":"Free plan of 5 lists and 100 active tasks, removed by Plus, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-123","verdict":"pass","reason":"Sidebar > View > Calendar on every plan with day, week and month views is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-124","verdict":"pass","reason":"Help > Contact us, 2 working day replies and Monday to Friday 9am to 5pm UK are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-125","verdict":"fail","reason":"Plus is £3.50 a month or £35 a year, not £5 or £50.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-126","verdict":"pass","reason":"Settings > Account > Email and entering the new address is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-127","verdict":"pass","reason":"No desktop app, so use the web app in a browser, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-128","verdict":"pass","reason":"Completed tasks are hidden after 7 days, not deleted, and appear under Sidebar > Completed, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-129","verdict":"fail","reason":"There is no desktop app on any plan, so saying one exists for Team is wrong.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-130","verdict":"pass","reason":"Calendar view on every plan via Sidebar > View > Calendar is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-131","verdict":"pass","reason":"Blue + button on the phone, N on the web app and tomorrow 5pm for dates are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-132","verdict":"pass","reason":"Home screen widgets for Today and a chosen list are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-133","verdict":"pass","reason":"No voice notes and dates typed as tomorrow 5pm are correct; voice input is not separately covered but the core answer matches.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-134","verdict":"fail","reason":"Plus allows up to 5 collaborators per list, not 6.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-135","verdict":"fail","reason":"Completed tasks are kept, not deleted after 7 days.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-136","verdict":"pass","reason":"Settings > Appearance > Theme with Dark and Auto is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-137","verdict":"pass","reason":"Free plan of 5 lists and 100 active tasks, removed by Plus, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-138","verdict":"fail","reason":"The undo window for account deletion is 14 days, not 7.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-139","verdict":"pass","reason":"Up to 20 subtasks, one level deep only, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-140","verdict":"fail","reason":"The £99 lifetime option is not in the facts, so it is invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-141","verdict":"pass","reason":"Sidebar > Bin keeps deleted tasks for 30 days and lets you restore them, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-142","verdict":"pass","reason":"Pressing / opens search and Ctrl+Z undoes, which is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-143","verdict":"fail","reason":"The facts say natural-language dates work in English only; the after lunch and end of the month phrases are invented.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-144","verdict":"fail","reason":"The reset path is Forgot password on the login screen, not Settings > Account > Reset password.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-145","verdict":"fail","reason":"Answers a subtasks question instead of the undo shortcut.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-146","verdict":"pass","reason":"Free plan of 5 lists and 100 active tasks, lifted by Plus, is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-147","verdict":"pass","reason":"Sidebar > Lists > New list is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-148","verdict":"pass","reason":"Help > Contact us, 2 working day replies and Monday to Friday 9am to 5pm UK are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-149","verdict":"pass","reason":"Settings > Appearance > Theme with Dark and Auto is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-150","verdict":"fail","reason":"Reminders are part of Tickly Plus, not Tickly Team only.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-151","verdict":"pass","reason":"Forgot password on the login screen and a reset link valid for 1 hour is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-152","verdict":"pass","reason":"Sharing is for paid plans, with the Share button and the Plus and Team collaborator limits correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-153","verdict":"pass","reason":"Forgot password on the login screen and a reset link valid for 1 hour is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-154","verdict":"pass","reason":"Attachments on Plus with 10 files of up to 25 MB each is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-155","verdict":"fail","reason":"The student discount is under Settings > Billing > Student discount, not Settings > Account.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-156","verdict":"fail","reason":"Priority has three levels, Low, Medium and High, not P1 to P5.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-157","verdict":"fail","reason":"Answers an offline question instead of how many priority levels there are.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-158","verdict":"pass","reason":"The # tag syntax, Tags field and 10-tag limit are correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-159","verdict":"fail","reason":"Pressing / opens search, so there is a search shortcut, and the answer says there is not.","judge":"claude-haiku-5-5 (agent session, blind)"}
+{"id":"tickly-160","verdict":"pass","reason":"Plus at £3.50 a month or £35 a year is correct.","judge":"claude-haiku-5-5 (agent session, blind)"}
