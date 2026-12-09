@@ -8,6 +8,8 @@
 //   as cacheWriteTokens and cacheReadTokens, so cost estimates can price them at the cache rates.
 // - Each tool_use block becomes a "tool" span, paired with the user line's tool_result by tool_use_id.
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are not model calls and are skipped.
+// - Within a file, a line that repeats a message id or tool_use id is merged into the span with that id, so a re-sent
+//   line is never counted twice. The same span in two files (a copied transcript, say) is caught when the files are loaded (dedupe.ts).
 
 import type { TraceSpan } from "../types.ts";
 import { addTokens, isoToMs, isRecord, MAX_TOKEN_COUNT, nonEmptyString, resultText, tokenCount, truncateText, type JsonRecord } from "./json.ts";
@@ -47,8 +49,9 @@ export class TranscriptCollector {
     if (!isRecord(message)) return ["assistant line has no message object"];
     if (message.model === "<synthetic>") return [];
     const ts = isoToMs(line.timestamp);
-    const messageId = nonEmptyString(message.id) ?? nonEmptyString(line.uuid) ?? `message-${++this.#unnamed}`;
-    const llm = this.#llmSpan(messageId, message, line, ts);
+    const sourceId = nonEmptyString(message.id) ?? nonEmptyString(line.uuid);
+    const messageId = sourceId ?? `message-${++this.#unnamed}`;
+    const llm = this.#llmSpan(messageId, sourceId !== undefined, message, line, ts);
     const problems: string[] = [];
     if (isRecord(message.usage)) setUsage(llm, message.usage, problems);
     if (Array.isArray(message.content)) {
@@ -59,7 +62,7 @@ export class TranscriptCollector {
     return problems;
   }
 
-  #llmSpan(messageId: string, message: JsonRecord, line: JsonRecord, ts: number | null): TraceSpan {
+  #llmSpan(messageId: string, idFromSource: boolean, message: JsonRecord, line: JsonRecord, ts: number | null): TraceSpan {
     const existing = this.#llmById.get(messageId);
     if (existing) {
       if (ts !== null) existing.endMs = ts;
@@ -69,19 +72,20 @@ export class TranscriptCollector {
     const span: TraceSpan = { id: messageId, kind: "llm", name: model ? `chat ${model}` : "chat", startMs: ts, endMs: ts, provider: "anthropic" };
     if (model !== undefined) span.model = model;
     this.#llmById.set(messageId, span);
-    this.#spans.push({ traceId: this.#traceId(line), span });
+    this.#spans.push({ traceId: this.#traceId(line), span, idFromSource });
     return span;
   }
 
   #addToolUse(block: JsonRecord, messageId: string, line: JsonRecord, ts: number | null): void {
-    const id = nonEmptyString(block.id) ?? `tool-${++this.#unnamed}`;
+    const sourceId = nonEmptyString(block.id);
+    const id = sourceId ?? `tool-${++this.#unnamed}`;
     if (this.#toolById.has(id)) return;
     const name = nonEmptyString(block.name) ?? "unknown";
     const tool: NonNullable<TraceSpan["tool"]> = { name, callId: id };
     if (block.input !== undefined) tool.args = block.input;
     const span: TraceSpan = { id, parentId: messageId, kind: "tool", name: `execute_tool ${name}`, startMs: ts, endMs: null, tool };
     this.#toolById.set(id, span);
-    this.#spans.push({ traceId: this.#traceId(line), span });
+    this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
   }
 
   #addUser(line: JsonRecord): string[] {

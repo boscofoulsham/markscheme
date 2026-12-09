@@ -1,7 +1,9 @@
 // OTel GenAI spans, from flat JSONL lines or OTLP/JSON resourceSpans envelopes, normalised to TraceSpan.
-// Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0). One exception: a span
-// with gen_ai.tool.name and no gen_ai.operation.name counts as a tool call, with a problem noting the missing name.
-// Some emitters leave the operation name out, and ignoring their tool spans would let tool-not-called pass.
+// Spans are classified by gen_ai.operation.name, not by span name (OTel GenAI semconv v0.1.0). The known names match
+// in any letter case, so "CHAT" is still an LLM call and "Execute_Tool" a tool call. One exception: a span with
+// gen_ai.tool.name whose operation name is missing or unknown (such as "tool_call") counts as a tool call, with a
+// problem naming the operation. Some emitters leave the name out or use their own, and ignoring their tool spans
+// would let tool-not-called pass.
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
@@ -12,8 +14,14 @@ import { count, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolAr
 export interface ParsedSpan {
   traceId: string;
   span: TraceSpan;
+  /** True when the source gave the span its id, so a re-sent copy can be recognised by it. */
+  idFromSource?: boolean;
 }
 
+/** Longest operation or tool name quoted in a problem. */
+const MAX_QUOTED_NAME = 100;
+
+/** The semconv's gen_ai.operation.name values, in lower case, and the kind of span each one marks. */
 const KIND_BY_OPERATION: Record<string, SpanKind> = {
   chat: "llm",
   text_completion: "llm",
@@ -22,19 +30,31 @@ const KIND_BY_OPERATION: Record<string, SpanKind> = {
   invoke_agent: "agent",
   invoke_workflow: "agent",
   create_agent: "agent",
+  embeddings: "other",
+  retrieval: "other",
 };
 
+/** The kind a known operation name marks, in any letter case; undefined when the name is missing or unknown. */
+function knownKind(operation: string | undefined): SpanKind | undefined {
+  if (operation === undefined) return undefined;
+  const key = operation.toLowerCase();
+  return Object.hasOwn(KIND_BY_OPERATION, key) ? KIND_BY_OPERATION[key] : undefined;
+}
+
 export function kindForOperation(operation: string | undefined): SpanKind {
-  return (operation !== undefined && Object.hasOwn(KIND_BY_OPERATION, operation) ? KIND_BY_OPERATION[operation] : undefined) ?? "other";
+  return knownKind(operation) ?? "other";
 }
 
 /**
- * The span's kind: from gen_ai.operation.name, or "tool" when that is missing and gen_ai.tool.name is set. In the
- * second case a problem is added, so the guess shows in the check details.
+ * The span's kind: from a known gen_ai.operation.name, or "tool" when that is missing or unknown and gen_ai.tool.name
+ * is set. In the second case a problem is added, so the guess shows in the check details and checks that need every
+ * tool call to be known fail closed.
  */
 function kindOfSpan(operation: string | undefined, toolName: string | undefined, problems: string[]): SpanKind {
-  if (operation !== undefined || toolName === undefined) return kindForOperation(operation);
-  problems.push(`span has gen_ai.tool.name "${truncateText(toolName, 100)}" but no gen_ai.operation.name, so it was counted as a call to that tool`);
+  const known = knownKind(operation);
+  if (known !== undefined || toolName === undefined) return known ?? "other";
+  const because = operation === undefined ? "no gen_ai.operation.name" : `gen_ai.operation.name "${truncateText(operation, MAX_QUOTED_NAME)}", which is not a known operation`;
+  problems.push(`span has gen_ai.tool.name "${truncateText(toolName, MAX_QUOTED_NAME)}" but ${because}, so it was counted as a call to that tool`);
   return "tool";
 }
 
@@ -90,8 +110,9 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   const operation = nonEmptyString(attrs["gen_ai.operation.name"]);
   const kind = kindOfSpan(operation, nonEmptyString(attrs["gen_ai.tool.name"]), problems);
   const name = nonEmptyString(raw.name) ?? operation ?? "span";
+  const sourceId = nonEmptyString(raw.span_id ?? raw.spanId);
   const span: TraceSpan = {
-    id: nonEmptyString(raw.span_id ?? raw.spanId) ?? fallbackSpanId,
+    id: sourceId ?? fallbackSpanId,
     kind,
     name,
     startMs: nanosToMs(raw.start_time_unix_nano ?? raw.startTimeUnixNano),
@@ -111,7 +132,7 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   if (kind === "tool") span.tool = toolFromAttributes(attrs, name);
   const error = errorFrom(attrs["error.type"], raw.status);
   if (error !== null) span.error = error;
-  return { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span };
+  return { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
 }
 
 /**

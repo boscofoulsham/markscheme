@@ -1,13 +1,15 @@
 // Trace ingestion: OTel GenAI JSONL (flat lines or OTLP/JSON resourceSpans) and Claude Code / Agent SDK
 // transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
+// A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts.
 // Trace content is untrusted data: it is parsed, never executed, and tool results are truncated.
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { Trace } from "../types.ts";
 import { TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
+import { SpanDeduper, type SpanCopy } from "./dedupe.ts";
 import { isRecord, parseJson, truncateText } from "./json.ts";
-import { groupTraces, mergeTraces, type TraceItem } from "./order.ts";
+import { groupTraces, mergeTraces } from "./order.ts";
 import { isFlatSpan, isOtlpEnvelope, spanFromRecord, spansFromEnvelope } from "./otel.ts";
 
 /** Pinned OTel GenAI semantic conventions version (research findings, 9 Dec 2026). */
@@ -48,6 +50,19 @@ export interface LoadedTraces {
   files: string[];
   /** One message per unreadable file or line; loading never throws for bad content. */
   errors: string[];
+  /**
+   * Messages about content that was skipped without losing anything, such as repeated copies of a span. Unlike
+   * errors, they do not stop a check that needs the full trace from passing.
+   */
+  notes: string[];
+}
+
+/** One file's traces, with its problems (see LoadedTraces.errors) and notes (see LoadedTraces.notes). */
+export interface ParsedTraceText {
+  traces: Trace[];
+  errors: string[];
+  /** Left out when there are none. */
+  notes?: string[];
 }
 
 interface JsonLine {
@@ -59,16 +74,23 @@ interface JsonLine {
  * Parses one file's text, detecting the format per line. A file that is one JSON document spread over
  * several lines (for example a pretty-printed OTLP envelope) is read as a single record. Problems are
  * reported as "<file>:<line>: <message>", at most MAX_ERRORS_PER_FILE of them plus a count of the rest, and
- * at most MAX_SPANS_PER_FILE spans are kept. This function never throws for bad content.
+ * at most MAX_SPANS_PER_FILE spans are kept. A repeated span is kept once, with one note (identical copies) or one
+ * problem (copies that differ) for the file. This function never throws for bad content.
  */
-export function parseTraceText(text: string, file?: string): { traces: Trace[]; errors: string[] } {
+export function parseTraceText(text: string, file?: string): ParsedTraceText {
+  return parseFileText(text, file, new SpanDeduper());
+}
+
+/** parseTraceText with a deduper shared by every file of a load, so a span repeated in a later file is caught too. */
+function parseFileText(text: string, file: string | undefined, deduper: SpanDeduper): ParsedTraceText {
   const label = file ?? "trace";
   const fallbackTraceId = file === undefined ? "trace" : basename(file);
   const problems = new ProblemList(label);
-  const items: TraceItem[] = [];
+  const items: SpanCopy[] = [];
   const transcripts = new TranscriptCollector(fallbackTraceId);
   let dropped = 0;
-  const keep = (item: TraceItem): void => {
+  const keep = (item: SpanCopy): void => {
+    if (!deduper.admit(item)) return;
     if (items.length < MAX_SPANS_PER_FILE) items.push(item);
     else dropped++;
   };
@@ -92,11 +114,15 @@ export function parseTraceText(text: string, file?: string): { traces: Trace[]; 
     }
   }
   for (const s of transcripts.spans()) keep({ ...s, format: "claude-code" });
+  const duplicates = deduper.fileReport(label);
+  if (duplicates.problem !== undefined) problems.add(duplicates.problem);
   if (dropped > 0) problems.add(`${label}: has more than ${MAX_SPANS_PER_FILE} spans, so ${dropped} later span${dropped === 1 ? " was" : "s were"} dropped`);
   const grouped: string[] = [];
   const traces = groupTraces(items, file, grouped);
   for (const g of grouped) problems.add(`${label}: ${g}`);
-  return { traces, errors: problems.list() };
+  const parsed: ParsedTraceText = { traces, errors: problems.list() };
+  if (duplicates.note !== undefined) parsed.notes = [duplicates.note];
+  return parsed;
 }
 
 /** The lines of `text` with their 1-based numbers, without building an array of every line. */
@@ -168,31 +194,37 @@ const showConfigured: TracePathDisplay = (_absolute, configured) => configured;
 /**
  * Reads trace files. Each path is a file (.jsonl, .json, .ndjson) or a directory (its files with those
  * extensions, not recursive, sorted by name). Relative paths resolve against baseDir. A missing path
- * is reported in errors. Traces with the same format and id in several files are merged. Never throws:
- * every problem, including an unreadable directory, is reported in errors.
+ * is reported in errors. Traces with the same format and id in several files are merged, and a span already read
+ * from an earlier file is not counted again (see parseTraceText). Never throws: every problem, including an
+ * unreadable directory, is reported in errors.
  */
 export async function loadTraces(paths: readonly string[], baseDir: string, show: TracePathDisplay = showConfigured): Promise<LoadedTraces> {
   const errors: string[] = [];
+  const notes: string[] = [];
   const { files, problems } = await listTraceFiles(paths, baseDir, show);
   for (const p of problems) errors.push(p);
   const traces: Trace[] = [];
   const read: string[] = [];
+  const deduper = new SpanDeduper();
   for (const f of files) {
     const text = await readTraceFile(f, errors);
     if (text === null) continue;
-    let parsed: { traces: Trace[]; errors: string[] };
+    let parsed: ParsedTraceText;
     try {
-      parsed = parseTraceText(text, f.display);
+      parsed = parseFileText(text, f.display, deduper);
     } catch (err) {
       errors.push(`${f.display}: could not be parsed (${(err as Error).message})`);
+      // Clears this file's duplicate counts, so they are not reported against the next file.
+      deduper.fileReport(f.display);
       continue;
     }
     for (const t of parsed.traces) traces.push(t);
     for (const e of parsed.errors) errors.push(e);
+    for (const n of parsed.notes ?? []) notes.push(n);
     read.push(f.display);
   }
   const merged = mergeTraces(traces, errors);
-  return { traces: merged, files: read, errors };
+  return { traces: merged, files: read, errors, notes };
 }
 
 async function listTraceFiles(paths: readonly string[], baseDir: string, show: TracePathDisplay): Promise<{ files: TraceFile[]; problems: string[] }> {
