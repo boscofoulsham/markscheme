@@ -8,6 +8,7 @@
 
 import type { AssertionContext } from "../assertions.ts";
 import { estimateCostUsd } from "../reliability/prices.ts";
+import { validateJsonSchema } from "./json-schema.ts";
 import { canonicalJson, isRecord, truncateText, type JsonRecord } from "../traces/json.ts";
 import { orderSpans } from "../traces/order.ts";
 import type { AssertionType, JsonSchema, Trace, TraceSpan } from "../types.ts";
@@ -187,8 +188,6 @@ export async function evaluateTrajectory(a: { type: AssertionType; value?: unkno
   if (traces.length === 0) return noTraces(ctx.traceErrors ?? []);
   try {
     if (parsed.spec.type === "tool-args") {
-      // Loaded on use: a static import would close the cycle config.ts -> trajectory.ts -> assertions.ts -> config.ts.
-      const { validateJsonSchema } = await import("../assertions.ts");
       return toolArgs(parsed.spec.name, parsed.spec.schema, trajectoryOf(traces), validateJsonSchema);
     }
     return evaluateSpec(parsed.spec, trajectoryOf(traces), ctx);
