@@ -4,7 +4,7 @@
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { count, isRecord, nanosToMs, nonEmptyString, parseToolArgs, resultText, type JsonRecord } from "./json.ts";
+import { count, isRecord, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseToolArgs, resultText, tokenCount, TOO_DEEP_MARKER, type JsonRecord } from "./json.ts";
 
 /** A normalised span and the trace it belongs to. */
 export interface ParsedSpan {
@@ -53,8 +53,14 @@ export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { s
         continue;
       }
       for (const [i, raw] of list.entries()) {
-        if (isRecord(raw)) spans.push(spanFromRecord(raw, fallbackTraceId, `${r}.${s}.${i}`));
-        else problems.push(`resourceSpans[${r}].scopeSpans[${s}].spans[${i}] is not an object`);
+        const at = `resourceSpans[${r}].scopeSpans[${s}].spans[${i}]`;
+        if (!isRecord(raw)) {
+          problems.push(`${at} is not an object`);
+          continue;
+        }
+        const found: string[] = [];
+        spans.push(spanFromRecord(raw, fallbackTraceId, `${r}.${s}.${i}`, found));
+        for (const p of found) problems.push(`${at}: ${p}`);
       }
     }
   }
@@ -64,8 +70,10 @@ export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { s
 /**
  * Normalises one span object. Accepts snake_case (trace_id, start_time_unix_nano) and camelCase
  * (traceId, startTimeUnixNano) keys, and attributes as a plain object or as OTLP [{key, value}] pairs.
+ * Input and output token counts that are not whole numbers from 0 to MAX_TOKEN_COUNT are left out, with a message in
+ * `problems`.
  */
-export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string): ParsedSpan {
+export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string, problems: string[] = []): ParsedSpan {
   const attrs = readAttributes(raw.attributes);
   const operation = nonEmptyString(attrs["gen_ai.operation.name"]);
   const kind = kindForOperation(operation);
@@ -84,9 +92,9 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   // gen_ai.system is the deprecated name of gen_ai.provider.name.
   const provider = nonEmptyString(attrs["gen_ai.provider.name"]) ?? nonEmptyString(attrs["gen_ai.system"]);
   if (provider !== undefined) span.provider = provider;
-  const inputTokens = count(attrs["gen_ai.usage.input_tokens"]);
+  const inputTokens = tokenCount(attrs["gen_ai.usage.input_tokens"], "gen_ai.usage.input_tokens", problems);
   if (inputTokens !== undefined) setInputTokens(span, inputTokens, attrs);
-  const outputTokens = count(attrs["gen_ai.usage.output_tokens"]);
+  const outputTokens = tokenCount(attrs["gen_ai.usage.output_tokens"], "gen_ai.usage.output_tokens", problems);
   if (outputTokens !== undefined) span.outputTokens = outputTokens;
   if (kind === "tool") span.tool = toolFromAttributes(attrs, name);
   const error = errorFrom(attrs["error.type"], raw.status);
@@ -100,6 +108,8 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
  */
 function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord): void {
   span.inputTokens = inputTokens;
+  // The cache counts are parts of the input, so dropping a bad one never lowers a token total; it only prices those
+  // tokens at the full input rate. That errs high, so they are dropped without a problem.
   const read = count(attrs["gen_ai.usage.cache_read.input_tokens"]);
   const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"]);
   if (read !== undefined) span.cacheReadTokens = Math.min(read, inputTokens);
@@ -128,12 +138,12 @@ function errorFrom(errorType: unknown, status: unknown): string | null {
 }
 
 /** Attributes as a plain object, from either a plain object or OTLP [{key, value: AnyValue}] pairs. */
-export function readAttributes(v: unknown): JsonRecord {
+export function readAttributes(v: unknown, depth = 0): JsonRecord {
   if (isRecord(v)) return v;
   const out: JsonRecord = {};
   if (!Array.isArray(v)) return out;
   for (const kv of v) {
-    if (isRecord(kv) && typeof kv.key === "string") out[kv.key] = anyValue(kv.value);
+    if (isRecord(kv) && typeof kv.key === "string") out[kv.key] = anyValue(kv.value, depth);
   }
   return out;
 }
@@ -141,9 +151,10 @@ export function readAttributes(v: unknown): JsonRecord {
 /**
  * Decodes an OTLP AnyValue: {stringValue}, {intValue} (a decimal string in OTLP/JSON), {doubleValue},
  * {boolValue}, {bytesValue} (base64, kept as text), {arrayValue: {values}} and {kvlistValue: {values}}.
- * An empty or unknown value is null.
+ * An empty or unknown value is null. A list or key-value list nested more than MAX_JSON_DEPTH levels deep becomes
+ * TOO_DEEP_MARKER, so a hostile value cannot overflow the stack.
  */
-export function anyValue(v: unknown): unknown {
+export function anyValue(v: unknown, depth = 0): unknown {
   if (!isRecord(v)) return null;
   if (typeof v.stringValue === "string") return v.stringValue;
   const numeric = v.intValue ?? v.doubleValue;
@@ -153,7 +164,12 @@ export function anyValue(v: unknown): unknown {
   }
   if (typeof v.boolValue === "boolean") return v.boolValue;
   if (typeof v.bytesValue === "string") return v.bytesValue;
-  if (isRecord(v.arrayValue)) return Array.isArray(v.arrayValue.values) ? v.arrayValue.values.map(anyValue) : [];
-  if (isRecord(v.kvlistValue)) return readAttributes(v.kvlistValue.values);
+  const nested = isRecord(v.arrayValue) || isRecord(v.kvlistValue);
+  if (nested && depth >= MAX_JSON_DEPTH) return TOO_DEEP_MARKER;
+  if (isRecord(v.arrayValue)) {
+    const values = v.arrayValue.values;
+    return Array.isArray(values) ? values.map((x) => anyValue(x, depth + 1)) : [];
+  }
+  if (isRecord(v.kvlistValue)) return readAttributes(v.kvlistValue.values, depth + 1);
   return null;
 }

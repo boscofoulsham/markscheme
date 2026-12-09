@@ -81,23 +81,75 @@ export function resultText(v: unknown): string {
   return truncateText(typeof v === "string" ? v : (JSON.stringify(v) ?? String(v)));
 }
 
-/** JSON with object keys sorted at every level, so equal values give equal text. */
-export function canonicalJson(v: unknown): string {
-  return JSON.stringify(sortKeys(v)) ?? "null";
+/** Deepest nesting of arrays and objects that trace checks compare or validate. */
+export const MAX_JSON_DEPTH = 64;
+/** Stands in for a value nested deeper than MAX_JSON_DEPTH. */
+export const TOO_DEEP_MARKER = `[nested more than ${MAX_JSON_DEPTH} levels deep]`;
+
+/**
+ * True when `v` nests arrays or objects more than `max` levels deep (a scalar is 0 levels, [] is 1). The walk uses its
+ * own stack rather than recursion, so untrusted values of any depth are safe to check.
+ */
+export function nestedTooDeep(v: unknown, max = MAX_JSON_DEPTH): boolean {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: v, depth: 0 }];
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    if (typeof item.value !== "object" || item.value === null) continue;
+    if (item.depth >= max) return true;
+    for (const child of Object.values(item.value)) stack.push({ value: child, depth: item.depth + 1 });
+  }
+  return false;
 }
 
-function sortKeys(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (!isRecord(v)) return v;
+/**
+ * JSON with object keys sorted at every level, so equal values give equal text. Arrays and objects nested more than
+ * MAX_JSON_DEPTH levels deep are replaced by TOO_DEEP_MARKER, so this never overflows the stack. Callers that compare
+ * untrusted values check nestedTooDeep first, because values that differ only below that depth give the same text.
+ */
+export function canonicalJson(v: unknown): string {
+  return JSON.stringify(sortKeys(v, 0)) ?? "null";
+}
+
+function sortKeys(v: unknown, depth: number): unknown {
+  if (typeof v !== "object" || v === null) return v;
+  if (depth >= MAX_JSON_DEPTH) return TOO_DEEP_MARKER;
+  if (Array.isArray(v)) return v.map((x) => sortKeys(x, depth + 1));
   const out: JsonRecord = {};
-  for (const key of Object.keys(v).sort()) out[key] = sortKeys(v[key]);
+  for (const key of Object.keys(v).sort()) out[key] = sortKeys((v as JsonRecord)[key], depth + 1);
   return out;
 }
 
-/** Non-negative finite number from a number or numeric string, else undefined. */
+/** Largest token count kept, so counts and their sums stay finite, exact whole numbers. */
+export const MAX_TOKEN_COUNT = Number.MAX_SAFE_INTEGER;
+
+/** A whole number from 0 to MAX_TOKEN_COUNT, from a number or a numeric string, else undefined. */
 export function count(v: unknown): number | undefined {
   const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
-  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
+/**
+ * A token count, as count. An absent value (undefined or null) gives undefined. Any other value that count rejects also
+ * gives undefined, with a problem naming `key` added to `problems`, so a hostile count such as 1e308 is reported (and
+ * can never make a sum overflow). Use it for counts whose loss would make totals too low.
+ */
+export function tokenCount(v: unknown, key: string, problems: string[]): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  const n = count(v);
+  if (n !== undefined) return n;
+  problems.push(`${key} is not a whole number from 0 to ${MAX_TOKEN_COUNT} (got ${describeValue(v)}), so it was ignored`);
+  return undefined;
+}
+
+/** Adds token counts, capped at MAX_TOKEN_COUNT. */
+export function addTokens(a: number, b: number): number {
+  return Math.min(a + b, MAX_TOKEN_COUNT);
+}
+
+/** A short, safe description of an untrusted value for a problem message. */
+function describeValue(v: unknown): string {
+  if (typeof v === "string") return JSON.stringify(truncateText(v, 40));
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v;
 }
 
 export function nonEmptyString(v: unknown): string | undefined {

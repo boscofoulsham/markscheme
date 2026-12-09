@@ -5,12 +5,30 @@
 // together, in start-time order. no-error-unhandled looks at each trace on its own, because a later LLM
 // call in another trace did not see the error. Only "llm" spans count towards LLM calls and tokens, so
 // usage that an agent span repeats from its children is not counted twice.
+//
+// Unreadable trace lines (ctx.traceErrors: a line over 5 MB, a line that is not valid JSON, a bad token count, and so
+// on) must never let a check pass that might not have passed on the full trace. The spans that were read are part of
+// what the agent did, and the missing ones could only add calls, tokens, cost, steps, repeats and time. So when there
+// are trace errors, every verdict carries them in details (traceErrors, at most MAX_DETAIL_TRACE_ERRORS of them, and
+// traceErrorCount when there are more), and:
+// - These verdicts stand, because more spans could not change them, with a warning added to the message:
+//   a pass of tool-called with no max and of tool-order (what they need is already there); a fail of tool-not-called,
+//   of tool-called over its max, of tool-args with an invalid call, of step-budget, token-budget, cost-budget and
+//   no-loop, and of latency-budget measured from the traces (the limit is already broken).
+// - Every other pass or fail becomes an error: a pass that needs something to be absent or bounded (tool-not-called,
+//   tool-called with a max, tool-args, the four budgets, no-loop, no-error-unhandled), a fail that the missing spans
+//   could undo (too few calls, a tool order not followed, no calls for tool-args, latency from the command duration),
+//   and every no-error-unhandled verdict, since a missing LLM call could be the one that handled an error.
+// - An error stays an error.
+//
+// Tool arguments nested more than MAX_JSON_DEPTH levels deep are never compared or validated: a check that would need
+// to (tool-called or tool-not-called with args, tool-args, no-loop) returns an error instead.
 
 import type { AssertionContext } from "../assertions.ts";
-import { cacheOf } from "../reliability/index.ts";
+import { cacheOf, spanTiming } from "../reliability/index.ts";
 import { estimateCostUsd } from "../reliability/prices.ts";
 import { validateJsonSchema } from "./json-schema.ts";
-import { canonicalJson, isRecord, truncateText, type JsonRecord } from "../traces/json.ts";
+import { addTokens, canonicalJson, isRecord, MAX_JSON_DEPTH, MAX_TOKEN_COUNT, nestedTooDeep, truncateText, type JsonRecord } from "../traces/json.ts";
 import { orderSpans } from "../traces/order.ts";
 import type { AssertionType, JsonSchema, Trace, TraceSpan } from "../types.ts";
 import { error, fail, pass, verdict, type Verdict } from "./verdict.ts";
@@ -38,6 +56,8 @@ export function isTrajectoryType(type: string): type is TrajectoryType {
 export const DEFAULT_LOOP_LIMIT = 3;
 /** Most tool calls listed in check details. */
 const MAX_DETAIL_CALLS = 50;
+/** Most trace errors listed in check details; traceErrorCount gives the full count when some are left out. */
+export const MAX_DETAIL_TRACE_ERRORS = 10;
 
 // ---------------------------------------------------------------------------
 // Value forms
@@ -211,14 +231,62 @@ export async function evaluateTrajectory(a: { type: AssertionType; value?: unkno
   const parsed = parseSpec(a.type, a.value);
   if (!parsed.ok) return error(parsed.problem);
   const traces = ctx.traces ?? [];
-  if (traces.length === 0) return noTraces(ctx.traceErrors ?? []);
+  const traceErrors = ctx.traceErrors ?? [];
+  if (traces.length === 0) return noTraces(traceErrors);
+  let v: Verdict;
   try {
-    if (parsed.spec.type === "tool-args") {
-      return toolArgs(parsed.spec.name, parsed.spec.schema, trajectoryOf(traces), validateJsonSchema);
-    }
-    return evaluateSpec(parsed.spec, trajectoryOf(traces), ctx);
+    v = parsed.spec.type === "tool-args" ? toolArgs(parsed.spec.name, parsed.spec.schema, trajectoryOf(traces), validateJsonSchema) : evaluateSpec(parsed.spec, trajectoryOf(traces), ctx);
   } catch (err) {
-    return error(`trajectory check failed: ${(err as Error).message}`);
+    v = error(`trajectory check failed: ${(err as Error).message}`);
+  }
+  return withTraceErrors(parsed.spec, v, traceErrors);
+}
+
+/** Trace errors for check details: at most MAX_DETAIL_TRACE_ERRORS, plus traceErrorCount when some are left out. */
+function traceErrorDetails(traceErrors: readonly string[]): { traceErrors: string[]; traceErrorCount?: number } {
+  const shown = traceErrors.slice(0, MAX_DETAIL_TRACE_ERRORS);
+  return shown.length < traceErrors.length ? { traceErrors: shown, traceErrorCount: traceErrors.length } : { traceErrors: shown };
+}
+
+/** The first trace error, shortened, and how many more there are. */
+function traceErrorSummary(traceErrors: readonly string[]): string {
+  const first = truncateText(traceErrors[0] ?? "", 200);
+  return traceErrors.length > 1 ? `${first} (+${traceErrors.length - 1} more)` : first;
+}
+
+/**
+ * Applies the trace-error rule at the top of this file: the verdict stands with a warning when the unread spans could
+ * not change it, otherwise it becomes an error. Either way the trace errors go into details.
+ */
+function withTraceErrors(spec: Spec, v: Verdict, traceErrors: readonly string[]): Verdict {
+  if (traceErrors.length === 0) return v;
+  const summary = traceErrorSummary(traceErrors);
+  const details = { ...v.details, ...traceErrorDetails(traceErrors) };
+  if (v.status === "error") return error(`${v.message}; also, some trace lines could not be read: ${summary}`, details);
+  if (standsWithUnreadSpans(spec, v)) return { ...v, message: `${v.message} (warning: some trace lines could not be read: ${summary})`, details };
+  return error(`some trace lines could not be read, so this check cannot be trusted: ${summary}`, { ...details, readSpansGave: { status: v.status, message: v.message } });
+}
+
+/** True when spans missing from the trace could not change this pass or fail (see the rule at the top of this file). */
+function standsWithUnreadSpans(spec: Spec, v: Verdict): boolean {
+  if (v.status === "pass") return (spec.type === "tool-called" && spec.max === undefined) || spec.type === "tool-order";
+  if (v.status !== "fail") return false;
+  switch (spec.type) {
+    case "tool-called":
+      return spec.max !== undefined && Number(v.details?.matched) > spec.max;
+    case "tool-args":
+      return Number(v.details?.invalidCount) > 0;
+    case "latency-budget":
+      return v.details?.source === "traces";
+    case "tool-not-called":
+    case "step-budget":
+    case "token-budget":
+    case "cost-budget":
+    case "no-loop":
+      return true;
+    case "tool-order":
+    case "no-error-unhandled":
+      return false;
   }
 }
 
@@ -226,7 +294,7 @@ function noTraces(traceErrors: readonly string[]): Verdict {
   if (traceErrors.length === 0) return error("no traces for this case");
   const shown = traceErrors.slice(0, 3).join("; ");
   const more = traceErrors.length > 3 ? ` (+${traceErrors.length - 3} more)` : "";
-  return error(`no traces for this case: ${shown}${more}`, { traceErrors: [...traceErrors] });
+  return error(`no traces for this case: ${shown}${more}`, traceErrorDetails(traceErrors));
 }
 
 function evaluateSpec(spec: Exclude<Spec, { type: "tool-args" }>, t: Trajectory, ctx: AssertionContext): Verdict {
@@ -268,6 +336,17 @@ export function argsMatch(expected: unknown, actual: unknown): boolean {
   return expected === actual;
 }
 
+/**
+ * An error when any of `calls` has arguments nested more than MAX_JSON_DEPTH levels deep (they are never compared or
+ * validated, so a hostile trace cannot overflow the stack or slip past a check), otherwise null.
+ */
+function tooDeepArgs(calls: readonly ToolCall[], subject: string, verb: "compared" | "validated"): Verdict | null {
+  const deep = calls.filter((c) => nestedTooDeep(c.tool.args)).length;
+  if (deep === 0) return null;
+  const which = `${deep} tool ${deep === 1 ? "call" : "calls"}${subject}`;
+  return error(`the arguments of ${which} are nested more than ${MAX_JSON_DEPTH} levels deep, so they cannot be ${verb}`, { ...callNames(calls), tooDeep: deep });
+}
+
 /** Tool names in call order for check details: the first MAX_DETAIL_CALLS, plus the full count. */
 function callNames(calls: readonly ToolCall[]): { calls: string[]; callCount: number } {
   return { calls: calls.slice(0, MAX_DETAIL_CALLS).map((c) => c.tool.name), callCount: calls.length };
@@ -280,6 +359,8 @@ const num = (n: number): string => n.toLocaleString("en-GB");
 
 function toolCalled(spec: Extract<Spec, { type: "tool-called" }>, t: Trajectory): Verdict {
   const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
+  const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
+  if (deep !== null) return deep;
   const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
   const n = matched.length;
   const needed = spec.max === undefined ? `needed at least ${spec.min}` : spec.min === spec.max ? `needed exactly ${spec.min}` : `needed ${spec.min} to ${spec.max}`;
@@ -291,7 +372,10 @@ function toolCalled(spec: Extract<Spec, { type: "tool-called" }>, t: Trajectory)
 }
 
 function toolNotCalled(spec: Extract<Spec, { type: "tool-not-called" }>, t: Trajectory): Verdict {
-  const matched = t.tools.filter((c) => matchesName(spec.name, c.tool.name) && (spec.args === undefined || argsMatch(spec.args, c.tool.args)));
+  const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
+  const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
+  if (deep !== null) return deep;
+  const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
   const withArgs = spec.args === undefined ? "" : " with those args";
   const details = { ...callNames(t.tools), matched: matched.length, ...(spec.args ? { args: spec.args } : {}) };
   if (matched.length === 0) return pass(`${spec.name} was not called${withArgs}`, details);
@@ -317,6 +401,8 @@ type SchemaValidator = (value: unknown, schema: JsonSchema) => string[];
 function toolArgs(name: NamePattern, schema: JsonSchema, t: Trajectory, validate: SchemaValidator): Verdict {
   const calls = t.tools.filter((c) => matchesName(name, c.tool.name));
   if (calls.length === 0) return fail(`no calls to ${name}`, callNames(t.tools));
+  const deep = tooDeepArgs(calls, ` to ${name}`, "validated");
+  if (deep !== null) return deep;
   const invalid = calls
     .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, errors: validate(c.tool.args ?? null, schema) }))
     .filter((r) => r.errors.length > 0);
@@ -341,6 +427,7 @@ function stepBudget(spec: Extract<Spec, { type: "step-budget" }>, t: Trajectory)
   return pass(`${actual.llm_calls} LLM calls and ${actual.tool_calls} tool calls (budget: ${within})`, details);
 }
 
+/** Token sums for a budget. Each sum is capped at MAX_TOKEN_COUNT, so it stays finite. */
 interface TokenTotals {
   /** Input tokens counted against the budget: all input, less cache reads when they are excluded. */
   input: number;
@@ -362,11 +449,11 @@ function tokenTotals(llm: readonly TraceSpan[], cached: CachedTokens): TokenTota
     counted += 1;
     const spanInput = s.inputTokens ?? 0;
     const spanCacheRead = Math.min(s.cacheReadTokens ?? 0, spanInput);
-    if (s.cacheReadTokens !== undefined) cacheRead = (cacheRead ?? 0) + spanCacheRead;
-    input += cached === "exclude" ? spanInput - spanCacheRead : spanInput;
-    output += s.outputTokens ?? 0;
+    if (s.cacheReadTokens !== undefined) cacheRead = addTokens(cacheRead ?? 0, spanCacheRead);
+    input = addTokens(input, cached === "exclude" ? spanInput - spanCacheRead : spanInput);
+    output = addTokens(output, s.outputTokens ?? 0);
   }
-  return { input, output, total: input + output, cacheRead, counted };
+  return { input, output, total: addTokens(input, output), cacheRead, counted };
 }
 
 const NO_TOKENS = "the traces have no LLM spans with token counts";
@@ -387,6 +474,7 @@ function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajector
     ...(spec.cached === "exclude" ? { cached: spec.cached } : {}),
   };
   if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : ""), details);
+  if (totals.total >= MAX_TOKEN_COUNT) return error(`the token counts add up to ${num(MAX_TOKEN_COUNT)} or more, so they cannot be checked against the budget`, details);
   const used = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)}${leftOut ? `; ${leftOut}` : ""})`;
   return pass(`${used}, within budget (${limits.map((k) => `${k} at most ${num(spec[k] as number)}`).join(", ")})`, details);
 }
@@ -414,33 +502,40 @@ function costBudget(usd: number, t: Trajectory): Verdict {
   return verdict(cost <= usd, `${shown} (budget $${usd})`, `${shown}, over the budget of $${usd}`, details);
 }
 
+const spansText = (n: number): string => `${n} ${n === 1 ? "span" : "spans"}`;
+
+/**
+ * Wall-clock extent of the spans that have both a start and an end time (spanTiming). Spans with only part of their
+ * timing are not measured: when no span is complete the check errors. Only when no span has any timing at all does it
+ * fall back to the command duration.
+ */
 function latencyBudget(budgetMs: number, t: Trajectory, durationMs: number | undefined): Verdict {
-  let start = Infinity;
-  let end = -Infinity;
-  for (const s of t.spans) {
-    if (s.startMs === null) continue;
-    start = Math.min(start, s.startMs);
-    end = Math.max(end, s.endMs ?? s.startMs);
-  }
+  const timing = spanTiming(t.spans);
   let latency: number;
   let source: "traces" | "command";
-  if (start !== Infinity) {
-    latency = Math.max(0, end - start);
+  if (timing.extentMs !== null) {
+    latency = timing.extentMs;
     source = "traces";
+  } else if (timing.incomplete > 0) {
+    const incomplete = `${spansText(timing.incomplete)} with only part of ${timing.incomplete === 1 ? "its" : "their"} timing`;
+    return error(`cannot check latency: no span has both a start and an end time (${incomplete})`, { incompleteSpans: timing.incomplete });
   } else if (durationMs !== undefined && durationMs > 0) {
     latency = durationMs;
     source = "command";
   } else {
     return error("cannot check latency: the traces have no timings and there is no command duration");
   }
+  const notCounted = source === "traces" && timing.incomplete > 0 ? `; ${spansText(timing.incomplete)} with only part of ${timing.incomplete === 1 ? "its" : "their"} timing not counted` : "";
   const what = source === "traces" ? "traces took" : "command took (traces have no timings)";
-  const details = { latencyMs: latency, budgetMs, source };
-  return verdict(latency <= budgetMs, `${what} ${num(latency)} ms (budget ${num(budgetMs)} ms)`, `${what} ${num(latency)} ms, over the budget of ${num(budgetMs)} ms`, details);
+  const details = { latencyMs: latency, budgetMs, source, ...(notCounted === "" ? {} : { incompleteSpans: timing.incomplete }) };
+  return verdict(latency <= budgetMs, `${what} ${num(latency)} ms (budget ${num(budgetMs)} ms${notCounted})`, `${what} ${num(latency)} ms, over the budget of ${num(budgetMs)} ms${notCounted}`, details);
 }
 
 // --- loops and errors --------------------------------------------------------
 
 function noLoop(limit: number, t: Trajectory): Verdict {
+  const deep = tooDeepArgs(t.tools, "", "compared");
+  if (deep !== null) return deep;
   const counts = new Map<string, { name: string; args: unknown; count: number }>();
   for (const c of t.tools) {
     const key = `${c.tool.name}\u0000${canonicalJson(c.tool.args ?? null)}`;

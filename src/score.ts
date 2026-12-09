@@ -1,5 +1,5 @@
 import type { CheckResult, RunResult, ScoreSummary, ShieldsBadge, Status, SuiteReliability } from "./types.ts";
-import { passRateInterval, scoredSuite } from "./reliability/index.ts";
+import { FEW_CASES, passRateInterval, scoredSuite } from "./reliability/index.ts";
 
 function weightedMean(checks: CheckResult[]): number | null {
   let total = 0;
@@ -82,7 +82,7 @@ export function leftOutText(run: RunResult): string {
  * One to three short lines for the CLI summary: reliability (when attempts were repeated) and usage.
  * Empty when the run has no reliability data. The pass-rate interval resamples cases (computed from the cases when
  * an older results file does not store it); without cases to resample it falls back to the Wilson interval on all
- * attempts and says so.
+ * attempts and says so. With fewer than FEW_CASES cases the interval is marked rough.
  */
 export function reliabilityLines(run: RunResult): string[] {
   const r = run.reliability as SuiteReliability | undefined;
@@ -92,9 +92,10 @@ export function reliabilityLines(run: RunResult): string[] {
   const interval = clustered
     ? `95% interval ${pct(clustered.lo)} to ${pct(clustered.hi)}, resampling cases`
     : `95% Wilson interval ${pct(r.wilson.lo)} to ${pct(r.wilson.hi)}, attempts treated as independent`;
+  const rough = r.cases < FEW_CASES ? `; rough: fewer than ${FEW_CASES} cases` : "";
   const leftOut = leftOutText(run);
   const lines = [
-    `reliability: ${attemptsText(run)}; pass@${r.k} ${pct(r.passAtK)}, pass^${r.k} ${pct(r.passHatK)}; pass rate ${pct(r.passRate)} (${interval})${leftOut === "" ? "" : `; ${leftOut}`}`,
+    `reliability: ${attemptsText(run)}; pass@${r.k} ${pct(r.passAtK)}, pass^${r.k} ${pct(r.passHatK)}; pass rate ${pct(r.passRate)} (${interval}${rough})${leftOut === "" ? "" : `; ${leftOut}`}`,
   ];
   const u = r.usage;
   const tokens = `${u.inputTokens + u.outputTokens} tokens (${u.llmCalls} LLM calls, ${u.toolCalls} tool calls)`;

@@ -82,7 +82,9 @@ export function parseTraceText(text: string, file?: string): { traces: Trace[]; 
       for (const s of spans) keep({ ...s, format: "otel-genai" });
       for (const p of found) problems.add(`${at}: ${p}`);
     } else if (isFlatSpan(value)) {
-      keep({ ...spanFromRecord(value, fallbackTraceId, `${fallbackTraceId}:${lineNo}`), format: "otel-genai" });
+      const found: string[] = [];
+      keep({ ...spanFromRecord(value, fallbackTraceId, `${fallbackTraceId}:${lineNo}`, found), format: "otel-genai" });
+      for (const p of found) problems.add(`${at}: ${p}`);
     } else if (isTranscriptLine(value)) {
       for (const p of transcripts.add(value)) problems.add(`${at}: ${p}`);
     } else {
