@@ -16,7 +16,7 @@ const RUBRIC = "The answer is correct.";
 const JUDGE = "anthropic:claude-haiku-5-5";
 
 function report(judge: CalibrationReport["judge"], createdAt = "2026-12-09T12:00:00.000Z", tpr = 0.9): CalibrationReport {
-  const metrics = { n: 40, tp: 18, fp: 2, tn: 18, fn: 2, unknown: 0, tpr, tnr: 0.9, accuracy: 0.9, kappa: 0.8 };
+  const metrics = { n: 40, tp: Math.round(tpr * 20), fp: 2, tn: 18, fn: 20 - Math.round(tpr * 20), unknown: 0, tpr, tnr: 0.9, accuracy: 0.9, kappa: 0.8 };
   return {
     schema: "markscheme.calibration/v1",
     createdAt,

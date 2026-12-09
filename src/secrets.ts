@@ -13,10 +13,11 @@ export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
 /** Always removed from the agent's environment, unless the suite lists them in run.env_passthrough. */
 const HIDDEN_NAMES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"]);
 /**
- * Judge settings (MARKSCHEME_JUDGE*), the GitHub Actions runtime (ACTIONS_*, which holds runtime tokens) and
- * cloud provider settings (AWS_*, AZURE_*), which hold keys or say where to find them.
+ * Judge settings (MARKSCHEME_JUDGE*), the GitHub Actions runtime (ACTIONS_*, which holds runtime tokens),
+ * cloud provider settings (AWS_*, AZURE_*), which hold keys or say where to find them, and git config set through
+ * the environment (GIT_CONFIG_*), which can carry an authorisation header.
  */
-const HIDDEN_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS_", "AWS_", "AZURE_"];
+const HIDDEN_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS_", "AWS_", "AZURE_", "GIT_CONFIG_"];
 /**
  * Names that end in one of these words, alone or after an underscore: API_KEY, KEY, TOKEN (so AUTH_TOKEN too),
  * SECRET(S), PASSWORD, PASSWD, CREDENTIALS, AUTH, PAT (personal access token) or DSN. KEYBOARD and PATH do not

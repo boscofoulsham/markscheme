@@ -92,7 +92,7 @@ The exit code is 1, so a pull request fails. A candidate with small, noisy chang
 
 Five ideas, each one small and testable. The practice comes from Hamel Husain and Shreya Shankar's [evals work](https://hamel.dev/blog/posts/evals-faq/): look at your data first, and check your judge against human labels. It also draws on Anthropic's [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents): grade the outcome before the path, and measure reliability with pass^k. Nothing here is copied from those sources. I built markscheme with Claude Code agents working to a written design and reviewed by separate agents; [docs/DESIGN.md](docs/DESIGN.md) section 7.10 lists who built what.
 
-**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error if the rubric has no calibration, or a stale one (the rubric text or the judge changed). It is also an error if the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. A calibration made from recorded verdicts is refused unless the suite sets `allow_recorded: true`, because anyone can write a verdicts file. The gate reads calibration files as given, so review them like the suite file. Details are in [docs/judges.md](docs/judges.md).
+**1. Judges you can trust.** An LLM judge is a measuring instrument, so measure it. `markscheme calibrate` compares a judge with human pass/fail labels on a held-out test split (train 20%, dev 40%, test 40%, seeded and stratified by label). It reports TPR (how often the judge passes what a human passed), TNR (how often it fails what a human failed), accuracy, Cohen's kappa and the confusion matrix. The judge may answer `unknown`, which counts as a fail but is counted separately. With those two rates it corrects the pass rate on unlabelled items using the Rogan-Gladen estimator, as in [judgy](https://github.com/ai-evals-course/judgy), with a percentile bootstrap 95% interval. In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error if the rubric has no calibration, or a stale one (the rubric text or the judge changed). It is also an error if the test TPR or TNR is below your minimum, or rests on fewer than 10 test items of that class. A judge no better than chance (TPR plus TNR not above 1) is refused even with no minimums set. A calibration made from recorded verdicts is refused unless the suite sets `allow_recorded: true`, because anyone can write a verdicts file. The gate checks that a file's rates agree with its own counts, but otherwise reads calibration files as given, so review them like the suite file. Details are in [docs/judges.md](docs/judges.md).
 
 **2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run, so it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
@@ -149,7 +149,7 @@ cd markscheme
 npm ci
 ```
 
-`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step.
+`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step. Run every command below from this folder.
 
 ### 3. Score an example agent
 
@@ -190,7 +190,7 @@ That is the point: a check that did not run is never a pass.
 node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 ```
 
-You should see the output shown in [What it looks like](#what-it-looks-like): 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
+You should see the output shown in [What it looks like](#what-it-looks-like), followed by a "results written to" line: 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
 
 ### 6. Calibrate a judge on the bundled data
 
@@ -198,7 +198,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like): 81
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above, plus a few more lines: which items became few-shot examples, and all the warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above, plus a few more lines: a note on the verdicts it ignored first, which items became few-shot examples, and all four warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -260,7 +260,7 @@ In the commands in this README, `markscheme` means `node src/cli.ts` run from yo
 |---|---|---|
 | `node: command not found` | Node is not installed | Install Node 22.18 or newer from [nodejs.org](https://nodejs.org/en/download), then open a new terminal |
 | An error about `.ts` files or unexpected syntax | Node is older than 22.18 | Run `node -v`, then upgrade Node |
-| `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
+| `npm error code EUSAGE`, or `npm error ... package.json` or `ENOENT` | You are not in the clone | Run `cd markscheme`, then try again |
 | `Cannot find package 'yaml'` | `npm ci` has not run | Run `npm ci` inside the clone |
 | `Invalid markscheme config ... file not found` (exit 2) | Wrong folder or path | Run from the clone, with `--config examples/agent-suite/markscheme.yml` |
 | `(no judge)` and `1 skipped` | No API key, so the judged check was skipped | Expected. See step 9 to switch the judge on |
@@ -550,9 +550,9 @@ markscheme compare <baseline-results.json> <candidate-results.json> [--fail-on-r
                    [--alpha 0.05] [--markdown <file>] [--json] [--iterations 5000] [--seed 1]
 markscheme calibrate --labels <labels.jsonl> --rubric <rubric.md> (--judge <spec> | --verdicts <verdicts.jsonl>) [--out calibration.json]
                      [--seed 1] [--split 0.2,0.4,0.4] [--iterations 2000] [--rubric-id <id>] [--json]
-markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317]
-markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--judge <spec>] [--max-modes 8] [--json]
-markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml]
+markscheme review <results.json | traces file or dir | labels.jsonl> [--labels labels.jsonl] [--port 4317] [--no-open]
+markscheme taxonomy --labels <labels.jsonl> [--min-count 2] [--json] [--write] [--judge <spec>] [--max-modes 8]
+markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--mode <failure mode>] [--force]
 markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
                  [--out synth-review.yml] [--force] [--json]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
@@ -637,7 +637,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **Secrets and untrusted agents.** markscheme hides secrets from the agent's environment (below), but hiding is not isolation. The agent runs as the same user as markscheme, so it can read any secret in its job, for example from `/proc`. For an agent you do not trust, keep secrets out of the job that runs it. The template [`examples/workflows/agent-repo-v2.yml`](examples/workflows/agent-repo-v2.yml) uses three jobs. The `eval` job runs the agent with a read-only token and no judge key (`defer-judge`). The `judge` job holds the key and runs no agent code (mode `rejudge`). The `publish` job is the only one that can write, and it runs no agent code either. Locally, run the agent as a separate user with no access to your keys. What the split does not do: `results.json` comes from the job that ran the agent, so a hostile agent can still change its own outputs. The split keeps your secrets and the badge branch out of its reach. It does not make the score of an untrusted agent trustworthy.
 - Only the publish step gets `contents: write`, and it only acts on a push to the default branch. Pull requests, including from forks, run with a read-only token and never publish. Git gets the token through environment variables, never on a command line, and ignores global and system git config. Use `persist-credentials: false` on checkouts in jobs that run agents.
 - The action does not use `pull_request_target`. `markscheme.yml` runs a shell command, so review changes to it as you would any CI script.
-- **Secrets are kept from the agent.** The command does not see `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, `MARKSCHEME_JUDGE*`, `ACTIONS_*`, `AWS_*`, `AZURE_*` or `NPM_*TOKEN`. Nor does it see any variable whose name ends in `API_KEY`, `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIALS`, `AUTH`, `PAT` or `DSN`, or whose value is a URL with a password. To let one through, list it in `run.env_passthrough`.
+- **Secrets are kept from the agent.** The command does not see `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, `MARKSCHEME_JUDGE*`, `ACTIONS_*`, `AWS_*`, `AZURE_*`, `GIT_CONFIG_*` or `NPM_*TOKEN`. Nor does it see any variable whose name ends in `API_KEY`, `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIALS`, `AUTH`, `PAT` or `DSN`, or whose value is a URL with a password. To let one through, list it in `run.env_passthrough`.
 - **`run.env: minimal`** is the safer mode for an agent you do not trust. The agent then gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `TMP`, `TEMP` and `CI` (plus what Windows needs to start a process), `MARKSCHEME_*`, and the names in `run.env_passthrough`. The default, `inherit`, passes everything except the variables above, as v1 did.
 - **Outputs are redacted.** Before results, summaries, reports and badges are written, `***` replaces the values (8 characters or more) of secret-looking variables and the password in any `scheme://user:password@host` URL. This catches exact copies only, which is why secrets are kept from the agent in the first place. `results.json` stores trace paths relative to the suite or results folder, never as absolute paths. It reaches the badge branch only if you publish it.
 - **Summaries are escaped.** In `summary.md`, the job summary and the comparison comment, agent output, case ids and messages show as text: no HTML, images, code spans or links render.

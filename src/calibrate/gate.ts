@@ -89,6 +89,34 @@ function testCounts(report: CalibrationReport): TestCounts {
   return { passes: t.tp + t.fn, fails: t.tn + t.fp };
 }
 
+/**
+ * Null when the test TPR and TNR agree with the confusion counts in the same file, else the reason. A missing rate is
+ * left to the minimum checks, which refuse it whenever a minimum is set.
+ */
+function inconsistentRates(report: CalibrationReport): string | null {
+  const t = report.metrics.test;
+  const expected = { TPR: t.tp + t.fn > 0 ? t.tp / (t.tp + t.fn) : null, TNR: t.tn + t.fp > 0 ? t.tn / (t.tn + t.fp) : null };
+  const stored = { TPR: t.tpr, TNR: t.tnr };
+  for (const name of ["TPR", "TNR"] as const) {
+    const a = expected[name];
+    const b = stored[name];
+    if (a !== null && b !== null && Math.abs(a - b) > 1e-9) {
+      return `the calibration file does not agree with itself: its test ${name} is ${b} but its counts give ${a.toFixed(3)} (re-run markscheme calibrate)`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Null unless the judge did no better than chance on the test split (TPR + TNR at most 1, so kappa at most 0). Such
+ * a judge is refused even when the suite sets no minimums: its verdicts carry no information.
+ */
+function noBetterThanChance(report: CalibrationReport): string | null {
+  const { tpr, tnr } = report.metrics.test;
+  if (tpr === null || tnr === null || tpr + tnr > 1) return null;
+  return `the judge does no better than chance on the test split (TPR ${tpr.toFixed(2)} + TNR ${tnr.toFixed(2)} is not above 1)`;
+}
+
 function countsText(counts: TestCounts): string {
   return `test split: ${counts.passes} passes, ${counts.fails} fails`;
 }
@@ -164,6 +192,8 @@ export function checkCalibration(
   const counts = testCounts(report);
   const reason =
     untrustedSource(report, req) ??
+    inconsistentRates(report) ??
+    noBetterThanChance(report) ??
     tooFewItems(counts, req) ??
     belowMinimum("TPR", report.metrics.test.tpr, req.minTpr, counts) ??
     belowMinimum("TNR", report.metrics.test.tnr, req.minTnr, counts);

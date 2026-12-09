@@ -159,6 +159,13 @@ export function formatP(p: number): string {
 function warningsFor(base: ComparableRun, cand: ComparableRun, shared: number): string[] {
   const warnings: string[] = [];
   if (shared < MIN_SHARED_CASES) warnings.push(`only ${shared} case${shared === 1 ? " is" : "s are"} in both runs: too few cases for the tests to detect much`);
+  const candidateIds = new Set(cand.cases.map((c) => c.caseId));
+  const removed = base.cases.filter((c) => !candidateIds.has(c.caseId)).length;
+  if (removed > 0) {
+    warnings.push(
+      `${removed} baseline case${removed === 1 ? " is" : "s are"} missing from the candidate and not counted in the test: check that no case was dropped to hide a regression`,
+    );
+  }
   if (base.suite !== cand.suite) warnings.push(`the runs used different suites ("${base.suite}" and "${cand.suite}")`);
   if (base.judge.id !== cand.judge.id) warnings.push(`the runs used different judges (${base.judge.id ?? "none"} and ${cand.judge.id ?? "none"})`);
   if (base.summary.judgeSkipped > 0) warnings.push(`the baseline skipped ${base.summary.judgeSkipped} judged check${base.summary.judgeSkipped === 1 ? "" : "s"}`);
