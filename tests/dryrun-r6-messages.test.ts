@@ -2,8 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { judgeItems } from "../src/calibrate/live.ts";
 import { renderTaxonomy, type Taxonomy } from "../src/review/taxonomy.ts";
-import type { Judge, JudgeResponse } from "../src/types.ts";
-import type { LabelRecord } from "../src/review/labels.ts";
+import type { Judge, JudgeResponse, LabelRecord } from "../src/types.ts";
 
 const failing = (answer: (n: number) => JudgeResponse<unknown>): Judge => {
   let n = 0;
