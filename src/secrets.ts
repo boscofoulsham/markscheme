@@ -46,7 +46,8 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // of the name first, so MAX_TOKENS and TOKENIZERS_PARALLELISM do not match.
   /TOKEN/i,
   // Contains a word that is not an ordinary part of other names, anywhere. An underscore inside the word is optional.
-  /PASSWORD|PASSWD|APIKEY|SECRET|PASSPHRASE|PRIVATE_?KEY|COOKIE|CREDENTIAL|WEBHOOK|CONNECTION_?STRING|CONN_?STR|KEYFILE|SERVICE_?ACCOUNT|WRITE_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|ACCESS_?KEY|MASTERKEY|APPKEY|LICENSEKEY|AUTHORIZATION/i,
+  // PRIVKEY is a short form of PRIVATE_KEY (SSH_PRIVKEY, MY_PRIVKEY).
+  /PASSWORD|PASSWD|APIKEY|SECRET|PASSPHRASE|PRIVATE_?KEY|PRIVKEY|COOKIE|CREDENTIAL|WEBHOOK|CONNECTION_?STRING|CONN_?STR|KEYFILE|SERVICE_?ACCOUNT|WRITE_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|ACCESS_?KEY|MASTERKEY|APPKEY|LICENSEKEY|AUTHORIZATION/i,
   // A service account file in a variable (GCP_SA_JSON). SA must start the name or follow an underscore.
   /(^|_)SA_JSON/i,
   // Password managers and login tools that read a secret from one fixed name: sshpass -e (SSHPASS), the Bitwarden
@@ -95,6 +96,11 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // Confluent images, CONNECT_SASL_JAAS_CONFIG, SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG), with username="..." and
   // password="...". When it holds the path of a JAAS file instead, the path is not redacted (holdsCredentialFilePath).
   /(^|_)JAAS(?=_|\d|$)/i,
+  // HMAC, SALT and PEPPER as words: the key of an HMAC (HMAC, HMAC_SHA256) and the secret mixed into a password hash
+  // (HASH_SALT, MY_SALT, PEPPER, PASSWORD_PEPPER_2). They must start the name or follow an underscore, and end it or
+  // come before "_" or a digit, so SALTWATER, SALTSTACK_HOME and PEPPERONI stay visible. SALT_ROUNDS and the like are
+  // settings (HARMLESS_WORDS).
+  /(^|_)(HMAC|SALT|PEPPER)(?=_|\d|$)/i,
 ];
 
 /**
@@ -106,7 +112,9 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
  * still matches, through API_KEY. And GIT_CONFIG_KEY_<n>, which holds the name of a git config setting
  * (url.https://github.com/.insteadOf, user.email), not a key. And COOKIECUTTER, the project template tool, whose
  * COOKIECUTTER_CONFIG names its user config file (default template answers and folders, no login). So
- * COOKIECUTTER_CONFIG reaches the agent, and COOKIECUTTER_API_KEY still matches.
+ * COOKIECUTTER_CONFIG reaches the agent, and COOKIECUTTER_API_KEY still matches. And settings of a salt: how many
+ * rounds a hash takes (BCRYPT_SALT_ROUNDS, SALT_ROUNDS) and how long a salt is (SALT_LENGTH, SALT_SIZE, SALT_BYTES),
+ * which are numbers, not the salt.
  * Ambiguous names stay hidden: S3_KEY and PRIMARY_KEY are often access keys (Azure calls its keys primary and
  * secondary), CACHE_KEY can be the key of a hosted cache, and HASH_KEY can be an HMAC key.
  */
@@ -118,6 +126,7 @@ const HARMLESS_WORDS: readonly RegExp[] = [
   /(^|_)DISTRUSTED_KEYS(?=_|$)/gi,
   /^GIT_CONFIG_KEY(?=_\d+$)/gi,
   /COOKIECUTTER/gi,
+  /(^|_)SALT_(ROUNDS|LENGTH|LEN|SIZE|BYTES)(?=_|$)/gi,
 ];
 
 /** The name with HARMLESS_WORDS replaced by "_", upper case. */
@@ -206,9 +215,9 @@ const CREDENTIAL_CHARS = "[^\\s'\"`,;&#<>()[\\]{}]+";
 /**
  * Text that docs and code write where a credential goes: a shell or Windows variable ($TOKEN, %TOKEN%), a name that
  * starts YOUR_ or MY_ or ends _HERE (YOUR_API_KEY, paste-key-here), a run of x's, stars or dots, one character
- * repeated, and the words REDACTED and changeme. Any letter case.
+ * repeated, and the words REDACTED and changeme (also change_me and change-me). Any letter case.
  */
-const PLACEHOLDER = /^\$|^%\w+%$|^(?:your|my)[_-]|[_-]here$|x{4}|\*{3}|\.{3}|…|redacted|change_?me|^(.)\1*$/i;
+const PLACEHOLDER = /^\$|^%\w+%$|^(?:your|my)[_-]|[_-]here$|x{4}|\*{3}|\.{3}|…|redacted|change[_-]?me|^(.)\1*$/i;
 
 /** Characters a credential found after its name never has: a space, a bracket of any kind, "<", ">" or a backtick. */
 const NOT_IN_CREDENTIAL = /[\s`(){}[\]<>]/;
@@ -229,7 +238,7 @@ function looksLikeName(value: string): boolean {
 
 /**
  * True when the value found after a credential's name (an Authorization or other credential header, a secret
- * parameter or a secret JSON field) looks like a credential rather than a placeholder, code or prose. It must have
+ * parameter or a secret config key) looks like a credential rather than a placeholder, code or prose. It must have
  * MIN_SECRET_LENGTH or more characters, no space, bracket, "<", ">" or backtick, and not be a PLACEHOLDER. And it must
  * have a digit, or both small and capital letters in a pattern that is not a name in code. It must not be an ISO
  * date or time, numbers joined by dots (DOTTED_NUMBERS) or a file path (looksLikePath). So "Bearer <token>", "$TOKEN",
@@ -270,6 +279,25 @@ const LOWER_PATH_PART = /^[a-z0-9._@~-]*$/;
 function looksLikePath(value: string): boolean {
   const rest = PATH_START.exec(value)?.[1];
   return rest !== undefined && rest.split(/[\\/]/).every((part) => LOWER_PATH_PART.test(part) || looksLikeName(part.replace(/\d+$/, "")));
+}
+
+/** A whole value in angle brackets (<your-key>, <password>), or the name in braces of a template ({token}, {{api_key}}). */
+function isTemplate(value: string): boolean {
+  const braced = /^\{+([^{}]*)\}+$/.exec(value)?.[1];
+  return /^<[^<>]*>$/.test(value) || (braced !== undefined && looksLikeName(braced));
+}
+
+/**
+ * True when the whole text of a quoted string or element that a secret name labels (a JSON field such as "password",
+ * <password> in XML, SECRET_KEY = '...') is a secret, whatever its shape: lower-case words joined by "-"
+ * (correct-horse-battery-staple), a long run of letters, or text with "#", "!" or "@" in it. Only text that cannot be a
+ * credential is kept: fewer than MIN_SECRET_LENGTH characters, prose (it has a space), a PLACEHOLDER, a template
+ * (isTemplate), one plain word (isPlainWord: "required"), an ISO date or time, numbers joined by dots and a file path.
+ */
+function isQuotedSecret(value: string): boolean {
+  if (value.length < MIN_SECRET_LENGTH || /\s/.test(value) || PLACEHOLDER.test(value) || isTemplate(value)) return false;
+  if (ISO_DATE_OR_TIME.test(decodePercent(value)) || DOTTED_NUMBERS.test(value) || looksLikePath(value)) return false;
+  return !isPlainWord(value);
 }
 
 /** True for any secret part a rule finds: its pattern alone says it is a secret. */
@@ -388,6 +416,51 @@ function assignsCredential(secret: string, before: string, after: string): boole
  */
 const CONFIG_SECRET_KEYS =
   "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
+/** CONFIG_SECRET_KEYS as a whole key, in any letter case. */
+const CONFIG_SECRET_KEY = new RegExp(`^(?:${CONFIG_SECRET_KEYS})$`, "i");
+
+/** The name that sets a quoted string, as `before` ends with it: the name, perhaps in quotes, "=" or ":" and the opening quote. */
+const QUOTED_NAME = /([A-Za-z_]\w*)['"]?\s*[=:]\s*['"]$/;
+
+/**
+ * True when a whole quoted string that a name sets (SECRET_KEY = '...', password: "...", {'token': '...'}) is a
+ * secret. A name in capitals whose whole value is a secret (redactsWholeValue: SECRET_KEY, DB_PASSWORD, not TOKEN_URL)
+ * makes it one whatever its shape (isQuotedSecret). A key in any other case must be in CONFIG_SECRET_KEYS (password,
+ * secret_key) and the string must look like a credential (looksLikeCredential), so a doc example such as
+ * password="alice-secret" in a Kafka JAAS line is kept. Either way the secret is the whole string, so a "#" in it does
+ * not end it.
+ */
+function isQuotedSecretLiteral(secret: string, before: string): boolean {
+  const name = QUOTED_NAME.exec(before)?.[1];
+  if (name === undefined) return false;
+  if (CAPITALS_NAME.test(name)) return redactsWholeValue(name, secret) && isQuotedSecret(secret);
+  return CONFIG_SECRET_KEY.test(name) && looksLikeCredential(secret);
+}
+
+/** A value rule for a whole string in `quote` that a name sets (isQuotedSecretLiteral). The string ends at the same quote, on the same line. */
+function quotedLiteralRule(quote: "'" | '"'): ValueRule {
+  return {
+    pattern: new RegExp(`((?:^|[\\s;,({'"\`])[A-Za-z_]\\w*['"]?\\s*[=:]\\s*${quote})((?:[^${quote}\\r\\n\\\\]|\\\\.)+)(?=${quote})`, "g"),
+    accepts: (secret, before) => isQuotedSecretLiteral(secret, before),
+  };
+}
+
+/**
+ * Elements whose text is a secret, in any letter case and with or without "_" (as the JSON field rule names them):
+ * <password> and <passphrase> in Maven's settings.xml, and <secret>, <token>, <apiKey> and the like in other XML
+ * config files.
+ */
+const XML_SECRET_ELEMENTS = "password|passwd|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|auth_?|id_?)?token|api_?key";
+/** The name of the opening tag that ends `before`, with an optional namespace prefix (<password>, <m:password id="x">). */
+const OPENING_TAG = /<([\w:-]+)[^<>]*>$/;
+/** The name of the closing tag that starts `after` (</password>). */
+const CLOSING_TAG = /^<\/([\w:-]+)\s*>/;
+
+/** True when the text of a secret element is closed by the same element (</password>) and is a secret (isQuotedSecret). */
+function isXmlSecret(secret: string, before: string, after: string): boolean {
+  const name = OPENING_TAG.exec(before)?.[1];
+  return name !== undefined && name === CLOSING_TAG.exec(after)?.[1] && isQuotedSecret(secret);
+}
 
 /**
  * One word of prose or a name: capitals, then small letters, then digits, each part optional (Input, TCP, and,
@@ -582,15 +655,42 @@ const SSHPASS_OPTIONS = "(?:[ \\t]+(?:-v|-[Pd][ \\t]*[^\\s-]\\S*)){0,4}";
  */
 const NETRC_FIELDS = "(?:\\s+(?:login|account|port)[ \\t]+\\S+){0,3}";
 
+/** A URL with a password (scheme://user:password@host): the context before the password, and the password. */
+const URL_WITH_PASSWORD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)([^\s/?#@]+)(?=@)/gi;
+
 /**
  * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
  * whatever its name. In every value and every string markscheme writes, each secret found (group 2) becomes "***" and
  * the context before it (group 1) is kept.
  */
 const SECRET_VALUE_RULES: readonly ValueRule[] = [
+  // The rules for a whole quoted string or element come first, so that no other rule redacts part of the string and
+  // leaves the rest of it (the "#9v'" of SECRET_KEY = 'django-insecure-...#9v').
+  // A JSON string field that holds a private key (private_key or privateKey, as in a cloud service account file).
+  { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
+  // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
+  // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
+  // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
+  // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The whole string is the secret, whatever its shape
+  // (isQuotedSecret), so {"password": "correct-horse-battery-staple"} is redacted, and {"password": "at least 12
+  // characters"}, {"auth": "required"} and {"token": "<your token>"} are kept.
+  {
+    pattern:
+      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+    accepts: isQuotedSecret,
+  },
+  // A whole quoted string that a secret name sets, closed by the same quote on the same line (isQuotedSecretLiteral):
+  // SECRET_KEY = 'django-insecure-...' in Django settings, export DB_PASSWORD="...", password: '...' and
+  // {'token': '...'}. The name must start the text or follow a space, ";", ",", "(", "{", a quote or a backtick.
+  quotedLiteralRule("'"),
+  quotedLiteralRule('"'),
+  // The text of an XML element that holds a secret (XML_SECRET_ELEMENTS), up to the closing tag of the same element:
+  // <password>...</password> in Maven's settings.xml. The whole text is the secret, whatever its shape
+  // (isQuotedSecret), so <password>${env.MVN_PASSWORD}</password> is kept.
+  { pattern: new RegExp(`(<(?:[\\w-]+:)?(?:${XML_SECRET_ELEMENTS})(?:\\s[^<>]*)?>)([^<]+)(?=</)`, "gi"), accepts: isXmlSecret },
   // A URL with a password: scheme://user:password@host. The password stops at the "@" that starts the host (an "@"
   // inside a password must be percent-encoded). The lookbehind makes the match start where the scheme starts.
-  { pattern: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)([^\s/?#@]+)(?=@)/gi, accepts: always },
+  { pattern: URL_WITH_PASSWORD, accepts: always },
   // A URL with a token as its user name and no password: https://ghp_xxx@github.com/o/r.git, a common git remote in
   // CI. The user name must be 20 or more letters, digits or "_.~%-", with at least one digit, so an ordinary login
   // (git@host, deploy-user@host) is kept.
@@ -735,18 +835,6 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     ),
     accepts: isKeyWithoutEnd,
   },
-  // A JSON string field that holds a private key (private_key or privateKey, as in a cloud service account file).
-  { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
-  // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
-  // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
-  // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
-  // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The value must look like a credential
-  // (looksLikeCredential), so {"password": "at least 12 characters"} and {"token": "<your token>"} are kept.
-  {
-    pattern:
-      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
-    accepts: looksLikeCredential,
-  },
   // A variable set in a shell, a .env file, a Docker Compose file or `env` output: NAME=value or NAME: value, with
   // NAME in capital letters (export API_KEY=..., PGPASSWORD=... psql, POSTGRES_PASSWORD: ...). The name must start
   // the text or follow a space, ";", a quote, a backtick or "(", and its whole value must be a secret
@@ -769,7 +857,6 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     accepts: always,
   },
 ];
-const URL_WITH_PASSWORD = (SECRET_VALUE_RULES[0] as ValueRule).pattern;
 
 /**
  * The variables `minimal` mode passes on: what a shell and common tools need to start, find programs, write
@@ -856,7 +943,8 @@ function redactMatches(text: string, rule: ValueRule): string {
  * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a secret
  * connection string part or command line option, a password given to curl, a MySQL tool, a registry login or
  * sshpass, a --password, --passphrase, --token or --api-key option, an .npmrc login, a SQL or netrc password, a token in a known
- * format, a private key, a secret JSON field, a secret assignment or config line, or a webhook URL.
+ * format, a private key, a secret JSON field or XML element, a quoted string that a secret name sets, a secret
+ * assignment or config line, or a webhook URL.
  * Placeholders and code are not secrets (see looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
@@ -1089,9 +1177,10 @@ function decodePercent(text: string): string {
  * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
  * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
  * Basic credential, the value of a secret connection string part or command line option, a password on a command
- * line, an .npmrc login, a SQL or netrc password, a token in a known format, the body of a private key, a secret JSON field, the value of a secret assignment or
- * config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the
- * environment, is hidden too. A placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is
+ * line, an .npmrc login, a SQL or netrc password, a token in a known format, the body of a private key, a secret JSON
+ * field or XML element, a quoted string that a secret name sets, the value of a secret assignment or config line,
+ * and the path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is
+ * hidden too. A placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is
  * kept.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
