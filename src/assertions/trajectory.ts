@@ -3,7 +3,8 @@
 //
 // When an attempt has several traces, every check except no-error-unhandled looks at all their spans
 // together, in start-time order. no-error-unhandled looks at each trace on its own, because a later LLM
-// call in another trace did not see the error. Only "llm" spans count towards LLM calls and tokens, so
+// call in another trace did not see the error. An error counts as handled only when an LLM call of its trace starts at
+// or after the errored span ends and is not inside it (see unhandledErrors). Only "llm" spans count towards LLM calls and tokens, so
 // usage that an agent span repeats from its children is not counted twice.
 //
 // Unreadable trace lines (ctx.traceErrors: a line over 5 MB, a line that is not valid JSON, a bad token count, and so
@@ -672,23 +673,59 @@ interface UnhandledError {
   reason: "no later LLM call" | "trace ends with this error";
 }
 
+const hasError = (s: TraceSpan): boolean => s.error !== undefined && s.error !== null;
+
+/**
+ * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time. When either
+ * time is unknown, the trace order (start time, then file order) decides.
+ */
+function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
+  const end = failed.span.endMs;
+  const start = later.span.startMs;
+  if (end !== null && start !== null) return start >= end;
+  return later.index > failed.index;
+}
+
+/**
+ * True when `span` lies inside the span with id `ancestorId`: one of its parents, followed by parentId within the trace,
+ * is that span. A parent cycle stops the walk.
+ */
+function isInside(span: TraceSpan, ancestorId: string, byId: ReadonlyMap<string, TraceSpan>): boolean {
+  const seen = new Set<string>();
+  let parent = span.parentId;
+  while (parent !== undefined && !seen.has(parent)) {
+    if (parent === ancestorId) return true;
+    seen.add(parent);
+    parent = byId.get(parent)?.parentId;
+  }
+  return false;
+}
+
+/**
+ * The errors of one trace that no LLM call could react to. An error is handled only when an LLM span of the same trace
+ * starts at or after the errored span ends (startsAfterEnd) and is not inside it. So an errored agent or root span, which
+ * ends after every call it holds, is handled only by an LLM call that starts after it ends, and an LLM call that
+ * overlaps a failing tool did not see its result.
+ */
 function unhandledErrors(trace: Trace): UnhandledError[] {
+  const byId = new Map(trace.spans.map((s) => [s.id, s]));
+  const spans = trace.spans.map((span, index) => ({ span, index }));
   const found: UnhandledError[] = [];
-  const last = trace.spans.length - 1;
-  const lastLlm = trace.spans.findLastIndex((s) => s.kind === "llm");
-  trace.spans.forEach((s, i) => {
-    if (s.error === undefined || s.error === null) return;
-    const base = { trace: trace.id, span: s.tool?.name ?? s.name, error: truncateText(s.error, 200) };
-    if (i === last) found.push({ ...base, reason: "trace ends with this error" });
-    else if (s.kind === "tool" && i > lastLlm) found.push({ ...base, reason: "no later LLM call" });
-  });
+  const llm = spans.filter((s) => s.span.kind === "llm");
+  for (const failed of spans) {
+    if (!hasError(failed.span)) continue;
+    const comesAfter = (s: { span: TraceSpan; index: number }): boolean => s !== failed && startsAfterEnd(s, failed) && !isInside(s.span, failed.span.id, byId);
+    if (llm.some(comesAfter)) continue;
+    const reason = spans.some(comesAfter) ? "no later LLM call" : "trace ends with this error";
+    found.push({ trace: trace.id, span: failed.span.tool?.name ?? failed.span.name, error: truncateText(failed.span.error as string, 200), reason });
+  }
   return found;
 }
 
 function noErrorUnhandled(t: Trajectory): Verdict {
   const errored = t.spans.filter((s) => s.error !== undefined && s.error !== null).length;
   const unhandled = t.traces.flatMap(unhandledErrors);
-  const details = { erroredSpans: errored, unhandled };
+  const details = { erroredSpans: errored, unhandled: unhandled.slice(0, MAX_DETAIL_CALLS), ...(unhandled.length > MAX_DETAIL_CALLS ? { unhandledCount: unhandled.length } : {}) };
   if (unhandled.length === 0) {
     if (errored === 0) return pass("no errors in the traces", details);
     return pass(errored === 1 ? "1 error, followed by an LLM call" : `${errored} errors, each followed by an LLM call`, details);

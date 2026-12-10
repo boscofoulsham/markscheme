@@ -342,12 +342,13 @@ describe("evaluateTrajectory", () => {
   describe("no-error-unhandled", () => {
     it("passes with no errors, or when an LLM call follows each tool error", async () => {
       expect(await run("no-error-unhandled", undefined, [booking()])).toMatchObject({ status: "pass", message: "no errors in the traces" });
-      const t = trace([llm(0), tool("x", 1, {}, { error: "timeout" }), llm(2), tool("y", 3, {}, { error: "503" }), llm(4)]);
+      // Each LLM call starts after the failed tool ended (a tool span lasts 20 ms, an LLM span 50 ms).
+      const t = trace([llm(0), tool("x", 60, {}, { error: "timeout" }), llm(100), tool("y", 160, {}, { error: "503" }), llm(200)]);
       expect(await run("no-error-unhandled", undefined, [t])).toMatchObject({ status: "pass", message: "2 errors, each followed by an LLM call" });
     });
 
     it("fails when only tool spans follow an error", async () => {
-      const t = trace([llm(0), tool("book_table", 1, {}, { error: "timeout" }), tool("send", 2)]);
+      const t = trace([llm(0), tool("book_table", 60, {}, { error: "timeout" }), tool("send", 90)]);
       const v = await run("no-error-unhandled", undefined, [t]);
       expect(v).toMatchObject({ status: "fail", message: "book_table failed (timeout) and no LLM call came after it" });
       expect(v.details).toMatchObject({ erroredSpans: 1, unhandled: [{ trace: "t1", span: "book_table", reason: "no later LLM call" }] });
@@ -385,7 +386,7 @@ describe("several traces for one attempt", () => {
   });
 
   it("checks errors per trace: an LLM call in another trace does not handle them", async () => {
-    const failing = trace([llm(0), tool("book", 10, {}, { error: "timeout" }), tool("log", 11)], "failing");
+    const failing = trace([llm(0), tool("book", 60, {}, { error: "timeout" }), tool("log", 90)], "failing");
     const other = trace([llm(100)], "other");
     expect(await run("no-error-unhandled", undefined, [failing, other])).toMatchObject({ status: "fail", message: "book failed (timeout) and no LLM call came after it" });
   });

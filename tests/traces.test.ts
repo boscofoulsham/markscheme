@@ -289,7 +289,7 @@ describe("parseTraceText: Claude Code transcripts", () => {
     expect(byId.get("t_empty")?.error).toBe("tool error");
   });
 
-  it("skips synthetic and API error messages and other line types without errors", () => {
+  it("skips synthetic messages and other line types without errors, and makes an API error line an errored span", () => {
     const text = [
       JSON.stringify({ type: "summary", summary: "s", leafUuid: "u" }),
       JSON.stringify({ type: "queue-operation", operation: "enqueue" }),
@@ -300,7 +300,10 @@ describe("parseTraceText: Claude Code transcripts", () => {
     ].join("\n");
     const r = parseTraceText(text, "skip.jsonl");
     expect(r.errors).toEqual([]);
-    expect(only(r.traces).spans.map((s) => s.id)).toEqual(["msg_real"]);
+    expect(r.traces.flatMap((t) => t.spans).map((s) => [s.id, s.kind, s.error])).toEqual([
+      ["api-error:err", "other", "API error"],
+      ["msg_real", "llm", undefined],
+    ]);
   });
 
   it("reports a tool_result with no matching tool_use and an assistant line with no message", () => {
@@ -377,7 +380,7 @@ describe("JSON helpers", () => {
 describe("loadTraces", () => {
   const tmp = () => mkdtempSync(join(tmpdir(), "markscheme-traces-"));
 
-  it("reads directories (sorted, not recursive, trace extensions only) and files, relative to baseDir", async () => {
+  it("reads directories (sorted, with their subfolders, trace extensions only) and files, relative to baseDir", async () => {
     const dir = tmp();
     mkdirSync(join(dir, "runs", "nested"), { recursive: true });
     writeFileSync(join(dir, "runs", "b.jsonl"), flat({ trace_id: "tb", span_id: "1" }));
@@ -386,8 +389,8 @@ describe("loadTraces", () => {
     writeFileSync(join(dir, "runs", "nested", "c.jsonl"), flat({ trace_id: "tc", span_id: "1" }));
     writeFileSync(join(dir, "one.json"), flat({ trace_id: "t1", span_id: "1" }));
     const r = await loadTraces(["runs", "one.json", "missing.jsonl"], dir);
-    expect(r.files).toEqual([join("runs", "a.ndjson"), join("runs", "b.jsonl"), "one.json"]);
-    expect(r.traces.map((t) => t.id)).toEqual(["ta", "tb", "t1"]);
+    expect(r.files).toEqual([join("runs", "a.ndjson"), join("runs", "b.jsonl"), join("runs", "nested", "c.jsonl"), "one.json"]);
+    expect(r.traces.map((t) => t.id)).toEqual(["ta", "tb", "tc", "t1"]);
     expect(r.errors).toEqual(["missing.jsonl: trace path not found"]);
   });
 

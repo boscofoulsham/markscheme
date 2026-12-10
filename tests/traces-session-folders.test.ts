@@ -166,7 +166,8 @@ describe("a folder that holds more than one Claude Code session", () => {
     const loaded = await loadTraces([".", join("nested", "only.jsonl")], dir);
     expect(loaded.files).toEqual([join("nested", "only.jsonl")]);
     expect(loaded.errors).toHaveLength(2);
-    expect(loaded.errors[0]).toMatch(/^\.: holds 2 Claude Code sessions/);
+    // The folder is read with its subfolders, so the session in nested/ counts for it too.
+    expect(loaded.errors[0]).toMatch(/^\.: holds 3 Claude Code sessions/);
     expect(loaded.errors[1]).toContain('ran a subagent (agentId "only-abc"), but no line of its transcript was read');
   });
 

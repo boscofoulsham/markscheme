@@ -8,7 +8,7 @@
 // Trace content is untrusted data: it is parsed, never executed, and tool results are truncated.
 
 import type { Dirent } from "node:fs";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { Trace, TraceSpan } from "../types.ts";
 import { CopiedPrefix, TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
@@ -37,8 +37,14 @@ export const MAX_TRACE_FILES = 1000;
 export const MAX_TRACE_FOLDER_DEPTH = 5;
 
 const TRACE_EXTENSIONS = /\.(jsonl|ndjson|json)$/i;
-/** The folder in which Claude Code writes a session's subagent transcripts: <project>/<session>/subagents/. */
-const SUBAGENTS_FOLDER = "subagents";
+/**
+ * Folders in which Claude Code keeps data other than traces, which are not read. Source: "Application data" in
+ * code.claude.com/docs/en/claude-directory (read 10 Dec 2026). In a session folder, <project>/<session>/: tool-results
+ * ("Large tool outputs spilled to separate files") and mcp-tasks ("What a resumed session needs to follow its running
+ * MCP tasks again"); its subagents folder holds transcripts and is read. In a project folder, <project>/: memory, the
+ * auto memory directory.
+ */
+const CLAUDE_CODE_DATA_FOLDERS = { session: ["tool-results", "mcp-tasks"], project: ["memory"] } as const;
 /** Most session files named when a folder is refused for holding several sessions. */
 const MAX_NAMED_SESSIONS = 5;
 
@@ -100,15 +106,19 @@ interface JsonLine {
  * at most MAX_SPANS_PER_FILE spans are kept. A repeated span is kept once, with one note (identical copies) or one
  * problem (copies that differ) for the file. A tool call whose arguments are text but not JSON keeps no arguments, with
  * a note (see readToolArgs in json.ts). Links that do not hold within the text (a subagent whose lines are not in it,
- * subagent lines with no parent call, a requested tool call with no tool span: see links.ts) are problems too. This
+ * subagent lines with no parent call, a requested tool call with no tool span: see links.ts) are problems too, and a
+ * call that the input messages repeat from an earlier turn of the conversation, with no call of this run to match, is
+ * a note. This
  * function never throws for bad content. The text is taken as a whole load, so OTel spans with no LLM or tool call
  * among them are a problem too (see noCallsProblem).
  */
 export function parseTraceText(text: string, file?: string): ParsedTraceText {
   const links = new TraceLinks();
   const parsed = parseFileText(text, file, new SpanDeduper(), links);
-  const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...links.problems(), ...noCallsProblem(parsed.traces)] };
-  if (parsed.notes !== undefined) result.notes = parsed.notes;
+  const report = links.report();
+  const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...report.problems, ...noCallsProblem(parsed.traces)] };
+  const notes = [...(parsed.notes ?? []), ...report.notes];
+  if (notes.length > 0) result.notes = notes;
   return result;
 }
 
@@ -327,6 +337,8 @@ interface TraceFile {
   absolute: string;
   /** The `traces:` folder that listed it, when a folder did (see loadTraces). */
   folder?: SourceFolder;
+  /** True when a folder listed it and it was also named on its own, so it is read even when that folder is refused. */
+  named?: true;
 }
 
 /** A folder given as a trace path, as shown in messages. Its absolute path tells it apart from other folders. */
@@ -350,12 +362,12 @@ export type TraceSource = string | { path: string; allSubfolders: true };
 /**
  * Reads trace files. Each source is a file (.jsonl, .json, .ndjson) or a folder. A folder gives, in this order: the
  * file beside it named after it with .jsonl added, when there is one (Claude Code writes a session's own transcript to
- * <project>/<session>.jsonl, beside the <session> folder that holds only its subagents); its own files with those
- * extensions, sorted by name; and Claude Code's subagent transcripts, the files in its `subagents` folder and in the
- * `subagents` folder of each of its subfolders (<project>/<session>/subagents/agent-<agentId>.jsonl). Its other
- * subfolders are not read, since Claude Code keeps other data there (tool-results, mcp-tasks, memory). A source
- * `{ path, allSubfolders: true }` is read with every subfolder instead, up to MAX_TRACE_FOLDER_DEPTH levels down (the
- * runner uses it for the folder an agent writes its traces to). Links to folders are never followed. At most
+ * <project>/<session>.jsonl, beside the <session> folder that holds its subagents' transcripts and other data); then
+ * its own files with those extensions, sorted by name, and those of each subfolder in name order, up to
+ * MAX_TRACE_FOLDER_DEPTH levels down (addFolderTree). Deeper folders and links to folders are not read, and each is a
+ * problem, so a nested trace file is never skipped without one. Only Claude Code's data folders are skipped without a
+ * problem (CLAUDE_CODE_DATA_FOLDERS). A source `{ path, allSubfolders: true }` is read the same way but without the file
+ * beside it and without counting sessions (the runner uses it for the folder an agent writes its traces to). At most
  * MAX_TRACE_FILES files are read; the rest are counted in a problem. Relative paths resolve against baseDir. A missing
  * path is reported in errors. Traces with the same format and id in several files are merged, and a span already read
  * from an earlier file is not counted again (see parseTraceText).
@@ -369,7 +381,7 @@ export async function loadTraces(paths: readonly TraceSource[], baseDir: string,
   const { files, problems } = await listTraceFiles(paths, baseDir, show);
   const first = await readTraceFiles(files);
   const refused = foldersWithSeveralSessions(first.sessions);
-  const loaded = refused.size === 0 ? first : await readTraceFiles(files.filter((f) => f.folder === undefined || !refused.has(f.folder.absolute)));
+  const loaded = refused.size === 0 ? first : await readTraceFiles(files.filter((f) => f.folder === undefined || f.named === true || !refused.has(f.folder.absolute)));
   return { traces: loaded.traces, files: loaded.files, errors: [...problems, ...refused.values(), ...loaded.errors, ...noCallsProblem(loaded.traces)], notes: loaded.notes };
 }
 
@@ -425,7 +437,9 @@ async function readTraceFiles(files: readonly TraceFile[]): Promise<ReadResult> 
     if (f.folder !== undefined) noteSessions(sessions, f.folder, parsed.mainSessions, f.display);
     read.push(f.display);
   }
-  for (const p of links.problems()) errors.push(p);
+  const report = links.report();
+  for (const p of report.problems) errors.push(p);
+  for (const n of report.notes) notes.push(n);
   const merged = mergeTraces(traces, errors);
   return { traces: merged, files: read, errors, notes, sessions };
 }
@@ -483,9 +497,17 @@ class FileList {
     return this.#show(folder.absolute, folder.configured);
   }
 
-  /** Adds a file once, with the folder source that listed it, if any. */
+  /**
+   * Adds a file once, with the folder source that listed it, if any. A file that a folder listed and that is also named
+   * on its own is marked `named`: its sessions still count for the folder, but refusing the folder (see loadTraces) does
+   * not drop it.
+   */
   add(file: Folder, source?: SourceFolder): void {
-    if (this.#seen.has(file.absolute)) return;
+    if (this.#seen.has(file.absolute)) {
+      const listed = source === undefined ? this.files.find((f) => f.absolute === file.absolute) : undefined;
+      if (listed?.folder !== undefined) listed.named = true;
+      return;
+    }
     this.#seen.add(file.absolute);
     if (this.files.length >= MAX_TRACE_FILES) {
       this.#overflow++;
@@ -528,8 +550,8 @@ async function listTraceFiles(sources: readonly TraceSource[], baseDir: string, 
     if (info === null) {
       list.problems.push(`${list.shown(target)}: trace path not found`);
     } else if (info.isDirectory()) {
-      if (typeof source === "string") await addFolderWithSubagents(list, target);
-      else await addFolderTree(list, target, 0);
+      if (typeof source === "string") await addFolderSource(list, target);
+      else await addFolderTree(list, target, { depth: 0, isSession: false });
     } else if (info.isFile()) {
       list.add(target);
     } else {
@@ -545,61 +567,68 @@ function addTraceFiles(list: FileList, folder: Folder, entries: readonly Dirent[
   return entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
 }
 
-/**
- * A folder source: the <name>.jsonl beside it, its own trace files, then those of its `subagents` folder and of each
- * subfolder's `subagents` folder. Each file is listed with the folder as its source (see loadTraces).
- */
-async function addFolderWithSubagents(list: FileList, folder: Folder): Promise<void> {
+/** A folder source: the <name>.jsonl beside it, then the folder with its subfolders (see addFolderTree). */
+async function addFolderSource(list: FileList, folder: Folder): Promise<void> {
   const source: SourceFolder = { absolute: folder.absolute, shown: list.shown(folder) };
-  await addSessionTranscript(list, folder, source);
-  const entries = await list.entries(folder);
-  if (entries === null) return;
-  const subfolders = addTraceFiles(list, folder, entries, source);
-  if (subfolders.includes(SUBAGENTS_FOLDER)) await addSubagents(list, list.child(folder, SUBAGENTS_FOLDER), source);
-  for (const name of subfolders) {
-    if (name === SUBAGENTS_FOLDER) continue;
-    const subagents = list.child(list.child(folder, name), SUBAGENTS_FOLDER);
-    const info = await lstat(subagents.absolute).catch((err: NodeJS.ErrnoException) => err);
-    if (info instanceof Error) {
-      if (info.code !== "ENOENT" && info.code !== "ENOTDIR") list.problems.push(`${list.shown(subagents)}: could not be checked for subagent transcripts (${info.code ?? info.message})`);
-    } else if (info.isDirectory()) {
-      await addSubagents(list, subagents, source);
-    }
-  }
+  const isSession = await addSessionTranscript(list, folder, source);
+  await addFolderTree(list, folder, { depth: 0, isSession, source });
 }
 
 /**
- * Adds the file beside `folder` named after it with .jsonl added, when it is a file. For a Claude Code session folder
- * (<project>/<session>/) that is the session's own transcript, which the folder does not hold.
+ * Adds the file beside `folder` named after it with .jsonl added, when it is a file, and returns whether it was. For a
+ * Claude Code session folder (<project>/<session>/) that is the session's own transcript, which the folder does not hold.
  */
-async function addSessionTranscript(list: FileList, folder: Folder, source: SourceFolder): Promise<void> {
+async function addSessionTranscript(list: FileList, folder: Folder, source: SourceFolder): Promise<boolean> {
   const name = `${basename(folder.absolute)}.jsonl`;
   const file: Folder = { absolute: join(folder.absolute, "..", name), configured: join(folder.configured, "..", name) };
   const info = await stat(file.absolute).catch((err: NodeJS.ErrnoException) => err);
   if (info instanceof Error) {
     if (info.code !== "ENOENT" && info.code !== "ENOTDIR") list.problems.push(`${list.shown(file)}: could not be checked for a session transcript (${info.code ?? info.message})`);
-  } else if (info.isFile()) {
-    list.add(file, source);
+    return false;
   }
+  if (!info.isFile()) return false;
+  list.add(file, source);
+  return true;
 }
 
-/** The trace files of a `subagents` folder (its own subfolders are not read: Claude Code keeps every level here). */
-async function addSubagents(list: FileList, folder: Folder, source: SourceFolder): Promise<void> {
-  const entries = await list.entries(folder);
-  if (entries !== null) addTraceFiles(list, folder, entries, source);
+/** Where a folder is in a walk: how many levels below the source, whether it is a Claude Code session folder, and the folder source that lists it. */
+interface WalkPlace {
+  depth: number;
+  isSession: boolean;
+  source?: SourceFolder;
 }
 
-/** A folder's trace files, then each subfolder's, in name order, up to MAX_TRACE_FOLDER_DEPTH levels down. */
-async function addFolderTree(list: FileList, folder: Folder, depth: number): Promise<void> {
+/**
+ * The subfolders of a folder that hold Claude Code's other data, never traces, so they are not read (see
+ * CLAUDE_CODE_DATA_FOLDERS). `fileNames` are the names of the folder's own files.
+ */
+function claudeCodeDataFolders(subfolders: readonly string[], fileNames: ReadonlySet<string>, isSession: boolean): Set<string> {
+  const skipped = new Set<string>();
+  if (isSession) for (const name of CLAUDE_CODE_DATA_FOLDERS.session) if (subfolders.includes(name)) skipped.add(name);
+  const isProject = subfolders.some((name) => fileNames.has(`${name}.jsonl`));
+  if (isProject) for (const name of CLAUDE_CODE_DATA_FOLDERS.project) if (subfolders.includes(name)) skipped.add(name);
+  return skipped;
+}
+
+/**
+ * A folder's trace files, then each subfolder's, in name order, up to MAX_TRACE_FOLDER_DEPTH levels down. Deeper
+ * folders and links to folders are reported, not read. Claude Code's data folders are skipped (claudeCodeDataFolders):
+ * a subfolder <name> is a session folder when the file <name>.jsonl is beside it.
+ */
+async function addFolderTree(list: FileList, folder: Folder, place: WalkPlace): Promise<void> {
   const entries = await list.entries(folder);
   if (entries === null) return;
   for (const link of entries.filter((e) => e.isSymbolicLink() && !TRACE_EXTENSIONS.test(e.name))) {
     list.problems.push(`${list.shown(list.child(folder, link.name))}: is a symbolic link, so it was not followed`);
   }
-  for (const name of addTraceFiles(list, folder, entries)) {
+  const subfolders = addTraceFiles(list, folder, entries, place.source);
+  const fileNames = new Set(entries.filter((e) => !e.isDirectory()).map((e) => e.name));
+  const skipped = claudeCodeDataFolders(subfolders, fileNames, place.isSession);
+  for (const name of subfolders) {
+    if (skipped.has(name)) continue;
     const child = list.child(folder, name);
-    if (depth >= MAX_TRACE_FOLDER_DEPTH) list.problems.push(`${list.shown(child)}: is more than ${MAX_TRACE_FOLDER_DEPTH} folders deep, so it was not read`);
-    else await addFolderTree(list, child, depth + 1);
+    if (place.depth >= MAX_TRACE_FOLDER_DEPTH) list.problems.push(`${list.shown(child)}: is more than ${MAX_TRACE_FOLDER_DEPTH} folders deep, so it was not read`);
+    else await addFolderTree(list, child, { depth: place.depth + 1, isSession: fileNames.has(`${name}.jsonl`), ...(place.source === undefined ? {} : { source: place.source }) });
   }
 }
 

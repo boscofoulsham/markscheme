@@ -21,6 +21,9 @@
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are written by Claude Code, not by the model, so they
 //   give no "llm" span and no tokens. They should hold no tool_use block. If one does, the call is still counted (a
 //   ban or a budget sees it) and a problem is recorded, because markscheme cannot tell whether the tool really ran.
+//   A line that reports a failed API request (isApiErrorMessage: true, or a "<synthetic>" line whose text starts with
+//   "API Error") gives an errored "other" span named api_error at its timestamp, so no-error-unhandled fails a run
+//   that ends on one (see apiErrorText).
 // - A continued Claude Code session: the file <session>.jsonl starts with lines copied from the earlier session, which
 //   keep the earlier session's id and begin with a system compact_boundary line, before the lines of <session> itself.
 //   Those copied lines are the earlier session's work, so they are not counted, with a note (see CopiedPrefix). Lines
@@ -54,6 +57,8 @@ export class TranscriptCollector {
   readonly #spans: ParsedSpan[] = [];
   readonly #llmById = new Map<string, TraceSpan>();
   readonly #toolById = new Map<string, TraceSpan>();
+  /** Ids of the spans made for API error lines. */
+  readonly #apiErrorIds = new Set<string>();
   /** Fingerprint of the first tool_use block with each id; null when it cannot be compared safely. */
   readonly #toolPrints = new Map<string, string | null>();
   /** The trace ids (session ids) of the lines that are not a subagent's. */
@@ -90,11 +95,13 @@ export class TranscriptCollector {
   }
 
   #addAssistant(line: JsonRecord): string[] {
-    const message = line.message;
+    const message = isRecord(line.message) ? line.message : undefined;
     const notModel = notModelCall(line);
-    if (!isRecord(message)) return notModel === undefined ? ["assistant line has no message object"] : [];
     const ts = isoToMs(line.timestamp);
-    const blocks = Array.isArray(message.content) ? message.content.filter(isRecord) : [];
+    const blocks = Array.isArray(message?.content) ? message.content.filter(isRecord) : [];
+    const apiError = apiErrorText(line);
+    if (apiError !== undefined) this.#addApiError(apiError, line, ts);
+    if (message === undefined) return notModel === undefined ? ["assistant line has no message object"] : [];
     const toolUses = blocks.filter((b) => TOOL_USE_TYPES.has(b.type));
     if (notModel !== undefined) return this.#addNotModelToolUses(notModel, toolUses, line, ts);
     const problems: string[] = [];
@@ -133,6 +140,19 @@ export class TranscriptCollector {
     const counted = toolUses.length === 1 ? "it was counted as a tool call" : "they were counted as tool calls";
     problems.push(`${notModel} holds ${plural(toolUses.length, "tool_use block")}, which only a model call should have, so ${counted} that may not have run`);
     return problems;
+  }
+
+  /**
+   * Adds an errored "other" span at the time of an API error line, so no-error-unhandled sees a run that ended on one.
+   * A line repeated with the same id adds no second span.
+   */
+  #addApiError(text: string, line: JsonRecord, ts: number | null): void {
+    const sourceId = nonEmptyString(line.uuid) ?? (isRecord(line.message) ? nonEmptyString(line.message.id) : undefined);
+    const id = `api-error:${sourceId ?? `${++this.#unnamed}`}`;
+    if (this.#apiErrorIds.has(id)) return;
+    this.#apiErrorIds.add(id);
+    const span: TraceSpan = { id, kind: "other", name: "api_error", startMs: ts, endMs: ts, error: text };
+    this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
   }
 
   #llmSpan(messageId: string, idFromSource: boolean, message: JsonRecord, line: JsonRecord, ts: number | null): TraceSpan {
@@ -235,6 +255,24 @@ function notModelCall(line: JsonRecord): string | undefined {
   if (line.isApiErrorMessage === true) return "an API error line (isApiErrorMessage: true)";
   if (isRecord(line.message) && line.message.model === "<synthetic>") return 'a "<synthetic>" line';
   return undefined;
+}
+
+/** Text that starts the message of a Claude Code API error line, as in "API Error: 529 Overloaded". */
+const API_ERROR_PREFIX = "API Error";
+
+/**
+ * The error text of a line that reports a failed API request, or undefined for any other line. Claude Code marks such a
+ * line isApiErrorMessage: true. A "<synthetic>" line counts too when its text starts with API_ERROR_PREFIX, in case the
+ * mark is missing. The text is the message content (text or its text blocks), or "API error" when it has none.
+ */
+function apiErrorText(line: JsonRecord): string | undefined {
+  const message = isRecord(line.message) ? line.message : undefined;
+  const content = message?.content;
+  const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
+  const text = (typeof content === "string" ? content : blocks.flatMap((b) => (b.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n")).trim();
+  const synthetic = message?.model === "<synthetic>";
+  if (line.isApiErrorMessage !== true && !(synthetic && text.startsWith(API_ERROR_PREFIX))) return undefined;
+  return text === "" ? "API error" : truncateText(text);
 }
 
 /**
