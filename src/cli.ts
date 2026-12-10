@@ -86,7 +86,12 @@ async function makeJudge(spec: string | undefined, io: CliIo, cacheDir: string |
   const mod = (await import("./judge/index.ts")) as {
     createJudge: (spec: string | undefined, env: Record<string, string | undefined>, opts: { cacheDir?: string; escalateTo?: string }) => Judge;
   };
-  return mod.createJudge(spec, io.env, { ...(cacheDir === undefined ? {} : { cacheDir }), ...(escalateTo === undefined ? {} : { escalateTo }) });
+  const judge = mod.createJudge(spec, io.env, { ...(cacheDir === undefined ? {} : { cacheDir }), ...(escalateTo === undefined ? {} : { escalateTo }) });
+  // A judge that was asked for but cannot run (a key not set, say) would otherwise show only as "(no judge)".
+  if (judge.id !== "none" && !judge.available() && judge.unavailableReason !== undefined) {
+    io.stderr(`markscheme: judge ${judge.id} is not available (${judge.unavailableReason}), so judged checks are skipped\n`);
+  }
+  return judge;
 }
 
 /** Variables that hold a judge key or judge setting. Their presence where the agent runs defeats --defer-judge. */
@@ -446,11 +451,16 @@ async function cmdWeekly(args: string[], io: CliIo): Promise<number> {
   if (values.week !== undefined && !/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(values.week)) {
     throw new UsageError(`--week must look like 2026-W49, got "${values.week}"`);
   }
+  const dir = resolve(io.cwd, values.dir);
+  if (!existsSync(dir)) throw new UsageError(`--dir ${values.dir} does not exist: point it at your memory clone, the folder that holds evals/handbacks`);
+  if (!existsSync(join(dir, "evals", "handbacks"))) {
+    io.stderr(`markscheme: ${values.dir} has no evals/handbacks folder, so no handbacks were found there\n`);
+  }
   const judge = await makeJudge(values.judge, io, join(resolve(io.cwd, values.out), "cache"));
   const mod = (await import("./handbacks/index.ts")) as {
     runWeekly: (opts: { dir: string; week?: string; judge?: Judge; writeLessons?: boolean }) => Promise<WeeklyReport>;
   };
-  const report = await mod.runWeekly({ dir: resolve(io.cwd, values.dir), week: values.week, judge, writeLessons: values["write-lessons"] });
+  const report = await mod.runWeekly({ dir, week: values.week, judge, writeLessons: values["write-lessons"] });
   io.stdout(report.markdown.endsWith("\n") ? report.markdown : `${report.markdown}\n`);
   return EXIT_PASS;
 }

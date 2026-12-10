@@ -74,6 +74,8 @@ export interface Judge {
   readonly id: string;
   /** False when no API key is configured; callers then mark judged checks as skipped. */
   available(): boolean;
+  /** Why the judge is not available (such as a key that is not set), when that is known up front. */
+  readonly unavailableReason?: string;
   judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>>;
 }
 

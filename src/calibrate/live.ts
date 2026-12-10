@@ -41,7 +41,11 @@ export async function judgeItems(
     if (failures.length > MAX_LISTED) listed.push(`  and ${failures.length - MAX_LISTED} more`);
     return {
       ok: false,
-      message: `judge ${judge.id} gave no verdict for ${failures.length} of ${items.length} items:\n${listed.join("\n")}\nAnswers that succeeded are cached, so a re-run only asks about the rest.`,
+      message: `judge ${judge.id} gave no verdict for ${failures.length} of ${items.length} items:\n${listed.join("\n")}\n${
+        failures.length < items.length
+          ? "Answers that succeeded are cached, so a re-run only asks about the rest."
+          : "No item got a verdict: fix the judge (for claude-cli, sign in with claude first), or pass --verdicts <verdicts.jsonl>."
+      }`,
     };
   }
   const verdicts = new Map<string, RubricVerdict>();

@@ -185,7 +185,7 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
   results written to .markscheme
 ```
 
-"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`. For the full report, open `.markscheme/report.html` in a browser. If your shell has variables that look like secrets, an extra line on stderr names the ones kept from the agent (never their values). That is expected.
+"(no judge)" is expected. One check needs an LLM judge, so it is skipped and never counted as a pass. For the table of every check, open `.markscheme/summary.md`. For the full report, open `.markscheme/report.html` in a browser. If your shell has variables that look like secrets, an extra line on stderr names the ones kept from the agent (never their values). That is expected, and in CI or a cloud shell it can list many names, settings among them.
 
 ### 4. See a skipped judge fail on purpose
 
@@ -301,7 +301,7 @@ The key is read from the environment only. It is never written to results.
 ### Next steps
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
-- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done. Your labels are saved to `labels.jsonl` in the current folder. Then see the [CLI reference](#cli-reference).
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does. For a worked example with a sources file, run `node src/cli.ts copy examples/copy/copy.md --sources examples/copy/sources.yml --config examples/copy/copy.yml --out .markscheme/copy-example`. With no key its 3 judged checks are skipped.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).

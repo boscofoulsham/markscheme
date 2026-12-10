@@ -92,3 +92,16 @@ describe("a suite whose checks all have weight 0", () => {
     expect(t.out()).not.toContain("no checks ran");
   });
 });
+
+describe("a judge asked for that cannot run", () => {
+  it("says why on stderr", async () => {
+    const t = setup();
+    expect(await main(["run", "--judge", "anthropic:claude-haiku-5-5", "--out", "eval"], t.io)).toBe(0);
+    expect(t.err()).toContain("markscheme: judge anthropic:claude-haiku-5-5 is not available (ANTHROPIC_API_KEY is not set), so judged checks are skipped");
+  });
+  it("says nothing when no judge was asked for", async () => {
+    const t = setup();
+    await main(["run", "--out", "eval"], t.io);
+    expect(t.err()).not.toContain("is not available");
+  });
+});

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,10 +191,22 @@ describe("markscheme badge", () => {
 describe("markscheme weekly", () => {
   it("calls runWeekly and prints the markdown", async () => {
     const dir = tempDir();
+    mkdirSync(join(dir, "mem", "evals", "handbacks"), { recursive: true });
     const c = capture(dir);
     expect(await main(["weekly", "--dir", "mem", "--week", "2026-W49", "--write-lessons"], c.io)).toBe(0);
     expect(c.out()).toBe("# Weekly report 2026-W49\n");
     expect(weeklyCalls[0]).toMatchObject({ dir: join(dir, "mem"), week: "2026-W49", writeLessons: true, judge: { id: "none" } });
+  });
+
+  it("refuses a --dir that does not exist, and warns when it has no evals/handbacks", async () => {
+    const dir = tempDir();
+    const c = capture(dir);
+    expect(await main(["weekly", "--dir", "missing", "--week", "2026-W49"], c.io)).toBe(2);
+    expect(c.err()).toMatch(/--dir missing does not exist: point it at your memory clone/);
+    mkdirSync(join(dir, "empty"));
+    const c2 = capture(dir);
+    expect(await main(["weekly", "--dir", "empty", "--week", "2026-W49"], c2.io)).toBe(0);
+    expect(c2.err()).toContain("empty has no evals/handbacks folder");
   });
 
   it("rejects a malformed week", async () => {
