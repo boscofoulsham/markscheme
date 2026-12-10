@@ -247,7 +247,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like), fo
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above, plus a few more lines: a note on stderr about the verdicts it ignored, which items became few-shot examples, and all four warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above, plus a few more lines: which items became few-shot examples, and all four warnings (the example above shows some of them). A note on stderr lists the verdicts it ignored. It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
