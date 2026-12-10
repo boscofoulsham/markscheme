@@ -37,8 +37,8 @@ describe("floatingModel", () => {
   });
 
   it("names Claude Code aliases and -latest models", () => {
-    expect(floatingModel("claude-cli:sonnet")).toBe("sonnet is a claude CLI alias, which moves to newer models");
-    expect(floatingModel("claude-cli:opus")).toBe("opus is a claude CLI alias, which moves to newer models");
+    expect(floatingModel("claude-cli:sonnet")).toBe("sonnet is not a versioned Claude model id such as claude-haiku-5-5, and the claude CLI moves its aliases to newer models");
+    expect(floatingModel("claude-cli:opus")).toBe("opus is not a versioned Claude model id such as claude-haiku-5-5, and the claude CLI moves its aliases to newer models");
     expect(floatingModel("anthropic:claude-sonnet-latest")).toBe("claude-sonnet-latest is an alias that moves to newer models");
     expect(floatingModel("openai-compatible:mistral-large-LATEST")).toBe("mistral-large-LATEST is an alias that moves to newer models");
     expect(floatingModel("claude-cli:claude-opus-4-latest")).toBe("claude-opus-4-latest is an alias that moves to newer models");
@@ -62,7 +62,7 @@ describe("the calibration gate and a judge with no fixed model", () => {
   });
 
   it("refuses aliases and -latest models, and accepts the same calibration for a versioned model", () => {
-    expect(gate("claude-cli:sonnet")).toMatchObject({ ok: false, reason: expect.stringContaining("judge claude-cli:sonnet names no fixed model (sonnet is a claude CLI alias") });
+    expect(gate("claude-cli:sonnet")).toMatchObject({ ok: false, reason: expect.stringContaining("judge claude-cli:sonnet names no fixed model (sonnet is not a versioned Claude model id") });
     expect(gate("anthropic:claude-sonnet-latest")).toMatchObject({ ok: false, reason: expect.stringContaining("names no fixed model") });
     expect(gate("claude-cli:claude-haiku-5-5")).toMatchObject({ ok: true });
   });

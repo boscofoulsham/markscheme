@@ -12,7 +12,8 @@
 // records it as repeatOverride. That record comes from the agent's job, so it is never used to decide how many
 // attempts a case must have: writing a smaller one would drop attempts. The counts come from the suite file and the
 // --repeat given to rejudge. The recorded repeatOverride must agree with that --repeat, or give every case the same
-// count, or rejudge stops and says which --repeat to pass.
+// count, or rejudge stops and says which --repeat to pass. A case that runs once must store no attempts, as the
+// runner writes it: stored attempts would count the case towards the suite's pass^k (see checkAttemptCounts).
 
 import { MAX_REPEAT } from "../config.ts";
 import { UsageError } from "../errors.ts";
@@ -110,15 +111,24 @@ function checkCaseIds(run: RunResult, config: SuiteConfig): void {
   }
 }
 
-/** Refuses attempt counts other than those the suite file gives with rejudge's --repeat (see expectedAttempts). */
+/**
+ * Refuses attempt counts other than those the suite file gives with rejudge's --repeat (see expectedAttempts), and
+ * stored attempts on a case that runs once. The runner stores attempts only for a case that runs more than once, and
+ * a case with stored attempts counts towards the suite's pass^k, so stored attempts on a case that runs once would
+ * lower the suite's k to 1.
+ */
 function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig, repeat: number | undefined): void {
   for (const p of planned) {
     const expected = expectedAttempts(p.suiteCase, config, repeat);
-    if (p.groups.length === expected) continue;
     const by = repeat !== undefined && repeatFlagApplies(p.suiteCase) ? `--repeat ${repeat}` : "the suite file";
-    throw new UsageError(
-      `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
-    );
+    if (p.groups.length !== expected) {
+      throw new UsageError(
+        `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
+      );
+    }
+    if (expected === 1 && p.c.attempts !== undefined) {
+      throw new UsageError(`case "${p.suiteCase.id}" has stored attempts in the results, but ${by} runs it once, and the runner stores attempts only for a case that runs more than once. ${ADVICE}`);
+    }
   }
 }
 

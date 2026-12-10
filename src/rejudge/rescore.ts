@@ -37,9 +37,11 @@ export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Ju
  * usage of each attempt as rejudge worked it out again from the trace files, null where it could not; leave it empty
  * for a case whose usage the runner does not record. The usage, attempt scores and reliability in results.json are
  * never kept: the case's usage is the sum over its attempts when every attempt has one, and is left out otherwise.
- * When the case stored its attempts (it ran more than once), each attempt's score and passed are recomputed from its
- * own checks, and so is the case's reliability. Everything else (input, output, exit code, duration, trace files) is
- * kept, so the caller gives `c` with the suite's input in place of the stored one (see rejudgeCase).
+ * When the case ran more than once (`perAttempt` has more than one attempt) and stored its attempts, each attempt's
+ * score and passed are recomputed from its own checks, and so is the case's reliability. A case that ran once keeps
+ * no attempts and gets no reliability, as the runner writes it, whatever results.json stored. Everything else
+ * (input, output, exit code, duration, trace files) is kept, so the caller gives `c` with the suite's input in place
+ * of the stored one (see rejudgeCase).
  */
 export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][], usage: readonly (Usage | null)[] = []): CaseResult {
   const result: CaseResult = { ...c, checks: perAttempt.flat() };
@@ -47,7 +49,10 @@ export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][],
   delete result.reliability;
   const known = usage.filter((u): u is Usage => u !== null);
   if (known.length > 0 && known.length === usage.length) result.usage = addUsage(known);
-  if (c.attempts === undefined) return result;
+  if (c.attempts === undefined || perAttempt.length < 2) {
+    delete result.attempts;
+    return result;
+  }
   const attempts: AttemptResult[] = c.attempts.map((a, i) => {
     const attempt: AttemptResult = { ...a, ...attemptScore(perAttempt[i] ?? []) };
     delete attempt.usage;

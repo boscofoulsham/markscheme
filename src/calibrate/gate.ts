@@ -16,12 +16,16 @@ const MAX_CALIBRATION_BYTES = 5 * 1024 * 1024;
 type GateAnswer = ReturnType<CalibrationGate["check"]>;
 type Loaded = { ok: true; reports: CalibrationReport[] } | { ok: false; reason: string };
 
-/** Rubric text as it is hashed and sent to the judge: surrounding whitespace removed. */
+/**
+ * Rubric text as it is hashed and sent to the judge: line endings made "\n" (a rubric checked out with CRLF or CR
+ * line endings hashes as it does with LF) and surrounding whitespace removed. Text with LF line endings is only
+ * trimmed, so calibrations made before line endings were normalised still match.
+ */
 export function normaliseRubric(text: string): string {
-  return text.trim();
+  return text.replace(/\r\n?/g, "\n").trim();
 }
 
-/** SHA-256 (hex) of the trimmed rubric text. calibrate records it and the gate matches on it. */
+/** SHA-256 (hex) of the normalised rubric text (see normaliseRubric). calibrate records it and the gate matches on it. */
 export function rubricSha256(text: string): string {
   return createHash("sha256").update(normaliseRubric(text), "utf8").digest("hex");
 }
@@ -213,11 +217,26 @@ function untrustedSource(report: CalibrationReport, req: CalibrationRequirement)
   );
 }
 
+/** A context window suffix such as "[1m]" at the end of a claude CLI model ("sonnet[1m]", "claude-sonnet-4-5[1m]"). */
+const CONTEXT_SUFFIX = /\[[^\]]*\]$/;
+
+/**
+ * True when a claude CLI model is a versioned Claude model id: "claude-" with a digit after it ("claude-haiku-5-5",
+ * "claude-sonnet-4-5-20250929"), once a context window suffix is removed. That also takes in Bedrock and Vertex ids
+ * ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5@20250929"). Claude Code's aliases ("sonnet",
+ * "opus", "haiku", "opusplan", "sonnet[1m]") have no "claude-".
+ */
+function isVersionedClaudeModel(model: string): boolean {
+  return /claude-.*\d/i.test(model.replace(CONTEXT_SUFFIX, ""));
+}
+
 /**
  * Null when the judge id names a fixed model, else why it does not. Such a judge answers with whatever model its
  * provider maps the name to on the day, so a calibration of it says nothing about the model a later run uses:
- * `claude-cli:default` (the CLI's own default), a claude-cli model with no digit in it (Claude Code's aliases, such as
- * `sonnet` and `opus`), and any model ending in `-latest`. Mock judges name no model and are handled by source.
+ * `claude-cli:default` (the CLI's own default), a claude-cli model that is not a versioned Claude model id (Claude
+ * Code's aliases, such as `sonnet` and `sonnet[1m]`), and any model ending in `-latest` or `:latest`. Mock judges
+ * name no model and are handled by source. An openai-compatible model name is whatever its server says it is, so
+ * only the "latest" endings are refused there: a name such as `gpt-4o` can still move to a newer snapshot.
  */
 export function floatingModel(judgeId: string): string | null {
   if (isMockJudgeId(judgeId)) return null;
@@ -225,8 +244,10 @@ export function floatingModel(judgeId: string): string | null {
   const provider = colon === -1 ? judgeId : judgeId.slice(0, colon);
   const model = colon === -1 ? "" : judgeId.slice(colon + 1);
   if (provider === "claude-cli" && (model === "" || model === "default")) return "it gives no model, so the claude CLI uses its own default, which changes as the CLI does";
-  if (provider === "claude-cli" && !/\d/.test(model)) return `${model} is a claude CLI alias, which moves to newer models`;
-  if (model.toLowerCase().endsWith("-latest")) return `${model} is an alias that moves to newer models`;
+  if (provider === "claude-cli" && !isVersionedClaudeModel(model)) {
+    return `${model} is not a versioned Claude model id such as claude-haiku-5-5, and the claude CLI moves its aliases to newer models`;
+  }
+  if (/[-:]latest$/i.test(model)) return `${model} is an alias that moves to newer models`;
   return null;
 }
 
@@ -243,7 +264,7 @@ function createdTime(report: CalibrationReport): number {
 
 /**
  * Gate decision for one rubric, in this order: a judge id that names a fixed model (see floatingModel), a report for
- * this exact rubric text (by SHA-256 of the trimmed text), a report for this judge id (exact match), a live report of a real judge unless allow_recorded is set (the
+ * this exact rubric text (by SHA-256 of the normalised text), a report for this judge id (exact match), a live report of a real judge unless allow_recorded is set (the
  * newest report for the judge decides; recorded verdicts and mock judges need allow_recorded), rates that agree with
  * the report's own counts, both classes in the test split with at least MIN_PER_CLASS items each (whether or not
  * minimums are set), a judge better than chance, then the test-split TPR and TNR minimums. The minimums are compared

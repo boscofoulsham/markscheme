@@ -291,7 +291,8 @@ cases:
     const dir = mkdtempSync(join(tmpdir(), "ms-redacted-badge-"));
     writeFileSync(join(dir, "agent.cjs"), `let s = ""; process.stdin.on("data", (d) => (s += d)); process.stdin.on("end", () => process.stdout.write(s));`);
     writeFileSync(join(dir, "markscheme.yml"), SUITE_BM(badge));
-    expect(await main(["run", "--defer-judge", "--out", "eval"], capture(dir).io)).toBe(0);
+    // The suite has no judged check, so nothing is deferred and the run exits by its threshold: 40% is under 50%.
+    expect(await main(["run", "--defer-judge", "--out", "eval"], capture(dir).io)).toBe(1);
     const stored = readRun(join(dir, "eval", "results.json"));
     stored.badgeMetric = badge === "" ? "pass_hat_k" : "overall";
     writeFileSync(join(dir, "eval", "results.json"), JSON.stringify(stored));

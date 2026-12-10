@@ -62,8 +62,9 @@ export interface CommandResult {
    */
   outputHeldOpen: boolean;
   /**
-   * True when the command exited and something it started was still running in its process group, so the runner
-   * stopped it (see stopProcessGroup). Always false on Windows, where the runner does not stop background processes.
+   * True when the command exited and something it started was still running in its process group, and the runner's
+   * signal to that group reached it (see stopProcessGroup). A process that left the group (setsid) cannot be seen, so
+   * it never makes this true. Always false on Windows, where the runner does not stop background processes.
    */
   backgroundStopped: boolean;
 }
@@ -74,14 +75,33 @@ export interface CommandResult {
  */
 export const EXIT_GRACE_MS = 2000;
 
-/** The note on every check of an attempt whose command left a background process holding its output open. */
-export const OUTPUT_HELD_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so markscheme stopped it after ${EXIT_GRACE_MS / 1000} s and kept the output printed until then`;
+/**
+ * The note on every check of an attempt whose command left a process holding its output open, when the runner then
+ * stopped something in the command's process group. The holder itself may have left the group, so the note does not
+ * say it was stopped.
+ */
+export const OUTPUT_HELD_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so after ${EXIT_GRACE_MS / 1000} s markscheme stopped the command's process group and kept the output printed until then`;
 
-/** The note on every check of an attempt whose command left something running in the background that did not hold its output. */
-export const BACKGROUND_STOPPED_NOTE = "the command exited and left a process running in the background, so markscheme stopped it";
+/**
+ * The note on every check of an attempt whose command left a process holding its output open, when nothing was left
+ * in the command's process group to stop: the holder left the group (setsid), so the runner could not stop it.
+ */
+export const OUTPUT_LEFT_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so after ${EXIT_GRACE_MS / 1000} s markscheme stopped reading and kept the output printed until then`;
+
+/**
+ * The note on every check of an attempt whose command left something running in its process group that did not hold
+ * its output. Nothing is said when nothing was left in the group: a process that left it (setsid) cannot be seen.
+ */
+export const BACKGROUND_STOPPED_NOTE = "the command exited and left a process running in its process group, so markscheme stopped that process group";
 
 /** The notes the runner adds to a check's details. Rejudge carries them over: they say what happened, and change no score. */
-export const RUNNER_NOTES: readonly string[] = [OUTPUT_HELD_OPEN_NOTE, BACKGROUND_STOPPED_NOTE];
+export const RUNNER_NOTES: readonly string[] = [OUTPUT_HELD_OPEN_NOTE, OUTPUT_LEFT_OPEN_NOTE, BACKGROUND_STOPPED_NOTE];
+
+/** The runner's note for a command's result, if any (see RUNNER_NOTES). */
+export function runnerNote(r: Pick<CommandResult, "outputHeldOpen" | "backgroundStopped">): string | undefined {
+  if (r.outputHeldOpen) return r.backgroundStopped ? OUTPUT_HELD_OPEN_NOTE : OUTPUT_LEFT_OPEN_NOTE;
+  return r.backgroundStopped ? BACKGROUND_STOPPED_NOTE : undefined;
+}
 
 /** Turns a var name into the suffix of MARKSCHEME_VAR_<NAME>: upper case, other characters become "_". */
 export function envVarName(name: string): string {
@@ -425,7 +445,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
-    note = r.outputHeldOpen ? OUTPUT_HELD_OPEN_NOTE : r.backgroundStopped ? BACKGROUND_STOPPED_NOTE : undefined;
+    note = runnerNote(r);
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };

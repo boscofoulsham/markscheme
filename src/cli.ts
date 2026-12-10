@@ -201,6 +201,9 @@ function markDeferred(run: RunResult): void {
 const DEFERRED_NOTE =
   "  judging deferred: exit code 0 means the run finished. Run markscheme rejudge on these results, in a job that runs no agent code, to judge them and apply the threshold.\n";
 
+/** Printed by run --defer-judge when no judged check was left to judge: the run is then decided as a normal run. */
+const NOTHING_DEFERRED_NOTE = "  nothing deferred: no judged check was left for markscheme rejudge, so the threshold applies now and the exit code gives the verdict.\n";
+
 /** The first check that ended in error, for the console summary: a key or setup problem shows here, not only in summary.md. */
 function firstError(run: RunResult): string | null {
   for (const c of run.cases) {
@@ -395,10 +398,11 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd), { deferred: deferJudge }));
-  if (deferJudge) {
+  if (deferJudge && run.summary.judgeSkipped > 0) {
     io.stdout(DEFERRED_NOTE);
     return EXIT_PASS;
   }
+  if (deferJudge) io.stdout(NOTHING_DEFERRED_NOTE);
   return run.passed ? EXIT_PASS : EXIT_FAIL;
 }
 
