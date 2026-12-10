@@ -91,6 +91,10 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // but in a variable as base64 it is most often such a bundle, with its private key. PEM certificates (TLS_CERT,
   // CA_CERTIFICATE) stay public material.
   /(^|_)KEYSTORE|(^|_)(P12|PFX)(?=_|$)|(^|_)CSC_LINK$|(^|_)CERT(IFICATE)?_(BASE64|B64|P12|PFX)(?=_|$)/i,
+  // JAAS as a word: a Java login configuration, which for Kafka holds the login itself (KAFKA_SASL_JAAS_CONFIG in the
+  // Confluent images, CONNECT_SASL_JAAS_CONFIG, SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG), with username="..." and
+  // password="...". When it holds the path of a JAAS file instead, the path is not redacted (holdsCredentialFilePath).
+  /(^|_)JAAS(?=_|\d|$)/i,
 ];
 
 /**
@@ -100,7 +104,9 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
  * TOKENS_PER_MINUTE). TIKTOKEN (a tokeniser and its cache) and TOKENIZER. And keys of a sorted or partitioned table
  * (SORT_KEY, PARTITION_KEY, RANGE_KEY, FOREIGN_KEY), which are column names, not credentials. So MAX_TOKENS_API_KEY
  * still matches, through API_KEY. And GIT_CONFIG_KEY_<n>, which holds the name of a git config setting
- * (url.https://github.com/.insteadOf, user.email), not a key.
+ * (url.https://github.com/.insteadOf, user.email), not a key. And COOKIECUTTER, the project template tool, whose
+ * COOKIECUTTER_CONFIG names its user config file (default template answers and folders, no login). So
+ * COOKIECUTTER_CONFIG reaches the agent, and COOKIECUTTER_API_KEY still matches.
  * Ambiguous names stay hidden: S3_KEY and PRIMARY_KEY are often access keys (Azure calls its keys primary and
  * secondary), CACHE_KEY can be the key of a hosted cache, and HASH_KEY can be an HMAC key.
  */
@@ -111,6 +117,7 @@ const HARMLESS_WORDS: readonly RegExp[] = [
   /(^|_)(SORT|PARTITION|RANGE|FOREIGN)_KEY(?=_|$)/gi,
   /(^|_)DISTRUSTED_KEYS(?=_|$)/gi,
   /^GIT_CONFIG_KEY(?=_\d+$)/gi,
+  /COOKIECUTTER/gi,
 ];
 
 /** The name with HARMLESS_WORDS replaced by "_", upper case. */
@@ -340,6 +347,25 @@ function isCredentialLiteral(secret: string, before: string, after: string): boo
 }
 
 /**
+ * The characters of a secret parameter's value: CREDENTIAL_CHARS, but a "\" before a quote ends it, so the value of
+ * password=\"...\" (a JAAS line inside a JSON string) does not take in the "\" of the closing quote.
+ */
+const PARAMETER_CHARS = "(?:[^\\s'\"`,;&#<>()[\\]{}\\\\]|\\\\(?!['\"]))+";
+/** The quote, perhaps "\"-escaped, that opens a parameter's value: the end of `before` (password=", token=\'). */
+const PARAMETER_QUOTE = /=(\\?['"])$/;
+
+/**
+ * True when a secret parameter's value is a credential literal (isCredentialLiteral) and, if a quote opens it
+ * (PARAMETER_QUOTE), the same quote closes it straight after. So password="S3cr3tPassw0rd" is a credential, and the
+ * code in "&access_token="+accessTokenValue, where the quote closes a string before the value, is not.
+ */
+function isParameterCredential(secret: string, before: string, after: string): boolean {
+  const quote = PARAMETER_QUOTE.exec(before)?.[1];
+  if (quote !== undefined && !after.startsWith(quote)) return false;
+  return isCredentialLiteral(secret, before, after);
+}
+
+/**
  * The name in a NAME=value or NAME: value assignment that ends `before` (group 1 of the assignment rule): capital
  * letters, digits and "_", then "=" or ":", with optional spaces and an opening quote.
  */
@@ -508,8 +534,31 @@ function setsSecretOption(secret: string, before: string, after: string): boolea
   const key = OPTION_KEY.exec(before)?.[1];
   if (key === undefined || !isCredentialLiteral(secret, before, after)) return false;
   if (CAPITALS_NAME.test(key)) return redactsWholeValue(key, secret);
-  const lastWord = (key.split(".").pop() as string).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replaceAll("-", "_");
-  return OPTION_SECRET_WORDS.test(lastWord);
+  return OPTION_SECRET_WORDS.test(lastKeyWord(key));
+}
+
+/** The last word of a dotted key, after its last ".", with "-" and camelCase read as "_" (keyStorePassword: key_Store_Password). */
+function lastKeyWord(key: string): string {
+  return (key.split(".").pop() as string).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replaceAll("-", "_");
+}
+
+/** The name of a Java system property (-D) or Gradle project property (-P), as `before` ends with it, with an optional opening quote. */
+const PROPERTY_NAME = /-[DP]([\w.-]+)=(?:\\?['"])?$/;
+/**
+ * Last words of a property name that holds a secret: OPTION_SECRET_WORDS, and a bare "secret" too
+ * (-Doauth.client.secret=...), as a property is set to a value, not to the name of a Kubernetes Secret.
+ */
+const PROPERTY_SECRET_WORDS = /(^|_)(password|passwd|pwd|passphrase|secret|token|api_?key|secret_?key|access_?key|private_?key|client_?secret)$/i;
+
+/**
+ * True when a -D or -P option sets a property whose last word holds a secret (PROPERTY_SECRET_WORDS, read as
+ * lastKeyWord does: -Djavax.net.ssl.keyStorePassword, -Dgpg.passphrase, -Dsonar.token, -PsigningPassword) to a
+ * credential literal (isParameterCredential). So -Dpassword.min.length=12 and -Dgpg.passphrase=${env.GPG_PASSPHRASE}
+ * are kept.
+ */
+function setsSecretProperty(secret: string, before: string, after: string): boolean {
+  const name = PROPERTY_NAME.exec(before)?.[1];
+  return name !== undefined && PROPERTY_SECRET_WORDS.test(lastKeyWord(name)) && isParameterCredential(secret, before, after);
 }
 
 /**
@@ -548,15 +597,17 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   { pattern: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi, accepts: always },
   // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=..., and sig=
   // (the signature of an Azure shared access signature). The name must start the text or follow "?", "&", ";", ",",
-  // a space or a quote. Names match in lower case only, as query strings and form bodies write them, so the
-  // PWD=/home/... line that `env` prints is kept. The value must be a credential literal (isCredentialLiteral), so
-  // ?token=YOUR_TOKEN and make(token=make_token3(user)) are kept.
+  // a space, a quote or "(". Names match in lower case only, as query strings and form bodies write them, so the
+  // PWD=/home/... line that `env` prints is kept. The value may be in quotes, "\"-escaped as in a JSON string, as a
+  // Kafka JAAS line (sasl.jaas.config) and a keyword argument in code write it: password="...", connect(password='...').
+  // It must then be the whole quoted string, and it must be a credential literal (isParameterCredential), so
+  // ?token=YOUR_TOKEN, make(token=make_token3(user)) and "&token=" + token are kept.
   {
     pattern: new RegExp(
-      `((?:^|[?&;,\\s'"])(?:password|passwd|passphrase|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)(${CREDENTIAL_CHARS})`,
+      `((?:^|[?&;,\\s'"(])(?:password|passwd|passphrase|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=(?:\\\\?['"])?)(${PARAMETER_CHARS})`,
       "g",
     ),
-    accepts: isCredentialLiteral,
+    accepts: isParameterCredential,
   },
   // An HTTP Authorization or Proxy-Authorization header, written "name: value" (HTTP), "name=value" (a header list
   // such as OTEL_EXPORTER_OTLP_HEADERS, where a space may be written %20) or as a quoted key and value (JSON). The
@@ -633,6 +684,15 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   {
     pattern: new RegExp(`((?:^|[\\s'"])--(?:password|passwd|passphrase|token|api-?key)(?:[ \\t]+|=)['"]?)((?!-)${CREDENTIAL_CHARS})`, "g"),
     accepts: isCredentialLiteral,
+  },
+  // A Java system property or Gradle project property that holds a secret, as JAVA_TOOL_OPTIONS, MAVEN_OPTS and
+  // command lines set it: -Djavax.net.ssl.keyStorePassword=..., -Dgpg.passphrase=..., -Dsonar.token=...,
+  // -PsigningPassword=.... The option must start the text or follow a space, a quote or "=" (JAVA_TOOL_OPTIONS=-D...
+  // in `env` output), and the property must be one that holds a secret (setsSecretProperty). Only the value is
+  // redacted, and it may be in quotes.
+  {
+    pattern: new RegExp(`((?:^|[\\s'"=])-[DP][\\w.-]+=(?:\\\\?['"])?)(${PARAMETER_CHARS})`, "g"),
+    accepts: setsSecretProperty,
   },
   // An npm login in an .npmrc line: _authToken, _auth (base64 of "user:password") or _password (base64), at the start
   // of the line or after the registry's ":" (//registry.npmjs.org/:_authToken=...). The value must be a credential
@@ -822,10 +882,11 @@ export function isSecretName(name: string): boolean {
  * Last words that say a variable holds a setting about a secret, not the secret: where it is (TOKEN_URL,
  * COOKIE_DOMAIN, PRIVATE_KEY_PATH, DB_SECRET_ARN), what it is called (CSRF_COOKIE_NAME, SIGNING_KEY_ID), who it
  * belongs to (SERVICE_ACCOUNT_EMAIL) or how it behaves (PASSWORD_MIN_LENGTH, MAX_COOKIE_AGE, TOKEN_TYPE,
- * KEY_FORMAT, KEYSTORE_ALIAS).
+ * KEY_FORMAT, KEYSTORE_ALIAS). DIRECTORY is DIR written out: systemd gives a service the folder of its credentials
+ * in CREDENTIALS_DIRECTORY, a path that holds no secret itself.
  */
 const SETTING_WORDS =
-  /_(URL|URI|ENDPOINT|HOST|DOMAIN|PATH|FILE|DIR|ID|ARN|NAME|ALIAS|EMAIL|LENGTH|LEN|SIZE|TTL|AGE|EXPIRY|TIMEOUT|COUNT|MIN|MAX|ENABLED|MODE|TYPE|FORMAT|ALGORITHM|HEADER|PREFIX|REGION|VERSION)$/;
+  /_(URL|URI|ENDPOINT|HOST|DOMAIN|PATH|FILE|DIR|DIRECTORY|ID|ARN|NAME|ALIAS|EMAIL|LENGTH|LEN|SIZE|TTL|AGE|EXPIRY|TIMEOUT|COUNT|MIN|MAX|ENABLED|MODE|TYPE|FORMAT|ALGORITHM|HEADER|PREFIX|REGION|VERSION)$/;
 /**
  * Setting words that can hold the secret itself, after a word that says so: a Vault AppRole secret id
  * (VAULT_SECRET_ID), a secret URL or path (TOKEN_SECRET_URL, WEBHOOK_SECRET_PATH), a webhook URL, whose path is the
@@ -854,25 +915,33 @@ export function isSecretNamedSetting(name: string): boolean {
 
 /**
  * Variables that hold the path of a credential file, or on some CI systems the file itself: the Google Cloud client
- * libraries' GOOGLE_APPLICATION_CREDENTIALS, Terraform's GOOGLE_CREDENTIALS, the gcloud CLI's
- * CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE, and electron-builder's CSC_LINK and WIN_CSC_LINK (a .p12 or .pfx file). They
- * stay hidden from the agent, since the file they point at holds a key.
+ * libraries' GOOGLE_APPLICATION_CREDENTIALS, Terraform's GOOGLE_CREDENTIALS, GOOGLE_CLOUD_KEYFILE_JSON and
+ * GCLOUD_KEYFILE_JSON, the gcloud CLI's CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE, and electron-builder's CSC_LINK and
+ * WIN_CSC_LINK (a .p12 or .pfx file). They stay hidden from the agent, since the file they point at holds a key.
  */
 const CREDENTIAL_FILE_NAMES: ReadonlySet<string> = new Set([
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GOOGLE_CREDENTIALS",
+  "GOOGLE_CLOUD_KEYFILE_JSON",
+  "GCLOUD_KEYFILE_JSON",
   "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
   "CSC_LINK",
   "WIN_CSC_LINK",
 ]);
 /**
- * True when a CREDENTIAL_FILE_NAMES or NETRC_NAME variable holds a file path rather than the credential: one line
- * with no "{", that ends in .json or is a path (looksLikePath). Such a value is a setting, so it is not redacted
- * wherever it appears. JSON, base64, netrc text and anything else in it is redacted whole.
+ * Secret names that end in CONFIG or CONF: a config that holds a login, given as its text or as the path of its file
+ * (KAFKA_SASL_JAAS_CONFIG, DOCKER_AUTH_CONFIG, KUBE_CONFIG).
+ */
+const CONFIG_NAME = /_CONF(IG)?$/i;
+
+/**
+ * True when a CREDENTIAL_FILE_NAMES, NETRC_NAME or CONFIG_NAME variable holds a file path rather than the credential:
+ * one line with no "{", that ends in .json or is a path (looksLikePath). Such a value is a setting, so it is not
+ * redacted wherever it appears. JSON, base64, netrc text, a JAAS login and anything else in it is redacted whole.
  */
 function holdsCredentialFilePath(name: string, value: string): boolean {
   const path = value.trim();
-  const holdsFile = CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) || NETRC_NAME.test(name);
+  const holdsFile = CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) || NETRC_NAME.test(name) || CONFIG_NAME.test(name);
   return holdsFile && !/[\n{]/.test(path) && (/\.json$/i.test(path) || looksLikePath(path));
 }
 
