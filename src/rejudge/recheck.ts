@@ -27,6 +27,7 @@
 // runs again on the masked copy, where the leak is gone, and passes. That gains nothing: the agent's job could as well
 // have printed the masked copy, which passes in the run too.
 
+import { RUNNER_NOTES } from "../runner.ts";
 import { REDACTED } from "../secrets.ts";
 import type { Assertion, CheckResult } from "../types.ts";
 
@@ -47,6 +48,17 @@ export function withSuiteFields(check: CheckResult, assertion: Assertion, id: st
   const result: CheckResult = { ...check, id, kind: assertion.type, weight: assertion.weight ?? 1, judged: assertion.type === "llm-rubric" };
   if (attempt !== null) result.details = { ...(check.details ?? {}), attempt };
   return result;
+}
+
+/**
+ * `check` with the runner's note from the stored check, such as the note that a background process held the output
+ * open (see RUNNER_NOTES in src/runner.ts). Only those exact notes are carried over, so results.json cannot add text
+ * of its own, and a note changes no status or score. A check that already has a note keeps it.
+ */
+export function withRunnerNote(check: CheckResult, stored: CheckResult): CheckResult {
+  const note = stored.details?.note;
+  if (typeof note !== "string" || !RUNNER_NOTES.includes(note) || check.details?.note !== undefined) return check;
+  return { ...check, details: { ...(check.details ?? {}), note } };
 }
 
 /**

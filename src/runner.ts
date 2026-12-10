@@ -16,6 +16,7 @@ import { loadTraces, type TraceSource } from "./traces/index.ts";
 import { formatScoreAndThreshold, noScoreReason, summarise } from "./score.ts";
 import { agentEnvironment, redactText, secretValues } from "./secrets.ts";
 import { mapLimit } from "./util/concurrency.ts";
+import { stopProcessGroup } from "./util/process-group.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -60,6 +61,11 @@ export interface CommandResult {
    * EXIT_GRACE_MS later. The command's process group was then stopped, and the output is what came before that.
    */
   outputHeldOpen: boolean;
+  /**
+   * True when the command exited and something it started was still running in its process group, so the runner
+   * stopped it (see stopProcessGroup). Always false on Windows, where the runner does not stop background processes.
+   */
+  backgroundStopped: boolean;
 }
 
 /**
@@ -70,6 +76,12 @@ export const EXIT_GRACE_MS = 2000;
 
 /** The note on every check of an attempt whose command left a background process holding its output open. */
 export const OUTPUT_HELD_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so markscheme stopped it after ${EXIT_GRACE_MS / 1000} s and kept the output printed until then`;
+
+/** The note on every check of an attempt whose command left something running in the background that did not hold its output. */
+export const BACKGROUND_STOPPED_NOTE = "the command exited and left a process running in the background, so markscheme stopped it";
+
+/** The notes the runner adds to a check's details. Rejudge carries them over: they say what happened, and change no score. */
+export const RUNNER_NOTES: readonly string[] = [OUTPUT_HELD_OPEN_NOTE, BACKGROUND_STOPPED_NOTE];
 
 /** Turns a var name into the suffix of MARKSCHEME_VAR_<NAME>: upper case, other characters become "_". */
 export function envVarName(name: string): string {
@@ -130,7 +142,9 @@ function cappedOutput(maxBytes: number): CappedOutput {
 
 /**
  * Runs one shell command with the case input on stdin. Never rejects. Each stream keeps at most `maxOutputBytes`
- * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed.
+ * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed. On POSIX the
+ * command runs in a process group of its own, and once it exits, whatever it left running there is stopped
+ * (stopProcessGroup) before the promise resolves, so nothing it started outlives the attempt.
  */
 export function runCommand(
   command: string,
@@ -142,26 +156,36 @@ export function runCommand(
     const err = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     let timedOut = false;
     let outputHeldOpen = false;
-    let settled = false;
+    let collecting = true;
+    let stopping = false;
+    let exitedAt: number | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
 
-    const finish = (exitCode: number | null, spawnError?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(graceTimer);
+    const finish = (exitCode: number | null, extra: { spawnError?: string; backgroundStopped?: boolean } = {}) => {
       const result: CommandResult = {
         stdout: out.text(),
         stderr: err.text(),
         exitCode: timedOut ? null : exitCode,
-        durationMs: Math.round(performance.now() - started),
+        // The command's own run time: what came after it exited (the grace period, stopping the group) is not counted.
+        durationMs: Math.round((exitedAt ?? performance.now()) - started),
         timedOut,
         stdoutTruncated: out.truncated(),
         stderrTruncated: err.truncated(),
         outputHeldOpen,
+        backgroundStopped: extra.backgroundStopped === true && !timedOut,
       };
-      if (spawnError !== undefined) result.spawnError = spawnError;
+      if (extra.spawnError !== undefined) result.spawnError = extra.spawnError;
       done(result);
+    };
+
+    // The output is kept as it was at this point; anything printed while the group is stopped is not.
+    const stopThenFinish = (exitCode: number | null) => {
+      if (stopping) return;
+      stopping = true;
+      collecting = false;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      void stopProcessGroup(child.pid).then((backgroundStopped) => finish(exitCode, { backgroundStopped }));
     };
 
     // detached puts the shell in its own process group, so a timeout can kill everything it started.
@@ -177,25 +201,36 @@ export function runCommand(
       timedOut = true;
       killTree(child.pid, () => child.kill("SIGKILL"));
       // If a stray process still holds the pipes open, do not wait for it forever.
-      graceTimer = setTimeout(() => finish(null), 2000);
+      graceTimer = setTimeout(() => stopThenFinish(null), 2000);
     }, opts.timeoutMs);
 
-    child.stdout.on("data", (b: Buffer) => out.add(b));
-    child.stderr.on("data", (b: Buffer) => err.add(b));
-    child.on("error", (e) => finish(null, e.message));
+    child.stdout.on("data", (b: Buffer) => {
+      if (collecting) out.add(b);
+    });
+    child.stderr.on("data", (b: Buffer) => {
+      if (collecting) err.add(b);
+    });
+    child.on("error", (e) => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      finish(null, { spawnError: e.message });
+    });
     // "close" waits for every holder of stdout and stderr, which includes processes the command left in the
     // background. So once the command itself exits, the timeout no longer applies: wait EXIT_GRACE_MS for the pipes
-    // to close, then stop the process group and finish with the command's own exit code.
+    // to close, then stop the process group and finish with the command's own exit code. When the pipes do close,
+    // the group is stopped too, since a background process that redirected its output does not hold them.
     child.on("exit", (code) => {
+      exitedAt = performance.now();
       if (timedOut) return;
       clearTimeout(timer);
       graceTimer = setTimeout(() => {
         outputHeldOpen = true;
-        killTree(child.pid, () => child.kill("SIGKILL"));
-        finish(code);
+        stopThenFinish(code);
       }, EXIT_GRACE_MS);
     });
-    child.on("close", (code) => finish(code));
+    child.on("close", (code) => stopThenFinish(code));
 
     // A command that never reads stdin may close it early; that is not an error.
     child.stdin.on("error", () => {});
@@ -359,7 +394,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
-  let outputHeldOpen = false;
+  let note: string | undefined;
   const tracePaths: TraceSource[] = suiteTracePaths(c);
 
   if (c.output !== undefined) {
@@ -390,7 +425,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
-    outputHeldOpen = r.outputHeldOpen;
+    note = r.outputHeldOpen ? OUTPUT_HELD_OPEN_NOTE : r.backgroundStopped ? BACKGROUND_STOPPED_NOTE : undefined;
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
@@ -430,7 +465,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     if (suite.gate !== undefined) ctx.calibration = suite.gate;
     if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
     const check = await evaluateAssertion(a, ctx);
-    if (outputHeldOpen) check.details = { ...check.details, note: OUTPUT_HELD_OPEN_NOTE };
+    if (note !== undefined) check.details = { ...check.details, note };
     checks.push(check);
   }
   return { output, outputTruncated, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
