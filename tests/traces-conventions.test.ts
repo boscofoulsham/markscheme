@@ -122,12 +122,24 @@ describe("OpenInference spans (openinference.span.kind)", () => {
   });
 
   it("reads a TOOL span's name, call id and arguments", () => {
-    const { span, problems } = read("cancel_order", { "openinference.span.kind": "TOOL", "tool.name": "cancel_order", "tool_call.id": "call_1", "tool_call.function.arguments": '{"id":7}', "output.value": "ok" });
+    // The shape OpenInference's own tracer writes (openinference-instrumentation _tracers.py _tool_context): the call's
+    // arguments in input.value with input.mime_type application/json, and the tool's JSON schema in tool.parameters.
+    // The openai-agents instrumentation (_processor.py _get_attributes_from_function_span_data) writes input.value the
+    // same way. tool.id is the call id (spec/attributes/semantic-conventions.md).
+    const { span, problems } = read("cancel_order", {
+      "openinference.span.kind": "TOOL",
+      "tool.name": "cancel_order",
+      "tool.id": "call_1",
+      "input.value": '{"id": 7}',
+      "input.mime_type": "application/json",
+      "tool.parameters": '{"type": "object", "title": "cancel_order", "properties": {"id": {"type": "integer"}}, "required": ["id"]}',
+      "output.value": "ok",
+    });
     expect(problems).toEqual([]);
     expect(span).toMatchObject({ kind: "tool", tool: { name: "cancel_order", callId: "call_1", args: { id: 7 }, result: "ok" } });
   });
 
-  it("leaves a TOOL span's arguments unrecorded when it has no tool_call.function.arguments", async () => {
+  it("does not read tool.parameters, which holds the tool's schema, as the call's arguments", async () => {
     const text = `${CHAT}\n${otelSpan("t", { "openinference.span.kind": "tool", "tool.name": "cancel_order", "tool.parameters": '{"type":"object"}' })}`;
     expect(spansOf(text)[1]?.tool).toEqual({ name: "cancel_order" });
     expect((await check(text, "tool-not-called", { name: "cancel_order", args: { id: 7 } })).status).toBe("error");
@@ -160,13 +172,12 @@ describe("OpenLLMetry spans (llm.request.type, traceloop.span.kind)", () => {
     expect(read("openai.embeddings", { "llm.request.type": "embedding", "gen_ai.usage.prompt_tokens": 3 }).span.kind).toBe("other");
   });
 
-  it("reads a tool span named by traceloop.entity.name, with its arguments not recorded", async () => {
+  it("reads a tool span named by traceloop.entity.name, with its keyword arguments from traceloop.entity.input", async () => {
     const text = `${CHAT}\n${otelSpan("cancel_order.tool", { "traceloop.span.kind": "tool", "traceloop.entity.name": "cancel_order", "traceloop.entity.input": '{"args": [], "kwargs": {"id": 7}}' })}`;
     expect(parseTraceText(text, "t.jsonl").errors).toEqual([]);
-    expect(spansOf(text)[1]).toMatchObject({ kind: "tool", tool: { name: "cancel_order" } });
-    expect(spansOf(text)[1]?.tool?.args).toBeUndefined();
+    expect(spansOf(text)[1]).toMatchObject({ kind: "tool", tool: { name: "cancel_order", args: { id: 7 } } });
     expect((await check(text, "tool-not-called", "cancel_*")).status).toBe("fail");
-    expect((await check(text, "tool-not-called", { name: "cancel_order", args: { id: 7 } })).status).toBe("error");
+    expect((await check(text, "tool-not-called", { name: "cancel_order", args: { id: 7 } })).status).toBe("fail");
   });
 
   it("reads workflow and agent spans as agent spans and task spans as other spans", () => {

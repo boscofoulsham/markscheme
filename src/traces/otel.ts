@@ -8,7 +8,9 @@
 // ignoring their spans would let tool-not-called and the budgets pass. A tool call whose name cannot be read counts as
 // a call to UNNAMED_TOOL, with a problem naming the span id.
 // A span with no gen_ai.operation.name and no gen_ai tool marks is classified by the Vercel AI SDK, OpenInference and
-// OpenLLMetry conventions (see conventions.ts). If none applies, it is not counted, and when it shows signs of a call
+// OpenLLMetry conventions (see conventions.ts). So is a span with no gen_ai.operation.name that one of them marks as a
+// tool call, even with gen_ai.tool.name (the traceloop-sdk @tool decorator sets both), with a problem when the two
+// names differ. If none applies, it is not counted, and when it shows signs of a call
 // (token counts, a model, a tool name, a span name with the word "tool") that is a problem, so a ban or a budget
 // cannot pass on a call markscheme could not read. A load whose OTel spans hold no call at all is a problem too (see
 // noCallsProblem in index.ts).
@@ -26,11 +28,12 @@
 // instrumentations still send them, and after them the Vercel AI SDK's ai.usage.promptTokens and completionTokens and
 // OpenInference's llm.token_count.prompt and completion (with llm.token_count.prompt_details.cache_read and cache_write
 // as the cache parts). When two names give different counts, the first is used, with a problem.
-// Tool arguments that are text but not JSON count as not recorded (see readToolArgs in json.ts).
+// Where each convention keeps a tool call's arguments is set out in conventions.ts. Tool arguments that are text but not
+// JSON count as not recorded (see readToolArgs in json.ts).
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, unclassifiedEvidence, type ConventionMark, type ToolKeys } from "./conventions.ts";
-import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, readArgsFrom, unclassifiedEvidence, type ConventionMark, type ToolKeys } from "./conventions.ts";
+import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import type { MessageToolCall } from "./links.ts";
 
 /** A normalised span and the trace it belongs to. */
@@ -92,7 +95,9 @@ interface SpanClass {
  *   from a span name "execute_tool <name>";
  * - a known operation that is not execute_tool keeps its kind, with a problem if the span also has gen_ai.tool.name
  *   or a span name "execute_tool <name>";
- * - with a missing, unknown or unreadable operation name, a span with gen_ai.tool.name or a span name
+ * - with no operation name, a span that a convention marks as a tool call is classified by the conventions, and its
+ *   gen_ai.tool.name, if set, must give the same name or there is a problem;
+ * - with a missing, unknown or unreadable operation name, any other span with gen_ai.tool.name or a span name
  *   "execute_tool <name>" is a tool call, with a problem naming the operation;
  * - any other span with an unknown or unreadable operation name is left out of the calls, with a problem;
  * - any other span with no operation name is classified by the other conventions (see conventions.ts), and is left out
@@ -113,6 +118,7 @@ function classifySpan(attrs: JsonRecord, spanName: string | undefined, spanId: s
     }
     return classifyByConventions(marks, attrs, spanName, spanId, problems);
   }
+  if (!isPresent(operationValue) && marks.some((m) => m.kind === "tool")) return classifyByConventions(marks, attrs, spanName, spanId, problems);
   const genAi = classifyGenAi(attrs, spanName, spanId, problems);
   for (const m of marks) {
     if (callClass(m.kind) !== callClass(genAi.kind)) problems.push(`span is ${kindText(genAi.kind)} by its gen_ai attributes but ${m.by} marks ${kindText(m.kind)}, so the gen_ai attributes were used`);
@@ -165,20 +171,29 @@ function classifyByConventions(marks: readonly ConventionMark[], attrs: JsonReco
 }
 
 /**
- * The name of a tool call that a convention marked, from the convention's name attribute: UNNAMED_TOOL with a problem
- * when it cannot be read, and a problem when another convention's tool mark names a different tool.
+ * The name of a tool call that a convention marked, from the convention's name attribute, else from gen_ai.tool.name:
+ * UNNAMED_TOOL with a problem when neither can be read. There is a problem too when another convention's tool mark
+ * names a different tool, and when a gen_ai.tool.name that is set cannot be read or names a different tool.
  */
 function conventionToolName(marks: readonly ConventionMark[], keys: ToolKeys, attrs: JsonRecord, spanId: string, problems: string[]): { toolName: string } {
   const value = attrs[keys.name];
-  const name = readToolName(value);
+  const own = readToolName(value);
+  const genAiValue = attrs["gen_ai.tool.name"];
+  const genAi = readToolName(genAiValue);
+  const name = own ?? genAi;
   if (name === undefined) {
     const got = value === undefined || value === null ? "is missing" : `is ${describeValue(value)}`;
     problems.push(`tool call ${quote(spanId)} has no readable tool name (${keys.name} ${got}), so it was counted as a call to an unnamed tool`);
     return { toolName: UNNAMED_TOOL };
   }
+  if (own === undefined && value !== undefined && value !== null) problems.push(`tool call ${quote(spanId)} has a ${keys.name} that cannot be read (got ${describeValue(value)}), so it was counted as a call to ${quote(name)}, the name in gen_ai.tool.name`);
   for (const m of marks) {
     const other = m.toolKeys === undefined || m.toolKeys.name === keys.name ? undefined : readToolName(attrs[m.toolKeys.name]);
     if (other !== undefined && other !== name) problems.push(`tool call ${quote(spanId)} has ${keys.name} ${quote(name)} but ${m.toolKeys?.name} ${quote(other)}, so it was counted as a call to ${quote(name)}`);
+  }
+  if (own !== undefined && genAiValue !== undefined && genAiValue !== null && genAi !== own) {
+    const got = genAi === undefined ? `a gen_ai.tool.name that cannot be read (got ${describeValue(genAiValue)})` : `gen_ai.tool.name ${quote(genAi)}`;
+    problems.push(`tool call ${quote(spanId)} has ${keys.name} ${quote(own)} but ${got}, so it was counted as a call to ${quote(own)}`);
   }
   return { toolName: name };
 }
@@ -416,10 +431,9 @@ function toolFromAttributes(attrs: JsonRecord, name: string, keys: ToolKeys): { 
   if (callId !== undefined) tool.callId = callId;
   const result = keys.result === undefined ? undefined : attrs[keys.result];
   if (result !== undefined && result !== null) tool.result = resultText(result);
-  const raw = keys.args === undefined ? undefined : attrs[keys.args];
-  if (raw === undefined || raw === null) return { tool };
-  const args = readToolArgs(raw);
-  if (!args.known) return { tool, unreadArgs: `${keys.args} ${args.reason}` };
+  const args = readArgsFrom(attrs, keys.args);
+  if (args === undefined) return { tool };
+  if (!args.known) return { tool, unreadArgs: args.reason };
   tool.args = args.value;
   return { tool };
 }
