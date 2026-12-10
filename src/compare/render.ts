@@ -1,19 +1,34 @@
 // Markdown for a PR comment, and the structured JSON result.
 import { formatPercent } from "../score.ts";
 import { markdownCell } from "../util/markdown.ts";
-import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy, SkippedJudged } from "./analyse.ts";
+import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy, NoScoreCause, SkippedJudged } from "./analyse.ts";
 import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, signed } from "./analyse.ts";
 import type { JudgingGap } from "./skipped.ts";
 
 /** Escapes untrusted text (case ids, suite names, warnings) for the comparison markdown. */
 export const cell = markdownCell;
 
-/** A case outcome for the table. With a judging gap it is the outcome on the checks that are not judged. */
-function describe(o: CaseOutcome | null, gap: JudgingGap | null): string {
+/** Why an outcome has no score, for the table: what happened, with pass or fail when its checks ran. */
+function noScoreText(o: CaseOutcome, cause: NoScoreCause, gap: boolean): string {
+  const checks = gap ? "deterministic checks" : "checks";
+  const verdict = o.passed ? "pass" : "fail";
+  const texts: Record<NoScoreCause, string> = {
+    "no checks": `no ${checks}`,
+    "all skipped": `all ${checks} skipped`,
+    "weight 0": `${verdict}, ${checks} have weight 0`,
+    "ran with weight 0": `${verdict}, ${checks} that ran have weight 0, the rest skipped`,
+  };
+  return texts[cause];
+}
+
+/**
+ * A case outcome for the table, with why it has no score when cause is set. With a judging gap it is the outcome on
+ * the checks that are not judged.
+ */
+function describe(o: CaseOutcome | null, cause: NoScoreCause | null, gap: JudgingGap | null): string {
   if (o === null) return "absent";
-  if (gap !== null) return o.score === null ? "no deterministic checks" : `${o.passed ? "pass" : "fail"}, ${formatPercent(o.score)} (deterministic only)`;
-  const score = o.score === null ? "no checks ran" : formatPercent(o.score);
-  return `${o.passed ? "pass" : "fail"}, ${score}`;
+  if (cause !== null) return noScoreText(o, cause, gap !== null);
+  return `${o.passed ? "pass" : "fail"}, ${formatPercent(o.score)}${gap === null ? "" : " (deterministic only)"}`;
 }
 
 /** Which run skipped judged checks that the other judged, for the change column. */
@@ -102,7 +117,7 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
     lines.push("No case changed.", "");
   } else {
     lines.push("| Case | Baseline | Candidate | Change |", "|---|---|---|---|");
-    for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline, x.judgingGap))} | ${cell(describe(x.candidate, x.judgingGap))} | ${cell(changeText(x))} |`);
+    for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline, x.noScore.baseline, x.judgingGap))} | ${cell(describe(x.candidate, x.noScore.candidate, x.judgingGap))} | ${cell(changeText(x))} |`);
     lines.push("");
   }
   if (result.usesAttempts) lines.push(attemptRuleLine(), "");

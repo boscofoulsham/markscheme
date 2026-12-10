@@ -120,6 +120,18 @@ describe("case scores", () => {
     expect(caseOutcome(theCase("a", [{ ...pass, weight: 2 }, { ...fail, weight: -1 }])).score).toBe(1);
     expect(caseOutcome(theCase("a", [{ ...pass, weight: 0 }]))).toEqual({ score: null, passed: true, fromAttempts: false });
   });
+  it("fails both gates when a case the baseline scored has only weight-0 checks in the candidate", () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
+    const base = baseRun({ cases: ids.map((id) => theCase(id, [pass])) });
+    const cand = baseRun({ cases: ids.map((id, i) => theCase(id, [i < 6 ? { ...fail, weight: 0 } : pass])) });
+    const r = compareRuns(base, cand, opts);
+    expect(r.counts).toMatchObject({ unscored: 6, regressed: 0 });
+    for (const policy of ["significant", "any"] as const) {
+      expect(gate(policy, r).failed).toBe(true);
+      expect(gate(policy, r).reason).toMatch(/^6 cases have a score in the baseline and none in the candidate .*; their checks have weight 0\)/);
+      expect(gate(policy, r, { allowMissing: true }).failed).toBe(false);
+    }
+  });
   it("reads files without check weights as weight 1", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-weights-"));
     const run = baseRun({ cases: [theCase("a", [pass, fail])] });
@@ -179,7 +191,7 @@ describe("unscored cases", () => {
     expect(r.signFlip.nonZero).toBe(0);
     expect(r.bootstrap.meanDiff).toBe(0);
     expect(r.verdict).toBe("no significant change");
-    expect(r.warnings).toContain("8 cases were not scored in the candidate (all checks skipped, for example no judge key); they are left out of every test");
+    expect(r.warnings).toContain("8 cases were not scored in the candidate (all their checks were skipped); they are left out of every test");
   });
 
   // The baseline judged these cases, so a skipped judge in the candidate could hide a regression: the gate fails
@@ -206,8 +218,8 @@ describe("unscored cases", () => {
     const base = baseRun({ cases: [theCase("a", [{ status: "skipped", score: 0 }]), theCase("b", [pass])] });
     const cand = baseRun({ cases: [theCase("a", [{ status: "skipped", score: 0 }]), theCase("b", [{ status: "skipped", score: 0 }])] });
     expect(compareRuns(base, cand, opts).warnings).toEqual(expect.arrayContaining([
-      "1 case was not scored in the baseline (all checks skipped, for example no judge key); it is left out of every test",
-      "2 cases were not scored in the candidate (all checks skipped, for example no judge key); they are left out of every test",
+      "1 case was not scored in the baseline (all its checks were skipped); it is left out of every test",
+      "2 cases were not scored in the candidate (all their checks were skipped); they are left out of every test",
     ]));
   });
 });

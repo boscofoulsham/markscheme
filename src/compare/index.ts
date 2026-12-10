@@ -1,7 +1,8 @@
 // markscheme compare <baseline.json> <candidate.json>: per-case diff, a sign-flip test on case scores for the verdict,
 // McNemar on pass or fail and a bootstrap interval for information, and an optional gate. Under the gate, baseline
-// cases missing from the candidate fail it unless --allow-missing is given, and judged checks the candidate skipped
-// where the baseline judged them fail it unless --allow-skipped is given.
+// cases missing from the candidate, and shared cases with a score in the baseline and none in the candidate, fail it
+// unless --allow-missing is given. Judged checks the candidate skipped where the baseline judged them fail it unless
+// --allow-skipped is given.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
