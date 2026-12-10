@@ -40,3 +40,25 @@ describe("noteJudgeSkips", () => {
     expect(lines[0]!.length).toBeLessThan(260);
   });
 });
+
+describe("rejudge says why a judge skipped (review round 15, nit 7.1)", () => {
+  it("prints the reason on stderr when a claude-cli judge is not signed in", async () => {
+    const { chmodSync, mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { main } = await import("../src/cli.ts");
+    const dir = mkdtempSync(join(tmpdir(), "ms-rejudge-skip-"));
+    const bin = join(dir, "claude");
+    writeFileSync(bin, `#!/bin/sh\necho '{"type":"result","is_error":true,"result":"Invalid API key. Please run /login"}'\nexit 1\n`);
+    chmodSync(bin, 0o755);
+    writeFileSync(join(dir, "markscheme.yml"), "name: s\nthreshold: 0.5\ncases:\n  - id: c\n    output: hello\n    assert:\n      - { type: llm-rubric, value: says hello }\n");
+    const err: string[] = [];
+    const out: string[] = [];
+    const io = { cwd: dir, stdout: (t: string) => void out.push(t), stderr: (t: string) => void err.push(t), env: { PATH: process.env.PATH, MARKSCHEME_CLAUDE_BIN: bin } };
+    await main(["run", "--defer-judge", "--out", "eval"], io);
+    err.length = 0;
+    await main(["rejudge", "--results", "eval/results.json", "--judge", "claude-cli", "--out", "judged"], io);
+    expect(err.join("")).toMatch(/markscheme: judge claude-cli\S* skipped judged checks: .*sign/i);
+    expect(out.join("")).toMatch(/judged 1 rubric check again with claude-cli\S*; the judge skipped 1 of them \(see stderr\)/);
+  });
+});

@@ -726,6 +726,21 @@ function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { spa
 }
 
 /**
+ * True when `span` lies inside a tool span that started before `failed` ended and that does not hold `failed`: such a
+ * tool got its arguments before the error, so a model call inside it (a sub-agent run as a tool) cannot have seen it.
+ */
+function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; index: number }, byId: ReadonlyMap<string, TraceSpan>, indexById: ReadonlyMap<string, number>): boolean {
+  const seen = new Set<string>();
+  let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
+  while (parent !== undefined && !seen.has(parent.id)) {
+    seen.add(parent.id);
+    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd({ span: parent, index: indexById.get(parent.id) ?? 0 }, failed)) return true;
+    parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+  }
+  return false;
+}
+
+/**
  * True when `span` lies inside the span with id `ancestorId`: one of its parents, followed by parentId within the trace,
  * is that span. A parent cycle stops the walk.
  */
@@ -773,6 +788,7 @@ function handledByEnclosingCall(failed: TraceSpan, byId: ReadonlyMap<string, Tra
 function unhandledErrors(trace: Trace): { unhandled: UnhandledError[]; insideCalls: number } {
   const byId = new Map(trace.spans.map((s) => [s.id, s]));
   const spans = trace.spans.map((span, index) => ({ span, index }));
+  const indexById = new Map(trace.spans.map((s, i) => [s.id, i]));
   const found: UnhandledError[] = [];
   let insideCalls = 0;
   const llm = spans.filter((s) => s.span.kind === "llm");
@@ -782,7 +798,8 @@ function unhandledErrors(trace: Trace): { unhandled: UnhandledError[]; insideCal
       insideCalls++;
       continue;
     }
-    const comesAfter = (s: { span: TraceSpan; index: number }): boolean => s !== failed && startsAfterEnd(s, failed) && !isInside(s.span, failed.span.id, byId);
+    const comesAfter = (s: { span: TraceSpan; index: number }): boolean =>
+      s !== failed && startsAfterEnd(s, failed) && !isInside(s.span, failed.span.id, byId) && !insideToolStartedBefore(s.span, failed, byId, indexById);
     if (llm.some(comesAfter)) continue;
     const reason = spans.some(comesAfter) ? "no later LLM call" : "trace ends with this error";
     found.push({ trace: trace.id, span: failed.span.tool?.name ?? failed.span.name, error: truncateText(failed.span.error as string, 200), reason });

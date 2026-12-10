@@ -506,7 +506,11 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const rubricChecks = `${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"}`;
   const onHidden = outcome.judgedOnHidden === 0 || judge.id === "none" ? "" : `; ${outcome.judgedOnHidden} of them on outputs that hide text as ***`;
   if (outcome.rejudged === 0 && outcome.kept === 0) io.stdout("markscheme: no rubric checks to judge\n");
-  else io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${kept}\n`);
+  else {
+    const skipped = written.summary.judgeSkipped;
+    const skippedNote = skipped === 0 ? "" : `; the judge skipped ${skipped} of them (see stderr)`;
+    io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${skippedNote}${kept}\n`);
+  }
   io.stdout(otherChecksLine(outcome));
   if (outcome.unconfirmed > 0) {
     const n = outcome.unconfirmed;
