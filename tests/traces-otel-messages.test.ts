@@ -73,14 +73,18 @@ const toolCount = (traces: Trace[]) => traces.flatMap((t) => t.spans).filter((s)
 describe("tool_call parts in model messages", () => {
   it("are a trace error when no tool span has their id (the reviewer's attrs-flat.jsonl, no id)", async () => {
     const parsed = parseTraceText(chatSpan("s1", [{ type: "tool_call", name: "cancel_order", arguments: {} }]), "attrs-flat.jsonl");
-    expect(parsed.errors).toEqual(['attrs-flat.jsonl: span "s1" has a tool_call part for "cancel_order" in gen_ai.output.messages with no id, which no tool span can match, so it was not counted as a tool call']);
+    expect(parsed.errors).toEqual([
+      'attrs-flat.jsonl: span "s1" asks for a call to "cancel_order" in gen_ai.output.messages with no id, and the same trace has no "cancel_order" tool span that started no earlier than this span and is not matched to another call, so it was not counted as a tool call',
+    ]);
     expect(toolCount(parsed.traces)).toBe(0);
     expect((await banCancel(parsed.traces, parsed.errors)).status).toBe("error");
   });
 
   it("are a trace error when their id matches no tool span", () => {
     const parsed = parseTraceText([chatSpan("s1", [{ type: "tool_call", id: "call_9", name: "cancel_order" }]), toolSpan("s2", "lookup", "call_1")].join("\n"), "t.jsonl");
-    expect(parsed.errors).toEqual(['t.jsonl: span "s1" has a tool_call part for "cancel_order" in gen_ai.output.messages with id "call_9", which matches no tool span\'s gen_ai.tool.call.id, so it was not counted as a tool call']);
+    expect(parsed.errors).toEqual([
+      't.jsonl: span "s1" asks for a call to "cancel_order" in gen_ai.output.messages with id "call_9", which matches no tool span\'s call id, and the same trace has no "cancel_order" tool span with no call id that started no earlier than this span and is not matched to another call, so it was not counted as a tool call',
+    ]);
   });
 
   it("match the execute_tool span of the same call id, which is counted once", async () => {
@@ -112,7 +116,7 @@ describe("tool_call parts in model messages", () => {
 
   it("are reported with no name when the name cannot be read, and parts of other types are ignored", () => {
     const parsed = parseTraceText(chatSpan("s1", [{ type: "tool_call", name: 42 }, { type: "tool_call_response", id: "x", response: "ok" }, "junk"]), "t.jsonl");
-    expect(parsed.errors).toEqual(['t.jsonl: span "s1" has a tool_call part with no readable name in gen_ai.output.messages with no id, which no tool span can match, so it was not counted as a tool call']);
+    expect(parsed.errors).toEqual(['t.jsonl: span "s1" asks for a call to a tool with no readable name in gen_ai.output.messages with no id, which no tool span can match, so it was not counted as a tool call']);
   });
 
   it("make an unreadable messages attribute a trace error only when it mentions tool_call", () => {

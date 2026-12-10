@@ -19,22 +19,24 @@
 // gen_ai.tool.name that is set but cannot be read (even when the span name gives a name), a gen_ai.tool.name that
 // differs from the name in the span name, and conventions that disagree on whether a span is an LLM call or a tool call.
 // An OTLP attribute list that gives one key twice with different values is a contradiction too (the last value is used).
-// tool_call parts in gen_ai.input.messages and gen_ai.output.messages are not counted as calls, but each must match a
-// tool span by gen_ai.tool.call.id, or the load reports it (see links.ts).
+// Tool calls that the model asked for (tool_call parts of gen_ai.output.messages, and the other conventions' response
+// attributes: see requests.ts) are not counted as calls, but each must match a tool span, or the load reports it (see
+// links.ts).
 // Tokens: gen_ai.usage.input_tokens counts all input, cached tokens included. gen_ai.usage.cache_read.input_tokens and
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 // The deprecated names gen_ai.usage.prompt_tokens and gen_ai.usage.completion_tokens (the semconv attribute registry says
 // to use gen_ai.usage.input_tokens and output_tokens instead) are read when the current name is missing, since many
 // instrumentations still send them, and after them the Vercel AI SDK's ai.usage.promptTokens and completionTokens and
-// OpenInference's llm.token_count.prompt and completion (with llm.token_count.prompt_details.cache_read and cache_write
-// as the cache parts). When two names give different counts, the first is used, with a problem.
+// OpenInference's llm.token_count.prompt and completion. Each convention's cache reads and writes are kept as parts of
+// the input (see CACHE_READ_KEYS). When two names give different input or output counts, the first is used, with a
+// problem.
 // Where each convention keeps a tool call's arguments is set out in conventions.ts. Tool arguments that are text but not
 // JSON count as not recorded (see readToolArgs in json.ts).
 
 import type { SpanKind, TraceSpan } from "../types.ts";
 import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, readArgsFrom, unclassifiedEvidence, type ConventionMark, type ToolKeys } from "./conventions.ts";
-import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
-import type { MessageToolCall } from "./links.ts";
+import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { requestedToolCalls, type RequestedCall } from "./requests.ts";
 
 /** A normalised span and the trace it belongs to. */
 export interface ParsedSpan {
@@ -42,14 +44,11 @@ export interface ParsedSpan {
   span: TraceSpan;
   /** True when the source gave the span its id, so a re-sent copy can be recognised by it. */
   idFromSource?: boolean;
-  /** tool_call parts of the span's input and output messages, which must each match a tool span (see links.ts). */
-  messageToolCalls?: MessageToolCall[];
+  /** Tool calls the span says a model asked for, which must each match a tool span (see links.ts). */
+  requestedCalls?: RequestedCall[];
   /** Why the tool call's recorded arguments could not be read, so they count as not recorded (see readToolArgs). */
   unreadArgs?: string;
 }
-
-/** The message attributes whose tool_call parts are checked against the tool spans (see links.ts). */
-const MESSAGE_ATTRIBUTES = ["gen_ai.input.messages", "gen_ai.output.messages"] as const;
 
 /** Longest operation or tool name quoted in a problem. */
 const MAX_QUOTED_NAME = 100;
@@ -346,8 +345,8 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   if (error !== null) span.error = error;
   const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? hexId(context.trace_id) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
   if (tool?.unreadArgs !== undefined) parsed.unreadArgs = tool.unreadArgs;
-  const calls = MESSAGE_ATTRIBUTES.flatMap((attribute) => messageToolCalls(attrs[attribute], attribute, problems));
-  if (calls.length > 0) parsed.messageToolCalls = calls;
+  const calls = requestedToolCalls(attrs, problems);
+  if (calls.length > 0) parsed.requestedCalls = calls;
   return parsed;
 }
 
@@ -367,32 +366,36 @@ function firstText(attrs: JsonRecord, keys: readonly string[]): string | undefin
 }
 
 /**
- * The tool_call parts of a messages attribute: a list of messages, each with a list of parts, as a JSON string or as
- * a structured value. A value that cannot be read as such a list is skipped, with a problem when its text mentions
- * "tool_call", because tool calls in it could then not be checked.
+ * Cache reads and writes, by the name each convention gives them, in the order they are read. Each is a part of the
+ * span's input count in its own convention:
+ * - OTel GenAI: gen_ai.usage.cache_read.input_tokens and cache_creation.input_tokens.
+ * - OpenInference: llm.token_count.prompt_details.cache_read ("prompt tokens successfully retrieved from cache") and
+ *   cache_write (openinference-semantic-conventions trace/__init__.py; openinference-instrumentation-openai writes
+ *   cached_tokens, which OpenAI counts within prompt_tokens, to cache_read).
+ * - OpenLLMetry: gen_ai.usage.cache_read_input_tokens and cache_creation_input_tokens (semconv_ai SpanAttributes, from
+ *   v0.38.0). Its Anthropic instrumentation adds both into gen_ai.usage.input_tokens, and its OpenAI instrumentation
+ *   writes cached_tokens there, which OpenAI counts within prompt_tokens.
+ * - Vercel AI SDK, from ai@6: ai.usage.inputTokenDetails.cacheReadTokens and cacheWriteTokens, and
+ *   ai.usage.cachedInputTokens (the same cache reads), beside gen_ai.usage.input_tokens, the total that includes them
+ *   (packages/ai generate-text.ts and stream-text.ts; LanguageModelV3Usage in packages/provider). Earlier versions
+ *   write no cache counts.
  */
-function messageToolCalls(value: unknown, attribute: string, problems: string[]): MessageToolCall[] {
-  if (value === undefined || value === null) return [];
-  const parsed = typeof value === "string" ? parseJson(value) : { ok: true as const, value };
-  if (!parsed.ok || !Array.isArray(parsed.value)) {
-    const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-    if (text.includes("tool_call")) problems.push(`${attribute} mentions "tool_call" but is not a list of messages, so its tool calls could not be checked`);
-    return [];
+const CACHE_READ_KEYS = [
+  "gen_ai.usage.cache_read.input_tokens",
+  "llm.token_count.prompt_details.cache_read",
+  "gen_ai.usage.cache_read_input_tokens",
+  "ai.usage.inputTokenDetails.cacheReadTokens",
+  "ai.usage.cachedInputTokens",
+];
+const CACHE_WRITE_KEYS = ["gen_ai.usage.cache_creation.input_tokens", "llm.token_count.prompt_details.cache_write", "gen_ai.usage.cache_creation_input_tokens", "ai.usage.inputTokenDetails.cacheWriteTokens"];
+
+/** The first of `keys` whose attribute is a valid count (see count). */
+function firstCount(attrs: JsonRecord, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const value = count(attrs[key]);
+    if (value !== undefined) return value;
   }
-  const calls: MessageToolCall[] = [];
-  for (const message of parsed.value) {
-    if (!isRecord(message) || !Array.isArray(message.parts)) continue;
-    for (const part of message.parts) {
-      if (!isRecord(part) || part.type !== "tool_call") continue;
-      const call: MessageToolCall = { attribute };
-      const callId = nonEmptyString(part.id);
-      if (callId !== undefined) call.callId = callId;
-      const name = readToolName(part.name);
-      if (name !== undefined) call.name = name;
-      calls.push(call);
-    }
-  }
-  return calls;
+  return undefined;
 }
 
 /**
@@ -403,8 +406,8 @@ function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord)
   span.inputTokens = inputTokens;
   // The cache counts are parts of the input, so dropping a bad one never lowers a token total; it only prices those
   // tokens at the full input rate. That errs high, so they are dropped without a problem.
-  const read = count(attrs["gen_ai.usage.cache_read.input_tokens"] ?? attrs["llm.token_count.prompt_details.cache_read"]);
-  const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"] ?? attrs["llm.token_count.prompt_details.cache_write"]);
+  const read = firstCount(attrs, CACHE_READ_KEYS);
+  const write = firstCount(attrs, CACHE_WRITE_KEYS);
   if (read !== undefined) span.cacheReadTokens = Math.min(read, inputTokens);
   if (write !== undefined) span.cacheWriteTokens = Math.min(write, inputTokens - (span.cacheReadTokens ?? 0));
 }
