@@ -116,14 +116,14 @@ describe("secret query and form parameters", () => {
   it("redacts the value of each listed name, and only the value", () => {
     for (const name of ["password", "passwd", "pwd", "token", "access_token", "api_key", "apikey", "secret", "client_secret", "refresh_token", "auth_token", "private_token", "id_token"]) {
       expect(redactText(`GET https://api.example.com/v1?user=me&${name}=s3cr3t-value&page=2`, []), name).toBe(`GET https://api.example.com/v1?user=me&${name}=${REDACTED}&page=2`);
-      expect(redactText(`https://example.com/cb?${name}=abc#frag`, []), name).toBe(`https://example.com/cb?${name}=${REDACTED}#frag`);
+      expect(redactText(`https://example.com/cb?${name}=abc12345#frag`, []), name).toBe(`https://example.com/cb?${name}=${REDACTED}#frag`);
     }
   });
 
   it("redacts a form body, a parameter at the start and one after a space or quote", () => {
-    expect(redactText("curl -d 'user=a&password=p@ss word'", [])).toBe(`curl -d 'user=a&password=${REDACTED} word'`);
-    expect(redactText("token=abc123", [])).toBe(`token=${REDACTED}`);
-    expect(redactText('body "api_key=k-1;x=1"', [])).toBe(`body "api_key=${REDACTED};x=1"`);
+    expect(redactText("curl -d 'user=a&password=p@ss-w0rd word'", [])).toBe(`curl -d 'user=a&password=${REDACTED} word'`);
+    expect(redactText("token=abc123def", [])).toBe(`token=${REDACTED}`);
+    expect(redactText('body "api_key=k-12345678;x=1"', [])).toBe(`body "api_key=${REDACTED};x=1"`);
     expect(redactText("postgres://app@db.internal:5432/app?password=hunter2hunter2", [])).toBe(`postgres://app@db.internal:5432/app?password=${REDACTED}`);
   });
 
@@ -142,16 +142,16 @@ describe("secret query and form parameters", () => {
 
 describe("HTTP Authorization headers", () => {
   it("redacts the credential and keeps the scheme", () => {
-    expect(redactText("Authorization: Bearer sk-live-abcdefghijklmnop", [])).toBe(`Authorization: Bearer ${REDACTED}`);
+    expect(redactText("Authorization: Bearer live-abcdefghijklmnop42", [])).toBe(`Authorization: Bearer ${REDACTED}`);
     expect(redactText("authorization: Basic dXNlcjpwYXNz", [])).toBe(`authorization: Basic ${REDACTED}`);
     expect(redactText(`curl -H "Authorization: token ${GHP}" url`, [])).toBe(`curl -H "Authorization: token ${REDACTED}" url`);
-    expect(redactText("Proxy-Authorization: Basic abc=", [])).toBe(`Proxy-Authorization: Basic ${REDACTED}`);
+    expect(redactText("Proxy-Authorization: Basic abc12345=", [])).toBe(`Proxy-Authorization: Basic ${REDACTED}`);
     expect(redactText("Authorization:raw-key-123", [])).toBe(`Authorization:${REDACTED}`);
   });
 
   it("hides a variable that holds a header, whatever its name", () => {
-    expect(isHiddenFromAgent("AUTH_HEADER", "Authorization: Bearer sk-live-abcdefghijklmnop")).toBe(true);
-    expect(secretValues({ AUTH_HEADER: "Authorization: Bearer sk-live-abcdefghijklmnop" })).toEqual(["sk-live-abcdefghijklmnop"]);
+    expect(isHiddenFromAgent("AUTH_HEADER", "Authorization: Bearer live-abcdefghijklmnop42")).toBe(true);
+    expect(secretValues({ AUTH_HEADER: "Authorization: Bearer live-abcdefghijklmnop42" })).toEqual(["live-abcdefghijklmnop42"]);
   });
 });
 

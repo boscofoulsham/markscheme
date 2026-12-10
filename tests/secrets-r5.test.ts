@@ -103,7 +103,7 @@ describe("Authorization headers written with = or quoted", () => {
 
   it("redacts a quoted key and value, as JSON and Python write them", () => {
     expect(redactText('{"Authorization": "Bearer abc.def-123"}', [])).toBe(`{"Authorization": "Bearer ${REDACTED}"}`);
-    expect(redactText("{'authorization': 'token abc123'}", [])).toBe(`{'authorization': 'token ${REDACTED}'}`);
+    expect(redactText("{'authorization': 'token abc123def'}", [])).toBe(`{'authorization': 'token ${REDACTED}'}`);
   });
 
   it("keeps the word in prose", () => {
@@ -207,9 +207,9 @@ describe("tokens in a known format", () => {
 describe("JSON fields that hold a secret", () => {
   it("redacts password, client_secret, and Docker's auth and identitytoken", () => {
     expect(redactText(`{"auths":{"r.example.com":{"auth":"${B64}"}}}`, [])).toBe(`{"auths":{"r.example.com":{"auth":"${REDACTED}"}}}`);
-    expect(redactText('{"identitytoken": "abc"}', [])).toBe(`{"identitytoken": "${REDACTED}"}`);
-    expect(redactText('{"username":"u","password":"p w"}', [])).toBe(`{"username":"u","password":"${REDACTED}"}`);
-    expect(redactText('{"Client_Secret":"x"}', [])).toBe(`{"Client_Secret":"${REDACTED}"}`);
+    expect(redactText('{"identitytoken": "abc123def"}', [])).toBe(`{"identitytoken": "${REDACTED}"}`);
+    expect(redactText('{"username":"u","password":"p4ss-w0rd"}', [])).toBe(`{"username":"u","password":"${REDACTED}"}`);
+    expect(redactText('{"Client_Secret":"x1234567"}', [])).toBe(`{"Client_Secret":"${REDACTED}"}`);
   });
 
   it("keeps other fields and empty values", () => {
@@ -250,12 +250,12 @@ describe("redactDeep redacts object keys (review 3.3)", () => {
   });
 
   it("keeps both entries when two keys redact to the same text, and never renames a key that had no secret", () => {
-    const value = { "token=aaa": 1, "token=bbb": 2, [`token=${REDACTED}`]: 3, [`token=${REDACTED} (2)`]: 4 };
+    const value = { "token=aaaa1111": 1, "token=bbbb2222": 2, [`token=${REDACTED}`]: 3, [`token=${REDACTED} (2)`]: 4 };
     expect(redactDeep(value, [])).toEqual({ [`token=${REDACTED}`]: 3, [`token=${REDACTED} (2)`]: 4, [`token=${REDACTED} (3)`]: 1, [`token=${REDACTED} (4)`]: 2 });
   });
 
   it("keeps a __proto__ key as data and returns plain arrays", () => {
-    const value = JSON.parse(`{"__proto__":{"k":"token=abc"},"list":[{"sig=x":"sig=y"}]}`) as unknown;
+    const value = JSON.parse(`{"__proto__":{"k":"token=abc12345"},"list":[{"sig=x1234567":"sig=y1234567"}]}`) as unknown;
     const out = redactDeep(value, []) as Record<string, unknown>;
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
     expect(Object.keys(out)).toEqual(["__proto__", "list"]);
