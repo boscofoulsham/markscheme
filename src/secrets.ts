@@ -62,6 +62,14 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   /^BUNDLE_(?!(BUILD|LOCAL|GEM)__((?!__).)*$).+__./i,
   // Ends in AUTH_IDENT: Yarn's npmAuthIdent setting (YARN_NPM_AUTH_IDENT), a "user:password" login.
   /(^|_)AUTH_IDENT$/i,
+  // A whole kubeconfig, often base64, which holds the cluster's client key or token: KUBE_CONFIG_DATA (deploy
+  // workflows for EKS and other clusters), KUBE_CONFIG and any name that ends in KUBECONFIG_DATA (PROD_KUBECONFIG_DATA).
+  // KUBECONFIG itself is kubectl's list of file paths, so it stays visible.
+  /(^|_)KUBE_CONFIG(_DATA)?$|KUBECONFIG_DATA$/i,
+  // The words that restore a crypto wallet: a BIP-39 mnemonic (MNEMONIC, WALLET_MNEMONIC), a seed phrase
+  // (SEED_PHRASE, SEEDPHRASE), a recovery phrase and a wallet seed (WALLET_SEED). SEED alone stays visible, as it is
+  // most often a random seed (RANDOM_SEED=42).
+  /(^|_)(MNEMONIC|SEED_?PHRASE|RECOVERY_?PHRASE|WALLET_?SEED)(?=_|\d|$)/i,
 ];
 
 /**
@@ -237,8 +245,61 @@ function notPlaceholder(secret: string): boolean {
 interface ValueRule {
   /** Global. Group 1 is the context before the secret, which is kept; group 2 is the secret. */
   pattern: RegExp;
-  /** True when group 2 of a match (`secret`, after `before`, group 1) is a secret. A match it refuses is left as it is. */
-  accepts: (secret: string, before: string) => boolean;
+  /**
+   * True when group 2 of a match (`secret`, after `before`, group 1, and followed by `after`, the next
+   * AFTER_LENGTH characters of the text) is a secret. A match it refuses is left as it is.
+   */
+  accepts: (secret: string, before: string, after: string) => boolean;
+}
+
+/** How much of the text after a secret the rules look at: enough for a quote, a bracket or an operator. */
+const AFTER_LENGTH = 16;
+
+/** The end of `before` when the value starts a quoted string: "=" or ":", optional spaces or a scheme, and a quote. */
+const OPENING_QUOTE = /[:=]\s*(['"])[^'"]*$/;
+
+/**
+ * What follows a value in code but not a credential: "(" or "[" straight after it (a call or an index, as in
+ * hashlib.sha256(raw) or os.environ["KEY"]), or, after spaces, an operator that joins it to more code (+, *, %, ??, ?,
+ * ||, or, and, if). "-", "/", "&&" and "|" are not on the list, as prose and shell commands put them after a secret
+ * ("API_KEY=... && npm start").
+ */
+const CODE_AFTER_VALUE = /^(?:[([]|[ \t]+(?:[+*%?]|\?\?|\|\||(?:or|and|if)(?![\w$]))(?:[ \t]|$))/;
+
+/** One part of a dotted name in code: an identifier (sha256, API_KEY_V2, getEncoder). */
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
+
+/**
+ * True when a value is a path of names in code joined by ".", "::" or, in TypeScript, "?." and "!." (and perhaps
+ * ending in "!"): settings.API_KEY_V2, process.env.API_KEY_2!, hashlib.sha256, SecureRandom.urlsafe_base64,
+ * Digest::SHA256.hexdigest. Each part is an identifier written like a name in code (looksLikeName), perhaps with
+ * digits at the end. A token with a "." in it, such as a Google access token ("ya29." and random characters), mixes
+ * letters and digits at random in its parts, so it is not taken for code.
+ */
+function looksLikeCodePath(value: string): boolean {
+  if (value.length > MAX_NAME_LENGTH) return false;
+  const parts = value.replace(/!$/, "").split(/[?!]?\.|::/);
+  return parts.length >= 2 && parts.every((part) => IDENTIFIER.test(part) && looksLikeName(part.replace(/\d+$/, "")));
+}
+
+/**
+ * True when a value found after a credential's name is code rather than a literal: a call, an index, a member path or
+ * part of a longer expression (`password = hashlib.sha256(raw)`, `token = uuid.uuid4().hex`, `api_key =
+ * settings.API_KEY_V2`). A value written as a whole quoted string ("..." or '...', closed straight after it) is a
+ * literal, whatever it holds.
+ */
+function isCodeExpression(value: string, before: string, after: string): boolean {
+  const quote = OPENING_QUOTE.exec(before)?.[1];
+  if (quote !== undefined && after.startsWith(quote)) return false;
+  return CODE_AFTER_VALUE.test(after) || looksLikeCodePath(value);
+}
+
+/**
+ * True when the value found after a credential's name is a literal (not code, isCodeExpression) that looks like a
+ * credential (looksLikeCredential). For the parameter, header, Authorization and config line rules.
+ */
+function isCredentialLiteral(secret: string, before: string, after: string): boolean {
+  return looksLikeCredential(secret) && !isCodeExpression(secret, before, after);
 }
 
 /**
@@ -249,11 +310,11 @@ const ASSIGNED_NAME = /([A-Z][A-Z0-9_]*)\s*[=:]\s*['"]?$/;
 
 /**
  * True when an assignment sets a variable whose whole value is a secret (redactsWholeValue: API_KEY, DB_PASSWORD,
- * not TOKEN_URL) to a value that looks like a credential (looksLikeCredential).
+ * not TOKEN_URL) to a credential literal (isCredentialLiteral).
  */
-function assignsCredential(secret: string, before: string): boolean {
+function assignsCredential(secret: string, before: string, after: string): boolean {
   const name = ASSIGNED_NAME.exec(before)?.[1];
-  return name !== undefined && redactsWholeValue(name) && looksLikeCredential(secret);
+  return name !== undefined && redactsWholeValue(name, secret) && isCredentialLiteral(secret, before, after);
 }
 
 /**
@@ -280,32 +341,33 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=..., and sig=
   // (the signature of an Azure shared access signature). The name must start the text or follow "?", "&", ";", ",",
   // a space or a quote. Names match in lower case only, as query strings and form bodies write them, so the
-  // PWD=/home/... line that `env` prints is kept. The value must look like a credential (looksLikeCredential), so
-  // ?token=YOUR_TOKEN is kept.
+  // PWD=/home/... line that `env` prints is kept. The value must be a credential literal (isCredentialLiteral), so
+  // ?token=YOUR_TOKEN and make(token=make_token3(user)) are kept.
   {
     pattern: new RegExp(
       `((?:^|[?&;,\\s'"])(?:password|passwd|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)(${CREDENTIAL_CHARS})`,
       "g",
     ),
-    accepts: looksLikeCredential,
+    accepts: isCredentialLiteral,
   },
   // An HTTP Authorization or Proxy-Authorization header, written "name: value" (HTTP), "name=value" (a header list
   // such as OTEL_EXPORTER_OTLP_HEADERS, where a space may be written %20) or as a quoted key and value (JSON). The
-  // scheme (Bearer, Basic, token, Bot, Digest, Api-Token, ApiKey, sso-key) is kept. The credential must look like one
-  // (looksLikeCredential), so "Authorization: Bearer $TOKEN" and "Authorization: required" are kept.
+  // scheme (Bearer, Basic, token, Bot, Digest, Api-Token, ApiKey, sso-key) is kept. The credential must be a
+  // credential literal (isCredentialLiteral), so "Authorization: Bearer $TOKEN", "Authorization: required" and
+  // `authorization = make_header2(token)` are kept.
   {
     pattern: new RegExp(
       `((?<![a-z0-9])(?:proxy-)?authorization['"]?\\s*[:=]\\s*['"]?(?:(?:bearer|basic|token|bot|digest|api-token|apikey|sso-key)(?:\\s+|%20))?)(${CREDENTIAL_CHARS})`,
       "gi",
     ),
-    accepts: looksLikeCredential,
+    accepts: isCredentialLiteral,
   },
   // A header that carries a credential (CREDENTIAL_HEADER_NAMES), in any letter case, written as the Authorization
   // header is. The name must start the text or follow a space, ",", ";", "?", "&", "=" (as in the NAME=value lines
-  // that `env` prints), a quote, "{" or "(". The value must look like a credential (looksLikeCredential).
+  // that `env` prints), a quote, "{" or "(". The value must be a credential literal (isCredentialLiteral).
   {
     pattern: new RegExp(`((?:^|[\\s,;?&='"{(])(?:${CREDENTIAL_HEADER_NAMES.source})['"]?\\s*[:=]\\s*['"]?)(${CREDENTIAL_CHARS})`, "gi"),
-    accepts: looksLikeCredential,
+    accepts: isCredentialLiteral,
   },
   // A bare Bearer or Basic credential, such as a variable set to "Bearer eyJ...". So that prose ("Bearer of bad news",
   // "Basic information") is kept, the credential must have a digit, "+", "/" or "=", and be 16 or more token
@@ -331,17 +393,18 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A variable set in a shell, a .env file, a Docker Compose file or `env` output: NAME=value or NAME: value, with
   // NAME in capital letters (export API_KEY=..., PGPASSWORD=... psql, POSTGRES_PASSWORD: ...). The name must start
   // the text or follow a space, ";", a quote, a backtick or "(", and its whole value must be a secret
-  // (redactsWholeValue), so TOKEN_URL=https://... is kept. The value must look like a credential
-  // (looksLikeCredential), so API_KEY=$API_KEY and DB_PASSWORD=postgres are kept.
+  // (redactsWholeValue), so TOKEN_URL=https://... is kept. The value must be a credential literal
+  // (isCredentialLiteral), so API_KEY=$API_KEY, DB_PASSWORD=postgres and API_KEY = settings.API_KEY_V2 are kept.
   {
     pattern: new RegExp(`((?:^|[\\s;'"\`(])[A-Z][A-Z0-9_]*\\s*[=:]\\s*['"]?)(${CREDENTIAL_CHARS})`, "g"),
     accepts: assignsCredential,
   },
   // A config file line whose key holds a secret (CONFIG_SECRET_KEYS), in any letter case: the key starts the line,
-  // after spaces and an optional "- ", then ":" or "=". The value must look like a credential (looksLikeCredential).
+  // after spaces and an optional "- ", then ":" or "=". The value must be a credential literal (isCredentialLiteral),
+  // so `password = hashlib.sha256(raw.encode())` and `token = uuid.uuid4().hex` are kept.
   {
     pattern: new RegExp(`(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS})[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "gim"),
-    accepts: looksLikeCredential,
+    accepts: isCredentialLiteral,
   },
   // A Slack or Discord webhook URL, whose path is the secret.
   {
@@ -397,12 +460,38 @@ export function hasUrlPassword(value: string): boolean {
   return value.search(URL_WITH_PASSWORD) !== -1;
 }
 
+/** A match of a value rule that the rule accepts: where it starts and ends, the context it keeps and the secret. */
+interface SecretMatch {
+  start: number;
+  end: number;
+  before: string;
+  secret: string;
+}
+
+/** The matches of one value rule in `text` that the rule accepts, in order. */
+function* secretMatches(text: string, rule: ValueRule): Generator<SecretMatch> {
+  for (const match of text.matchAll(rule.pattern)) {
+    const before = match[1] as string;
+    const secret = match[2] as string;
+    const end = match.index + match[0].length;
+    if (rule.accepts(secret, before, text.slice(end, end + AFTER_LENGTH))) yield { start: match.index, end, before, secret };
+  }
+}
+
 /** The secrets one value rule finds in `text`: group 2 of each match that the rule accepts. */
 function* secretsFound(text: string, rule: ValueRule): Generator<string> {
-  for (const match of text.matchAll(rule.pattern)) {
-    const secret = match[2] as string;
-    if (rule.accepts(secret, match[1] as string)) yield secret;
+  for (const match of secretMatches(text, rule)) yield match.secret;
+}
+
+/** `text` with the secret of each match the rule accepts replaced by REDACTED, and the context before it kept. */
+function redactMatches(text: string, rule: ValueRule): string {
+  let out = "";
+  let last = 0;
+  for (const { start, end, before } of secretMatches(text, rule)) {
+    out += text.slice(last, start) + before + REDACTED;
+    last = end;
   }
+  return out + text.slice(last);
 }
 
 /**
@@ -463,9 +552,29 @@ export function isSecretNamedSetting(name: string): boolean {
   return (SETTING_WORDS.test(upper) && !SECRET_SETTING_WORDS.test(upper)) || PUBLIC_MATERIAL.test(upper);
 }
 
-/** True when a variable's whole value is a secret: its name matches the secret name rules and is not a setting. */
-function redactsWholeValue(name: string): boolean {
-  return isSecretName(name) && !isSecretNamedSetting(name);
+/**
+ * Variables that hold the path of a credential file, or on some CI systems the file's JSON itself: the Google Cloud
+ * client libraries' GOOGLE_APPLICATION_CREDENTIALS, Terraform's GOOGLE_CREDENTIALS and the gcloud CLI's
+ * CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE. They stay hidden from the agent, since the file they point at holds a key.
+ */
+const CREDENTIAL_FILE_NAMES: ReadonlySet<string> = new Set(["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CREDENTIALS", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"]);
+
+/**
+ * True when a CREDENTIAL_FILE_NAMES variable holds a file path rather than the credential: one line with no "{",
+ * that ends in .json or is a path (looksLikePath). Such a value is a setting, so it is not redacted wherever it
+ * appears. JSON, base64 and anything else in it is redacted whole.
+ */
+function holdsCredentialFilePath(name: string, value: string): boolean {
+  const path = value.trim();
+  return CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) && !/[\n{]/.test(path) && (/\.json$/i.test(path) || looksLikePath(path));
+}
+
+/**
+ * True when a variable's whole value is a secret: its name matches the secret name rules and is not a setting, and
+ * (when the value is given) it is not the path in a credential file variable (holdsCredentialFilePath).
+ */
+function redactsWholeValue(name: string, value?: string): boolean {
+  return isSecretName(name) && !isSecretNamedSetting(name) && !(value !== undefined && holdsCredentialFilePath(name, value));
 }
 
 /** True for settings and key agent sockets that are hidden from the agent but whose values are not redacted. */
@@ -534,17 +643,20 @@ const PUBLIC_DEFAULT_PASSWORDS: ReadonlySet<string> = new Set(["postgres", "pass
 
 /**
  * Values to redact (each at least MIN_SECRET_LENGTH characters), longest first, without duplicates: the whole value
- * of every variable with a secret name (unless the name is a setting, isSecretNamedSetting, or the value is one of
- * PUBLIC_DEFAULT_PASSWORDS), and the secret part of every value rule match in any variable (also percent-decoded).
- * These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key agent sockets and
- * file commands, and less the whole values of secret-named settings, none of which are secrets.
+ * of every variable with a secret name, and that value without the spaces and line breaks around it, as an agent
+ * that reads a secret with a trailing newline prints it trimmed. Not when the name is a setting
+ * (isSecretNamedSetting), the value is the path in a credential file variable (holdsCredentialFilePath) or the value
+ * is one of PUBLIC_DEFAULT_PASSWORDS. And the secret part of every value rule match in any variable (also
+ * percent-decoded). These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key
+ * agent sockets and file commands, and less the whole values of secret-named settings, none of which are secrets.
  */
 export function secretValues(env: Record<string, string | undefined>): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const whole = redactsWholeValue(name) && !PUBLIC_DEFAULT_PASSWORDS.has(value);
-    const found = whole ? [value, ...secretParts(value)] : secretParts(value);
+    const trimmed = value.trim();
+    const whole = redactsWholeValue(name, value) && !PUBLIC_DEFAULT_PASSWORDS.has(trimmed);
+    const found = whole ? [value, trimmed, ...secretParts(value)] : secretParts(value);
     for (const v of found) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
   }
   return [...values].sort((a, b) => b.length - a.length);
@@ -569,9 +681,7 @@ function decodePercent(text: string): string {
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
-  for (const rule of SECRET_VALUE_RULES) {
-    out = out.replace(rule.pattern, (match: string, before: string, secret: string) => (rule.accepts(secret, before) ? `${before}${REDACTED}` : match));
-  }
+  for (const rule of SECRET_VALUE_RULES) out = redactMatches(out, rule);
   return out;
 }
 
