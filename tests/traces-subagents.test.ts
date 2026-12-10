@@ -125,8 +125,9 @@ describe("a folder with Claude Code subagent transcripts", () => {
     symlinkSync(elsewhere, join(project, SESSION, "subagents"));
     const loaded = await loadTraces(["."], project);
     expect(loaded.files).toEqual([`${SESSION}.jsonl`]);
-    expect(loaded.errors).toHaveLength(1);
-    expect(loaded.errors[0]).toContain('ran a subagent (agentId "abc"), but no line of its transcript was read');
+    expect(loaded.errors).toHaveLength(2);
+    expect(loaded.errors[0]).toBe(`${join(SESSION, "subagents")}: is a symbolic link, so it was not followed`);
+    expect(loaded.errors[1]).toContain('ran a subagent (agentId "abc"), but no line of its transcript was read');
   });
 });
 

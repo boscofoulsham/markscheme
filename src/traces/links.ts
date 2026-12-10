@@ -11,21 +11,25 @@
 //    not read, so the parent's own tool calls and tokens are missing. This happens when the trace path is a session's
 //    folder and its <session>.jsonl, beside the folder, is not read.
 // 2. Tool calls that a model asked for. A model call's span can list the tool calls in its response (see requests.ts
-//    for where each convention keeps them), and OTel GenAI input messages repeat earlier turns' calls. They are not
-//    counted as calls: a request is not proof that the tool ran (the app may not have run it, or ran it without a
-//    span), and the same call is often listed more than once. Instead each must match a tool span of the same load:
+//    for where each convention keeps them), and its input messages repeat earlier turns' calls (history). Neither is
+//    counted as a call: a request is not proof that the tool ran (the app may not have run it, or ran it without a
+//    span), and the same call is often listed more than once. Instead each request in a response must match a tool
+//    span of the same load:
 //    - by call id, when the request has one and a tool span has the same one;
 //    - otherwise, for a call in a response, by name and order: a tool span of that name in the same trace that started
 //      no earlier than the model call, that has no call id (or, for a request with no id, a call id that no request
 //      has), and that no other request was matched to. A span or request with no start time is taken to be in order.
-//    Matching keeps each tool span for one request, so N requests for a tool need N tool spans. A request that does
-//    not match is a trace error, so a ban or a budget cannot pass on a trace that shows the call only as a request.
-//    A call repeated from an earlier turn is matched by id when it has one. One with no id cannot be told apart from
-//    other calls to the same tool, so it is matched to the model responses that asked for that tool: in each span, the
-//    calls to a tool with no id that the input messages repeat must be no more than the calls to that tool in the
-//    responses of other spans of the same trace that started no later than it (a span with no start time is taken
-//    to be in order). Those response calls must each match a tool span as above, so a repeat adds no call on trust. A
-//    span that repeats more is a trace error.
+//    Matching keeps each tool span for one request, so N requests for a tool need N tool spans. A request in a response
+//    that does not match is a trace error, so a ban or a budget cannot pass on a trace that shows the call only as a
+//    request.
+//    A call in history is never a call of this run and never a trace error. A case that evaluates a later turn of a
+//    conversation passes the earlier turns as input, and their calls ran before this run, so no tool span can match
+//    them. A history call that repeats a call of this run is matched to it: by id when it has one (a tool span or a
+//    response request with that id), and with no id to the calls to the same tool in the responses of other spans of
+//    the same trace that started no later (in each span, the repeats of a tool must be no more than those calls; a span
+//    with no start time is taken to be in order). A history call that matches nothing is taken as conversation given
+//    as input, with a note. This gives a forged trace nothing: moving a call from a response into history makes it no
+//    call, which is what leaving out the request and its tool span does too, and a tool span is counted either way.
 // 3. openai-agents handoffs. Their OpenInference span gives no tool name, so it is named transfer_to_<agent>, the
 //    name openai-agents gives a handoff tool by default (see conventions.ts). An app can give the tool another name,
 //    so a handoff span must be matched to a model request of that name, as in 2. If none is, it is a trace error:
@@ -114,10 +118,20 @@ interface HistoryGroup {
   count: number;
 }
 
-/** What matching found: the requests that match no tool span, and the tool spans that a request was matched to. */
+/**
+ * What matching found: the requests in a response that match no tool span, the history calls with an id that match no
+ * tool span or response request (`given`), and the tool spans that a request was matched to.
+ */
 interface Matching {
   unmatched: FoundRequest[];
+  given: FoundRequest[];
   used: Set<ToolSpanSeen>;
+}
+
+/** The trace errors and notes of a load's links (see TraceLinks.report). */
+export interface LinkReport {
+  problems: string[];
+  notes: string[];
 }
 
 /** Collects the links of one load. Use one instance for every file of the load, then call problems() once. */
@@ -189,35 +203,43 @@ export class TraceLinks {
     this.#toolSpans.push(span);
   }
 
-  /** One message per broken link: at most MAX_LINK_PROBLEMS of them, then a count of the rest. */
-  problems(): string[] {
+  /**
+   * The trace errors (one per broken link) and the notes (one per history call taken as given input), each at most
+   * MAX_LINK_PROBLEMS of them, then a count of the rest.
+   */
+  report(): LinkReport {
     const missing = [...this.#missingSubagents(), ...this.#missingParents()];
-    const { unmatched, used } = this.#matchRequests();
-    const requests = [
-      ...[...unmatched, ...this.#unnamedHistory].map((request) => ({ seq: request.seq, message: unmatchedMessage(request) })),
+    const { unmatched, given, used } = this.#matchRequests();
+    const requests = unmatched.sort((a, b) => a.seq - b.seq).map(unmatchedMessage);
+    const handoffs = this.#toolSpans.filter((span) => span.handoff !== undefined && !used.has(span)).map(unconfirmedHandoffMessage);
+    const problems = capped([...missing, ...requests, ...handoffs], 0, (rest) => `and ${rest} more tool ${rest === 1 ? "call" : "calls"} that could not be checked, for the reasons above`);
+    const history = [
+      ...[...given, ...this.#unnamedHistory].map((request) => ({ seq: request.seq, message: givenHistoryMessage(request) })),
       ...this.#unconfirmedHistory().map(({ group, earlier }) => ({ seq: group.first.seq, message: unconfirmedHistoryMessage(group, earlier) })),
     ].sort((a, b) => a.seq - b.seq);
-    const handoffs = this.#toolSpans.filter((span) => span.handoff !== undefined && !used.has(span)).map(unconfirmedHandoffMessage);
-    const all = [...missing, ...requests.map((r) => r.message), ...handoffs];
-    const total = all.length + this.#unnamedHistoryCount - this.#unnamedHistory.length;
-    const shown = all.slice(0, MAX_LINK_PROBLEMS);
-    const rest = total - shown.length;
-    if (rest > 0) shown.push(`and ${rest} more tool ${rest === 1 ? "call" : "calls"} that could not be checked, for the reasons above`);
-    return shown;
+    const unlisted = this.#unnamedHistoryCount - this.#unnamedHistory.length;
+    const notes = capped(
+      history.map((h) => h.message),
+      unlisted,
+      (rest) => `and ${rest} more ${rest === 1 ? "call" : "calls"} from earlier turns taken as conversation given as input, for the reasons above`,
+    );
+    return { problems, notes };
   }
 
   /**
-   * Matches the requests (other than calls with no id repeated from an earlier turn) to tool spans: first by call id,
+   * Matches the requests (other than history calls with no id) to tool spans: first by call id,
    * then by name and order within each trace (see the rules at the top of this file).
    */
   #matchRequests(): Matching {
     const unmatched: FoundRequest[] = [];
+    const given: FoundRequest[] = [];
     const used = new Set<ToolSpanSeen>();
     const buckets = new Map<string, NameBucket>();
     for (const [callId, group] of this.#requestsById) {
       if (this.#toolCallIds.has(callId)) continue;
       const request = group.response;
-      if (request === undefined || request.name === undefined) unmatched.push(request ?? group.first);
+      if (request === undefined) given.push(group.first);
+      else if (request.name === undefined) unmatched.push(request);
       else bucketFor(buckets, request.from.traceId, request.name).withId.push(request);
     }
     for (const request of this.#unidentified) {
@@ -236,12 +258,13 @@ export class TraceLinks {
       unmatched.push(...matchInOrder(found.withId, found.spansWithoutId, leftWithoutId, used));
       unmatched.push(...matchInOrder(found.withoutId, [...found.spansUnclaimed, ...leftWithoutId], [], used));
     }
-    return { unmatched, used };
+    return { unmatched, given, used };
   }
 
   /**
-   * The groups of repeated calls with no id that are more than the calls to the same tool in earlier responses of the
-   * same trace (see rule 2 at the top of this file), each with how many such responses there are.
+   * The groups of history calls with no id that are more than the calls to the same tool in earlier responses of the
+   * same trace (see rule 2 at the top of this file), each with how many such responses there are. The extra ones are
+   * taken as given input.
    */
   #unconfirmedHistory(): { group: HistoryGroup; earlier: number }[] {
     if (this.#historyWithoutId.size === 0) return [];
@@ -363,34 +386,51 @@ function latest(request: FoundRequest): number {
   return request.from.startMs ?? Number.POSITIVE_INFINITY;
 }
 
-/** The problem for a request that matches no tool span. */
+/** The problem for a request in a response that matches no tool span. */
 function unmatchedMessage(request: FoundRequest): string {
-  const verb = request.history === true ? "repeats" : "asks for";
   const tool = request.name === undefined ? "a call to a tool with no readable name" : `a call to ${quote(request.name)}`;
-  return `${request.from.file}: span ${quote(request.from.spanId)} ${verb} ${tool} in ${request.attribute} ${unmatchedReason(request)}, so it was not counted as a tool call`;
+  return `${request.from.file}: span ${quote(request.from.spanId)} asks for ${tool} in ${request.attribute} ${unmatchedReason(request)}, so it was not counted as a tool call`;
 }
 
-/** Why a request matches no tool span, worded to follow the request. */
+/** Why a request in a response matches no tool span, worded to follow the request. */
 function unmatchedReason(request: FoundRequest): string {
   const id = request.callId === undefined ? "with no id" : `with id ${quote(request.callId)}`;
-  if (request.history === true) {
-    return request.callId === undefined ? `${id}, which no tool span or earlier response can match` : `${id}, which matches no tool span's call id`;
-  }
   if (request.name === undefined) return request.callId === undefined ? `${id}, which no tool span can match` : `${id}, which matches no tool span's call id`;
   const free = "that started no earlier than this span and is not matched to another call";
   const none = `the same trace has no ${quote(request.name)} tool span`;
   return request.callId === undefined ? `${id}, and ${none} ${free}` : `${id}, which matches no tool span's call id, and ${none} with no call id ${free}`;
 }
 
-/** The problem for a span whose input messages repeat more calls to a tool with no id than earlier responses asked for. */
+/** How a note ends for history calls that match no call of this run. */
+const GIVEN = (one: boolean): string => `so ${one ? "it was" : "they were"} taken as conversation given as input, not as ${one ? "a call" : "calls"} of this run`;
+
+/** The note for a history call with an id that no tool span or response has, or with no id and no readable name. */
+function givenHistoryMessage(request: FoundRequest): string {
+  const tool = request.name === undefined ? "a call to a tool with no readable name" : `a call to ${quote(request.name)}`;
+  const which = request.callId === undefined ? "with no id" : `with id ${quote(request.callId)}, which no tool span or model response that was read has`;
+  return `${request.from.file}: span ${quote(request.from.spanId)} repeats ${tool} in ${request.attribute} ${which}, ${GIVEN(true)}`;
+}
+
+/** The note for a span whose history repeats more calls to a tool with no id than earlier responses asked for. */
 function unconfirmedHistoryMessage(group: HistoryGroup, earlier: number): string {
   const { first, count } = group;
   const tool = quote(first.name);
   const repeats = count === 1 ? `a call to ${tool}` : `${count} calls to ${tool}`;
   const responses = earlier === 0 ? "no model response asks" : earlier === 1 ? "only 1 model response asks" : `only ${earlier} model responses ask`;
   const extra = count - earlier;
-  const outcome = count === 1 ? "it matches no call that was read" : `${extra} of them ${extra === 1 ? "matches" : "match"} no call that was read`;
-  return `${first.from.file}: span ${quote(first.from.spanId)} repeats ${repeats} in ${first.attribute} with no id, but ${responses} for ${tool} in other spans of the same trace that started no later, so ${outcome}`;
+  const outcome = count === 1 ? GIVEN(true) : `so ${extra} of them ${extra === 1 ? "was" : "were"} taken as conversation given as input, not as ${extra === 1 ? "a call" : "calls"} of this run`;
+  return `${first.from.file}: span ${quote(first.from.spanId)} repeats ${repeats} in ${first.attribute} with no id, but ${responses} for ${tool} in other spans of the same trace that started no later, ${outcome}`;
+}
+
+/**
+ * The first MAX_LINK_PROBLEMS messages, then one line from `more` for the rest: the messages past the cap and
+ * `unlisted` more that were counted but not kept.
+ */
+function capped(messages: readonly string[], unlisted: number, more: (rest: number) => string): string[] {
+  const shown = messages.slice(0, MAX_LINK_PROBLEMS);
+  const rest = messages.length + unlisted - shown.length;
+  if (rest > 0) shown.push(more(rest));
+  return shown;
 }
 
 /** The problem for a handoff span that no model request of its default tool name was matched to. */

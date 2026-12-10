@@ -1,7 +1,8 @@
 // Calls with no id that gen_ai.input.messages repeat from earlier turns (review round 9, 5.2). The OTel GenAI tool_call
 // part does not require an id, and some providers give none (Gemini function calls, some local servers). A repeat is
 // matched to the model responses of earlier spans in the same trace that asked for the same tool, and those responses
-// must still match a tool span, so a call that was asked for but never ran is still an error.
+// must still match a tool span, so a call that was asked for but never ran is still an error. A repeat that matches no
+// such response is conversation given as input (review round 10, 5.3): a note, never a call and never a trace error.
 // The spans are in the shape of the reviewer's /tmp/rev9/tr/hist-noid.jsonl and hist.jsonl.
 import { describe, expect, it } from "vitest";
 import { evaluateTrajectory } from "../src/assertions/trajectory.ts";
@@ -42,6 +43,7 @@ function span(spanId: string, name: string, attributes: Record<string, unknown>,
 }
 
 const errorsOf = (lines: string[]) => parseTraceText(lines.join("\n"), "t.jsonl").errors;
+const notesOf = (lines: string[]) => parseTraceText(lines.join("\n"), "t.jsonl").notes ?? [];
 
 async function ban(lines: string[], value: string) {
   const r = parseTraceText(lines.join("\n"), "t.jsonl");
@@ -73,21 +75,28 @@ describe("a call with no id repeated from an earlier turn", () => {
     const two = [chat("s1", 0, { asks: [SEARCH] }), tool("s2", 1), chat("s3", 2, { asks: [SEARCH] }), tool("s4", 3), chat("s5", 4, { history: [SEARCH, SEARCH] })];
     expect(errorsOf(two)).toEqual([]);
     const one = [chat("s1", 0, { asks: [SEARCH] }), tool("s2", 1), chat("s5", 4, { history: [SEARCH, SEARCH, SEARCH] })];
-    expect(errorsOf(one)).toEqual([
-      't.jsonl: span "s5" repeats 3 calls to "search" in gen_ai.input.messages with no id, but only 1 model response asks for "search" in other spans of the same trace that started no later, so 2 of them match no call that was read',
+    expect(errorsOf(one)).toEqual([]);
+    expect(notesOf(one)).toEqual([
+      't.jsonl: span "s5" repeats 3 calls to "search" in gen_ai.input.messages with no id, but only 1 model response asks for "search" in other spans of the same trace that started no later, so 2 of them were taken as conversation given as input, not as calls of this run',
     ]);
   });
 
-  it("is an error when no earlier response of the same trace asked for that tool", () => {
-    const expected = 't.jsonl: span "s3" repeats a call to "search" in gen_ai.input.messages with no id, but no model response asks for "search" in other spans of the same trace that started no later, so it matches no call that was read';
-    // Another tool asked for.
-    expect(errorsOf([chat("s1", 0, { asks: [{ name: "lookup" }] }), tool("s2", 1, "lookup"), chat("s3", 2, { history: [SEARCH] })])).toEqual([expected]);
-    // Another trace.
-    expect(errorsOf([chat("s1", 0, { asks: [SEARCH], traceId: "t0" }), tool("s2", 1, "search", undefined, "t0"), chat("s3", 2, { history: [SEARCH] })])).toEqual([expected]);
-    // A later response.
-    expect(errorsOf([chat("s3", 0, { history: [SEARCH] }), chat("s1", 1, { asks: [SEARCH] }), tool("s2", 2)])).toEqual([expected]);
-    // The same span's own response, which is this turn, not an earlier one.
-    expect(errorsOf([chat("s3", 2, { history: [SEARCH], asks: [SEARCH] }), tool("s4", 3)])).toEqual([expected]);
+  it("is taken as given input, with a note and no trace error, when no earlier response of the same trace asked for that tool", () => {
+    const expected = `t.jsonl: span "s3" repeats a call to "search" in gen_ai.input.messages with no id, but no model response asks for "search" in other spans of the same trace that started no later, ${"so it was taken as conversation given as input, not as a call of this run"}`;
+    const cases = [
+      // Another tool asked for.
+      [chat("s1", 0, { asks: [{ name: "lookup" }] }), tool("s2", 1, "lookup"), chat("s3", 2, { history: [SEARCH] })],
+      // Another trace.
+      [chat("s1", 0, { asks: [SEARCH], traceId: "t0" }), tool("s2", 1, "search", undefined, "t0"), chat("s3", 2, { history: [SEARCH] })],
+      // A later response.
+      [chat("s3", 0, { history: [SEARCH] }), chat("s1", 1, { asks: [SEARCH] }), tool("s2", 2)],
+      // The same span's own response, which is this turn, not an earlier one.
+      [chat("s3", 2, { history: [SEARCH], asks: [SEARCH] }), tool("s4", 3)],
+    ];
+    for (const lines of cases) {
+      expect(errorsOf(lines)).toEqual([]);
+      expect(notesOf(lines)).toEqual([expected]);
+    }
   });
 
   it("takes spans with no start time to be in order", () => {
@@ -102,15 +111,17 @@ describe("a call with no id repeated from an earlier turn", () => {
     expect(await ban(lines, "cancel_*")).toMatchObject({ status: "error" });
   });
 
-  it("is an error when it has no readable name", () => {
-    expect(errorsOf([chat("s1", 0, { asks: [SEARCH] }), tool("s2", 1), chat("s3", 2, { history: [{}] })])).toEqual([
-      't.jsonl: span "s3" repeats a call to a tool with no readable name in gen_ai.input.messages with no id, which no tool span or earlier response can match, so it was not counted as a tool call',
-    ]);
+  it("is taken as given input, with a note, when it has no readable name", () => {
+    const lines = [chat("s1", 0, { asks: [SEARCH] }), tool("s2", 1), chat("s3", 2, { history: [{}] })];
+    expect(errorsOf(lines)).toEqual([]);
+    expect(notesOf(lines)).toEqual([`t.jsonl: span "s3" repeats a call to a tool with no readable name in gen_ai.input.messages with no id, ${"so it was taken as conversation given as input, not as a call of this run"}`]);
   });
 
-  it(`lists at most ${MAX_LINK_PROBLEMS} repeated calls with no name, then counts the rest`, () => {
-    const errors = errorsOf([chat("s1", 0, { history: Array.from({ length: MAX_LINK_PROBLEMS + 3 }, () => ({})) })]);
-    expect(errors).toHaveLength(MAX_LINK_PROBLEMS + 1);
-    expect(errors.at(-1)).toBe("and 3 more tool calls that could not be checked, for the reasons above");
+  it(`notes at most ${MAX_LINK_PROBLEMS} repeated calls with no name, then counts the rest`, () => {
+    const lines = [chat("s1", 0, { history: Array.from({ length: MAX_LINK_PROBLEMS + 3 }, () => ({})) })];
+    expect(errorsOf(lines)).toEqual([]);
+    const notes = notesOf(lines);
+    expect(notes).toHaveLength(MAX_LINK_PROBLEMS + 1);
+    expect(notes.at(-1)).toBe("and 3 more calls from earlier turns taken as conversation given as input, for the reasons above");
   });
 });

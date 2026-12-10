@@ -198,30 +198,33 @@ describe("matching by name and order", () => {
   it("does not match a call with no id from an earlier turn to a tool span when no earlier response asked for it", async () => {
     const history = span("s3", "chat", { "gen_ai.operation.name": "chat", "gen_ai.input.messages": JSON.stringify([{ role: "assistant", parts: [{ type: "tool_call", name: "cancel_order" }] }]) }, 2);
     const { errors } = await check([GEN_AI_TOOL("s2", 1), history]);
-    expect(errors).toEqual([
-      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with no id, but no model response asks for "cancel_order" in other spans of the same trace that started no later, so it matches no call that was read',
+    expect(errors).toEqual([]);
+    expect(parseTraceText([GEN_AI_TOOL("s2", 1), history].join("\n"), "t.jsonl").notes).toEqual([
+      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with no id, but no model response asks for "cancel_order" in other spans of the same trace that started no later, so it was taken as conversation given as input, not as a call of this run',
     ]);
   });
 
   it("matches a call repeated from an earlier turn by the name match of its response", async () => {
     const history = span("s3", "chat", { "gen_ai.operation.name": "chat", "gen_ai.input.messages": JSON.stringify([{ role: "assistant", parts: [{ type: "tool_call", id: "call_1", name: "cancel_order" }] }]) }, 2);
     expect((await check([GEN_AI_CALL("s1", 0), GEN_AI_TOOL("s2", 1), history])).errors).toEqual([]);
-    expect((await check([GEN_AI_TOOL("s2", 1), history])).errors).toEqual([
-      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with id "call_1", which matches no tool span\'s call id, so it was not counted as a tool call',
+    expect((await check([GEN_AI_TOOL("s2", 1), history])).errors).toEqual([]);
+    expect(parseTraceText([GEN_AI_TOOL("s2", 1), history].join("\n"), "t.jsonl").notes).toEqual([
+      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with id "call_1", which no tool span or model response that was read has, so it was taken as conversation given as input, not as a call of this run',
     ]);
   });
 
-  it(`lists at most ${MAX_LINK_PROBLEMS} unmatched calls from earlier turns, then counts the rest`, () => {
+  it(`notes at most ${MAX_LINK_PROBLEMS} unmatched calls from earlier turns, then counts the rest`, () => {
     const parts = Array.from({ length: MAX_LINK_PROBLEMS + 3 }, (_, i) => ({ type: "tool_call", name: `lookup_${i}` }));
     const line = span("s1", "chat", { "gen_ai.operation.name": "chat", "gen_ai.input.messages": JSON.stringify([{ role: "assistant", parts }]) });
-    const { errors } = parseTraceText(line, "t.jsonl");
-    expect(errors).toHaveLength(MAX_LINK_PROBLEMS + 1);
-    expect(errors.at(-1)).toBe("and 3 more tool calls that could not be checked, for the reasons above");
+    const { errors, notes } = parseTraceText(line, "t.jsonl");
+    expect(errors).toEqual([]);
+    expect(notes).toHaveLength(MAX_LINK_PROBLEMS + 1);
+    expect(notes?.at(-1)).toBe("and 3 more calls from earlier turns taken as conversation given as input, for the reasons above");
   });
 });
 
 describe("requestedToolCalls", () => {
-  it("reads OpenInference calls in index order, with the fields it can read", () => {
+  it("reads OpenInference calls in index order, with the fields it can read, and input messages as history", () => {
     const problems: string[] = [];
     const calls = requestedToolCalls(
       {
@@ -238,6 +241,7 @@ describe("requestedToolCalls", () => {
       { attribute: "llm.output_messages.2.message.tool_calls.0", callId: "c1", name: "first" },
       { attribute: "llm.output_messages.2.message.tool_calls.1", callId: "c2" },
       { attribute: "llm.output_messages.10.message.tool_calls.0", name: "late" },
+      { attribute: "llm.input_messages.0.message.tool_calls.0", name: "history", history: true },
     ]);
     expect(problems).toEqual([]);
   });

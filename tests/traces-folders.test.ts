@@ -1,6 +1,6 @@
-// Which files a trace folder gives. A folder named in `traces:` gives its own trace files and Claude Code's subagent
-// transcripts (tests/traces-subagents.test.ts). The folder an agent writes its traces to is read with every subfolder,
-// up to MAX_TRACE_FOLDER_DEPTH levels down. Every load reads at most MAX_TRACE_FILES files; the rest are reported.
+// Which files a trace folder gives. A folder named in `traces:` and the folder an agent writes its traces to are both
+// read with every subfolder, up to MAX_TRACE_FOLDER_DEPTH levels down, except Claude Code's data folders (see also
+// tests/traces-subagents.test.ts). Every load reads at most MAX_TRACE_FILES files; the rest are reported.
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,15 +62,17 @@ describe(`at most ${MAX_TRACE_FILES} folders listed per load`, () => {
 });
 
 describe("a folder named in traces:", () => {
-  it("does not read subfolders other than Claude Code's subagents folders", async () => {
+  it("reads every subfolder, so a call in a nested file is seen", async () => {
     const dir = tmp("ms-plain-");
     mkdirSync(join(dir, "runs", "nested"), { recursive: true });
     writeFileSync(join(dir, "runs", "a.jsonl"), span("t", "1"));
-    writeFileSync(join(dir, "runs", "nested", "b.jsonl"), span("t", "2"));
+    writeFileSync(join(dir, "runs", "nested", "b.jsonl"), span("t", "2", "cancel_order"));
     mkdirSync(join(dir, "runs", "subagents"));
     writeFileSync(join(dir, "runs", "subagents", "agent-x.jsonl"), span("t", "3"));
     const r = await loadTraces(["runs"], dir);
-    expect(r.files).toEqual([join("runs", "a.jsonl"), join("runs", "subagents", "agent-x.jsonl")]);
+    expect(r.files).toEqual([join("runs", "a.jsonl"), join("runs", "nested", "b.jsonl"), join("runs", "subagents", "agent-x.jsonl")]);
+    expect(r.errors).toEqual([]);
+    expect(r.traces[0]?.spans.map((s) => s.tool?.name ?? s.name)).toContain("cancel_order");
   });
 });
 

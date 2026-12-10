@@ -56,12 +56,10 @@ describe("Claude Code: tool_use blocks on lines that are not model calls", () =>
       const r = parseTraceText(text, "t.jsonl");
       expect(r.errors).toEqual([`t.jsonl:2: ${what} holds 1 tool_use block, which only a model call should have, so it was counted as a tool call that may not have run`]);
       const all = r.traces.flatMap((t) => t.spans);
-      expect(all.map((s) => [s.kind, s.tool?.name ?? s.id])).toEqual([
-        ["llm", "msg_1"],
-        ["tool", "lookup"],
-        ["tool", "cancel_order"],
-      ]);
-      expect(all[2]?.parentId).toBeUndefined();
+      // An API error line also gives an errored span, for no-error-unhandled.
+      const apiErrorSpan = label === "isApiErrorMessage" ? [["other", "api-error:err"]] : [];
+      expect(all.map((s) => [s.kind, s.tool?.name ?? s.id])).toEqual([["llm", "msg_1"], ["tool", "lookup"], ...apiErrorSpan, ["tool", "cancel_order"]]);
+      expect(all.find((s) => s.tool?.name === "cancel_order")?.parentId).toBeUndefined();
     });
 
     it(`${label}: tool-not-called cancel_order fails with a warning, never passes`, async () => {
@@ -89,7 +87,7 @@ describe("Claude Code: tool_use blocks on lines that are not model calls", () =>
     expect(parseTraceText(line, "t.jsonl").errors).toEqual(['t.jsonl:1: a "<synthetic>" line holds 2 tool_use blocks, which only a model call should have, so they were counted as tool calls that may not have run']);
   });
 
-  it("still skips such lines with no tool_use block, or with no message, without a problem", () => {
+  it("still skips such lines with no tool_use block, or with no message, without a problem, but keeps API errors as errored spans", () => {
     const lines = [
       JSON.stringify({ ...SESSION, message: { model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] } }),
       JSON.stringify({ ...SESSION, isApiErrorMessage: true }),
@@ -97,7 +95,10 @@ describe("Claude Code: tool_use blocks on lines that are not model calls", () =>
     ];
     const r = parseTraceText(lines.join("\n"), "t.jsonl");
     expect(r.errors).toEqual([]);
-    expect(r.traces.flatMap((t) => t.spans)).toEqual([]);
+    expect(r.traces.flatMap((t) => t.spans).map((s) => [s.kind, s.name, s.error])).toEqual([
+      ["other", "api_error", "API error"],
+      ["other", "api_error", "API Error: 529"],
+    ]);
   });
 });
 
