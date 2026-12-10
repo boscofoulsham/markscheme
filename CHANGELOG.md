@@ -28,7 +28,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - Calls repeated in input messages (seeded conversation history) are never counted and never make a check an error.
   - A folder in `traces:` is read with its subfolders, skipping only Claude Code's data folders.
   - `no-error-unhandled` fails a run whose agent span failed, or that ended on a Claude Code API error.
-  - `no-error-unhandled` does not count a model call inside a tool that started before the error ended, such as a sub-agent run as a parallel tool.
+  - `no-error-unhandled` does not count a model call inside a tool or agent span that started before the error ended, such as a sub-agent run as a parallel tool or a second agent run in parallel.
 - **Secrets**
   - One rule set decides what the agent does not see and what is redacted.
   - Many more credential names, token formats and value shapes are caught.

@@ -147,3 +147,26 @@ describe("real runs with a sub-agent inside a parallel tool", () => {
     expect((await verdictFor("ai-sdk-otel-subagent-recovered.jsonl")).status).toBe("pass");
   });
 });
+
+// Real runs from the round 17 reviewer: two generateText agents under one parent span. In "parallel-agents" agent A
+// stops on a failed tool while agent B, started before the error, calls its model again later: B did not see the
+// error, so the run fails. "parallel-agents-aggregated" ends with an aggregator call after both, which passes.
+// "sequential-agents" runs the second agent after the first one's error, in the same millisecond, which passes.
+describe("real runs with two agents in one trace", () => {
+  const verdictFor = async (name: string) => {
+    const p = parseTraceText(readFileSync(join(import.meta.dirname, "fixtures", "traces", name), "utf8"), name);
+    return evaluateTrajectory({ type: "no-error-unhandled" }, { caseId: "c", index: 0, output: "", exitCode: null, traces: p.traces, traceErrors: p.errors });
+  };
+
+  it("fails when only an agent that started before the error calls its model later", async () => {
+    expect((await verdictFor("ai-sdk-otel-parallel-agents.jsonl")).status).toBe("fail");
+  });
+
+  it("passes when an aggregator call follows both agents", async () => {
+    expect((await verdictFor("ai-sdk-otel-parallel-agents-aggregated.jsonl")).status).toBe("pass");
+  });
+
+  it("passes a sequential pipeline whose next agent starts in the millisecond the error ended", async () => {
+    expect((await verdictFor("ai-sdk-otel-sequential-agents.jsonl")).status).toBe("pass");
+  });
+});

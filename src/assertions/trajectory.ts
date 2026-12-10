@@ -746,7 +746,11 @@ function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; ind
   let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
   while (parent !== undefined && !seen.has(parent.id)) {
     seen.add(parent.id);
-    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !toolStartsAfterEnd({ span: parent, index: indexById.get(parent.id) ?? 0 }, failed)) return true;
+    const at = { span: parent, index: indexById.get(parent.id) ?? 0 };
+    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !toolStartsAfterEnd(at, failed)) return true;
+    // An agent running beside the failed span's own agent (two agents in parallel in one trace) got its input before
+    // the error too. A tie goes by trace order: code may start the next agent in the millisecond the error ended.
+    if (parent.kind === "agent" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd(at, failed)) return true;
     parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
   }
   return false;

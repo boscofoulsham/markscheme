@@ -75,3 +75,23 @@ describe("the time rules of no-error-unhandled", () => {
     expect(isoToMs("2026-12-10 10:00:00.123456+00:00")! - isoToMs("2026-12-10 10:00:00.123+00:00")!).toBeCloseTo(0.456, 3);
   });
 });
+
+describe("the sub-agent tool rule's other time branches (review round 17, nit 7.1)", () => {
+  it("uses microseconds when neither time is a whole millisecond: a tool started 0.1 ms after the error ended can hold the handler", async () => {
+    const lines = [
+      span("x1", null, "execute_tool cancel_booking", 1_200, 1_300, failed),
+      span("x2", null, "execute_tool retry", 1_400, 2_900),
+      span("c2", "x2", "chat m", 1_500, 2_500),
+    ];
+    expect((await check(lines)).status).toBe("pass");
+  });
+
+  it("uses the trace order when a tool has no times", async () => {
+    const noTimes = (id: string, parent: string | null, name: string) => JSON.stringify({ ...JSON.parse(span(id, parent, name, 0, 0)), start_time_unix_nano: undefined, end_time_unix_nano: undefined });
+    const before = [noTimes("x2", null, "execute_tool summarise"), noTimes("c2", "x2", "chat m"), noTimes("x1", null, "execute_tool cancel_booking").replace('"attributes"', '"status":{"code":2,"message":"boom"},"attributes"')];
+    expect((await check(before)).status).toBe("fail");
+    const after = [noTimes("x1", null, "execute_tool cancel_booking").replace('"attributes"', '"status":{"code":2,"message":"boom"},"attributes"'), noTimes("x2", null, "execute_tool retry"), noTimes("c2", "x2", "chat m")];
+    expect((await check(after)).status).toBe("pass");
+  });
+});
+
