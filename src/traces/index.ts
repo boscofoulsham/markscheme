@@ -129,11 +129,11 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   };
   let dropped = 0;
   const keep = (parsed: ParsedSpan, format: SpanCopy["format"]): void => {
-    const { requestedCalls, unreadArgs, ...rest } = parsed;
+    const { requestedCalls, unreadArgs, handoffTo, ...rest } = parsed;
     const item: SpanCopy = { ...rest, format };
     if (!deduper.admit(item)) return;
     if (unreadArgs !== undefined) argNotes.add(unreadArgsNote(label, item.span, unreadArgs));
-    if (item.span.tool !== undefined) links.sawToolSpan(toolSpanSeen(item, item.span.tool));
+    if (item.span.tool !== undefined) links.sawToolSpan(toolSpanSeen(item, item.span.tool, label, handoffTo));
     if (requestedCalls !== undefined) links.expectToolSpans({ file: label, traceId: item.traceId, spanId: item.span.id, startMs: item.span.startMs }, requestedCalls);
     if (items.length < MAX_SPANS_PER_FILE) items.push(item);
     else dropped++;
@@ -172,10 +172,11 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   return parsed;
 }
 
-/** A tool span (whose tool is `tool`) as links.ts matches it. */
-function toolSpanSeen(item: SpanCopy, tool: NonNullable<TraceSpan["tool"]>): ToolSpanSeen {
+/** A tool span (whose tool is `tool`, read from `file`) as links.ts matches it. `handoffTo` is set for an openai-agents handoff. */
+function toolSpanSeen(item: SpanCopy, tool: NonNullable<TraceSpan["tool"]>, file: string, handoffTo: string | undefined): ToolSpanSeen {
   const seen: ToolSpanSeen = { traceId: item.traceId, name: tool.name, startMs: item.span.startMs };
   if (tool.callId !== undefined) seen.callId = tool.callId;
+  if (handoffTo !== undefined) seen.handoff = { file, spanId: item.span.id, toAgent: handoffTo };
   return seen;
 }
 

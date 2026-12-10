@@ -22,6 +22,14 @@
 //   _infer_tool_parameters), openinference-instrumentation-openai-agents _processor.py
 //   (_get_attributes_from_function_span_data), and openinference-instrumentation-ag2 _wrappers.py
 //   (_ToolWrapper._attributes).
+//   openinference-instrumentation-openai-agents writes an openai-agents handoff as a TOOL span with no tool.name and no
+//   call id: the span is named "handoff to <to_agent>", input.value is from_agent and output.value to_agent
+//   (_processor.py: _get_span_kind maps HandoffSpanData to TOOL, _get_span_name, and on_span_end). The model asked
+//   for the handoff as a call to a tool that openai-agents names transfer_to_<agent name>, made safe for function
+//   calling (agents/handoffs/__init__.py: Handoff.default_tool_name; agents/util/_transforms.py:
+//   transform_string_function_style), unless the app set tool_name_override. The instrumentation leaves that name out
+//   on purpose, since an override would not match a rebuilt one. So such a span counts as a call to the default name
+//   (see openAiAgentsHandoff), and links.ts requires a model request of that name to confirm it.
 // - OpenLLMetry (Traceloop): llm.request.type chat or completion is an LLM call, embedding or rerank an other span;
 //   traceloop.span.kind tool is a tool call named by traceloop.entity.name, agent and workflow are agent spans and task
 //   an other span. unknown gives no kind. Source: opentelemetry-semantic-conventions-ai (semconv_ai) and the
@@ -139,7 +147,7 @@ export function readArgsFrom(attrs: JsonRecord, sources: readonly ArgsSource[]):
 export const GEN_AI_TOOL_KEYS: ToolKeys = { name: "gen_ai.tool.name", ids: ["gen_ai.tool.call.id"], args: [{ key: "gen_ai.tool.call.arguments", read: genAiArguments }], result: "gen_ai.tool.call.result" };
 
 const VERCEL_TOOL_KEYS: ToolKeys = { name: "ai.toolCall.name", ids: ["ai.toolCall.id"], args: [{ key: "ai.toolCall.args", read: recorded }], result: "ai.toolCall.result" };
-const OPENINFERENCE_TOOL_KEYS: ToolKeys = {
+export const OPENINFERENCE_TOOL_KEYS: ToolKeys = {
   name: "tool.name",
   ids: ["tool_call.id", "tool.id"],
   args: [
@@ -148,6 +156,35 @@ const OPENINFERENCE_TOOL_KEYS: ToolKeys = {
   ],
   result: "output.value",
 };
+/** An openai-agents handoff read from its OpenInference TOOL span: the agent it moved to and the tool name it counts as. */
+export interface Handoff {
+  toAgent: string;
+  toolName: string;
+}
+
+/** The name openinference-instrumentation-openai-agents gives a handoff span whose target agent is known. Group 1 is the agent. */
+const HANDOFF_SPAN_NAME = /^handoff to (.+)$/s;
+
+/**
+ * An openai-agents handoff, from a span named "handoff to <agent>" whose output.value is that same agent, or undefined
+ * for any other span. Call it only for an OpenInference TOOL span with no tool name (see the source notes above).
+ */
+export function openAiAgentsHandoff(attrs: JsonRecord, spanName: string | undefined): Handoff | undefined {
+  const toAgent = spanName === undefined ? undefined : HANDOFF_SPAN_NAME.exec(spanName)?.[1];
+  if (toAgent === undefined || attrs["output.value"] !== toAgent) return undefined;
+  return { toAgent, toolName: defaultHandoffToolName(toAgent) };
+}
+
+/**
+ * The tool name openai-agents gives a handoff to an agent when the app sets none: "transfer_to_" and the agent name,
+ * with every character other than an ASCII letter, digit or underscore made "_", then in lower case
+ * (Handoff.default_tool_name and transform_string_function_style). The u flag makes a character outside the Basic
+ * Multilingual Plane one "_", as Python's re does.
+ */
+export function defaultHandoffToolName(agentName: string): string {
+  return `transfer_to_${agentName}`.replace(/[^A-Za-z0-9_]/gu, "_").toLowerCase();
+}
+
 const TRACELOOP_TOOL_KEYS: ToolKeys = { name: "traceloop.entity.name", ids: [], args: [{ key: "traceloop.entity.input", read: traceloopInput }] };
 
 /** One convention's reading of a span: the kind, what gave it (worded for a message), and for a tool call its keys. */

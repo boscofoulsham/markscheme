@@ -70,10 +70,14 @@ describe("real OpenInference exports", () => {
     const r = parseTraceText(text, "t.jsonl");
     expect(tools(text)).toEqual([
       { name: "search", args: { query: "refund policy", limit: 2 }, result: "ok" },
-      // A handoff is a TOOL span with no tool.name and the agent names as plain input and output.
-      { name: "(unnamed tool)", result: "billing" },
+      // A handoff is a TOOL span with no tool.name and the agent names as plain input and output. It counts as a call to
+      // the tool name openai-agents gives a handoff by default.
+      { name: "transfer_to_billing", result: "billing" },
     ]);
-    expect(r.errors).toEqual(['t.jsonl:2: tool call "a0809847da9a3c8c" has no readable tool name (tool.name is missing), so it was counted as a call to an unnamed tool']);
+    // This export has no model span, so no request confirms that name (see traces-handoffs.test.ts for a full run).
+    expect(r.errors).toEqual([
+      't.jsonl: span "a0809847da9a3c8c" is an openai-agents handoff to "billing", counted as a call to "transfer_to_billing" (the tool name openai-agents gives it by default), but no model request for "transfer_to_billing" in the same trace was matched to it, so the tool the model called is not known (an app can give a handoff tool another name)',
+    ]);
     expect(r.notes).toBeUndefined();
   });
 
