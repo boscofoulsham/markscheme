@@ -232,7 +232,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: node src/cli.ts copy README.md docs/DESIGN.md docs/loops.md docs/judges.md docs/synth.md docs/memory-pack.md docs/pages.md docs/axial-coding.md examples/calibration/README.md examples/synth/recorded/README.md examples/review/recorded/README.md examples/review/recorded-coded/README.md --config docs/copy.yml --out .markscheme/copy
+      - run: node src/cli.ts copy README.md CHANGELOG.md docs/DESIGN.md docs/loops.md docs/judges.md docs/synth.md docs/memory-pack.md docs/pages.md docs/axial-coding.md examples/calibration/README.md examples/synth/recorded/README.md examples/review/recorded/README.md examples/review/recorded-coded/README.md --config docs/copy.yml --out .markscheme/copy
 
   style:
     name: No em dashes

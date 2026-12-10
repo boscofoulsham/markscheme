@@ -53,7 +53,7 @@ Warnings:
 - TPR and TNR of 1.00 on 40 test items: check the labels and the verdicts were produced independently
 ```
 
-(abridged: a note about ignored train verdicts, the few-shot line, the second warning and the "Wrote" line are left out.) The same judge with the facts taken out of the rubric:
+(abridged: a note about ignored train verdicts, the few-shot line, the last three warnings and the "Wrote" line are left out.) The same judge with the facts taken out of the rubric:
 
 ```text
 $ node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out .markscheme/calibration-ungrounded.json

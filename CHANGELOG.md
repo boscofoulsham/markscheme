@@ -1,0 +1,54 @@
+# Changelog
+
+Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`: the `v2` tag moves to each v2 release, and `v1` stays where it is.
+
+## 2.1.1
+
+Fixes found by repeated independent reviews. No config or results format changes; a few rules are stricter, as noted.
+
+- **rejudge**
+  - Takes the lower of the stored and recomputed result for every check, and refuses results that do not match the suite file.
+  - Works out usage again from the trace files.
+  - Reads a case's own `traces:` paths again from the suite file, including paths outside the suite folder and under `~`.
+  - Needs `--repeat` when the run had one.
+  - Removes `score.json`, `summary.md` and `report.html` from `--out` before anything else.
+  - Honest outputs with `***` or `****` in them keep their scores.
+- **compare**
+  - Under `--fail-on-regression significant` or `any`, the gate now fails when the candidate skipped judged checks the baseline judged (use `--allow-skipped` to accept that).
+  - It also fails when a case the baseline scored has no score in the candidate, for example because its checks now have weight 0 (use `--allow-missing`).
+  - `any` judges only the cases both runs share, so added cases cannot hide a drop.
+- **Traces**
+  - Reads Claude Code subagent transcripts, session folders and continued sessions.
+  - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
+  - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
+  - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
+- **Secrets**
+  - One rule set decides what the agent does not see and what is redacted.
+  - Many more credential names, token formats and value shapes are caught.
+  - Placeholders, settings, code and ordinary prose are left alone.
+  - The judge sees the redacted output in `run` too.
+  - A stderr line names the variables kept from the agent.
+- **Runner**
+  - A command that leaves a background process running is no longer reported as timed out.
+  - Background processes are stopped when the command exits.
+- **Action and templates**
+  - The artefact carries the agent's trace files to the judge job.
+  - Rejudge gets the run's `repeat`.
+  - A comparison is not run, and no badge is published, after a refused rejudge.
+  - CI runs the three-job template end to end and tests Node 22.18.0.
+- **CLI**
+  - Clearer messages: `DEFERRED` for deferred runs, the first error under the headline, "did you mean" for a mistyped assertion type, and the key to set for a judge that cannot run.
+
+## 2.1.0
+
+Pages report publishing, judge escalation, repeated cases in compare, and the self-eval suite. See the README.
+
+## 2.0.0
+
+Calibrated judges with a CI gate, trajectory checks on real traces, reliability over repeated runs, regression comparison, and the three-job action template.
+
+## Releasing
+
+1. Merge the release branch into `main` once CI is green.
+2. Create the release `vX.Y.Z` on GitHub from `main`.
+3. Move `v2` to the same commit: delete the `v2` release and tag, then create them again at the new commit. Never move `v1`, and never move a `vX.Y.Z` tag.
