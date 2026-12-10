@@ -70,6 +70,16 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // (SEED_PHRASE, SEEDPHRASE), a recovery phrase and a wallet seed (WALLET_SEED). SEED alone stays visible, as it is
   // most often a random seed (RANDOM_SEED=42).
   /(^|_)(MNEMONIC|SEED_?PHRASE|RECOVERY_?PHRASE|WALLET_?SEED)(?=_|\d|$)/i,
+  // The seed of a one-time password generator (TOTP_SEED, HOTP_SEED, OTP_SEED, MFA_SEED), which makes every code.
+  // TOTP_SECRET and OTP_SECRET already match through SECRET.
+  /(^|_)(T|H)?OTP_?SEED(?=_|\d|$)|(^|_)MFA_?SEED(?=_|\d|$)/i,
+  // Code signing bundles, which hold a private key: a Java or Android keystore (ANDROID_KEYSTORE_BASE64,
+  // RELEASE_KEYSTORE), a PKCS #12 file (SIGNING_P12, CERT_PFX_BASE64), electron-builder's CSC_LINK and WIN_CSC_LINK
+  // (a .p12 or .pfx as base64, a link or a path), and a certificate given as base64 or PKCS #12
+  // (BUILD_CERTIFICATE_BASE64, the name GitHub's docs use for an Apple signing .p12). A certificate alone is public,
+  // but in a variable as base64 it is most often such a bundle, with its private key. PEM certificates (TLS_CERT,
+  // CA_CERTIFICATE) stay public material.
+  /(^|_)KEYSTORE|(^|_)(P12|PFX)(?=_|$)|(^|_)CSC_LINK$|(^|_)CERT(IFICATE)?_(BASE64|B64|P12|PFX)(?=_|$)/i,
 ];
 
 /**
@@ -198,13 +208,14 @@ function looksLikeName(value: string): boolean {
  * parameter or a secret JSON field) looks like a credential rather than a placeholder, code or prose. It must have
  * MIN_SECRET_LENGTH or more characters, no space, bracket, "<", ">" or backtick, and not be a PLACEHOLDER. And it must
  * have a digit, or both small and capital letters in a pattern that is not a name in code. It must not be an ISO
- * date or time, or a file path (looksLikePath). So "Bearer <token>", "$TOKEN", "YOUR_API_KEY", "required", "at least
- * 12 characters", "authHeader", "2026-12-10" and "/home/user/project1" are kept, and "hunter2hunter2",
+ * date or time, numbers joined by dots (DOTTED_NUMBERS) or a file path (looksLikePath). So "Bearer <token>", "$TOKEN",
+ * "YOUR_API_KEY", "required", "at least 12 characters", "authHeader", "2026-12-10", "1.3.6.1.5.5.7.3.1" and
+ * "/home/user/project1" are kept, and "hunter2hunter2",
  * "k-0123456789" and "dXNlcjpwYXNz" (base64) are credentials.
  */
 export function looksLikeCredential(value: string): boolean {
   if (value.length < MIN_SECRET_LENGTH || NOT_IN_CREDENTIAL.test(value) || PLACEHOLDER.test(value)) return false;
-  if (ISO_DATE_OR_TIME.test(decodePercent(value)) || looksLikePath(value)) return false;
+  if (ISO_DATE_OR_TIME.test(decodePercent(value)) || DOTTED_NUMBERS.test(value) || looksLikePath(value)) return false;
   if (/\d/.test(value)) return true;
   return /[a-z]/.test(value) && /[A-Z]/.test(value) && !looksLikeName(value);
 }
@@ -214,6 +225,12 @@ export function looksLikeCredential(value: string): boolean {
  * 2026-12-10T09:30:00Z, 09:30:00.5+01:00. A query string writes ":" as %3A, so the value is tested percent-decoded.
  */
 const ISO_DATE_OR_TIME = /^(?:\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)?|\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)(?:Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+
+/**
+ * Numbers joined by dots: an object identifier (SERVER_AUTH = '1.3.6.1.5.5.7.3.1' in Python's ssl.py), a version or
+ * an IPv4 address.
+ */
+const DOTTED_NUMBERS = /^\d+(?:\.\d+)+$/;
 
 /** The start of a file path: "/", "~/", "./", "../" or a Windows drive ("C:\" or "C:/"). Group 1 is the rest. */
 const PATH_START = /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])(.*)$/s;
@@ -252,8 +269,11 @@ interface ValueRule {
   accepts: (secret: string, before: string, after: string) => boolean;
 }
 
-/** How much of the text after a secret the rules look at: enough for a quote, a bracket or an operator. */
-const AFTER_LENGTH = 16;
+/**
+ * How much of the text after a secret the rules look at: enough for a quote, a bracket, an operator or the END line
+ * of a private key.
+ */
+const AFTER_LENGTH = 80;
 
 /** The end of `before` when the value starts a quoted string: "=" or ":", optional spaces or a scheme, and a quote. */
 const OPENING_QUOTE = /[:=]\s*(['"])[^'"]*$/;
@@ -326,6 +346,155 @@ const CONFIG_SECRET_KEYS =
   "password|passwd|secret|client_?secret|secret_?key|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
 
 /**
+ * One word of prose or a name: capitals, then small letters, then digits, each part optional (Input, TCP, and,
+ * IPv4, amd64, Dockerfile2). Random base64 or token characters seldom have this order.
+ */
+const WORD_PIECE = /^[A-Z]*[a-z]*\d*$/;
+
+/**
+ * True when every piece of a value between "/", "+", ".", "_", "~" and "-" is a WORD_PIECE, as in Input/Output,
+ * TCP/IP, and/or, read/write, i386/amd64 and arithmetic+algebra. An empty piece ("a//b") is not a word.
+ */
+function writtenAsWords(value: string): boolean {
+  return value
+    .replace(/=+$/, "")
+    .split(/[/+._~-]/)
+    .every((piece) => piece !== "" && WORD_PIECE.test(piece));
+}
+
+/**
+ * True when a bare Bearer credential is not a PLACEHOLDER and not words joined by "/" or "+" ("Bearer
+ * token/credential pairs"). The rule's pattern already asks for 16 or more characters with a digit, "+", "/" or "=".
+ */
+function isBearerCredential(secret: string): boolean {
+  return notPlaceholder(secret) && !(/[/+]/.test(secret) && writtenAsWords(secret));
+}
+
+/** Standard base64 with optional "=" padding. */
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+/**
+ * True when text has no control character and no replacement character (what invalid UTF-8 decodes to), as a
+ * "user:password" login has none.
+ */
+function isPrintable(text: string): boolean {
+  return [...text].every((ch) => ch >= " " && ch !== "\u007f" && ch !== "\ufffd");
+}
+
+/** True when a value has the length of base64 with its "=" padding: a multiple of 4. */
+function hasBase64Length(value: string): boolean {
+  return value.length % 4 === 0;
+}
+
+/** True when a value is base64 of a "user:password" login (RFC 7617): it decodes to text with a ":" and no control character. */
+function decodesToLogin(value: string): boolean {
+  const unpadded = value.replace(/=+$/, "");
+  if (!BASE64.test(value) || unpadded.length % 4 === 1 || (value.endsWith("=") && value.length % 4 !== 0)) return false;
+  const decoded = Buffer.from(value, "base64").toString("utf8");
+  return decoded.includes(":") && isPrintable(decoded);
+}
+
+/**
+ * True when a bare Basic credential is real rather than prose ("Basic Input/Output System"): it is not a PLACEHOLDER
+ * and not written as words (writtenAsWords: Input/Output, TCP/IP, and/or, Dockerfile2), and it decodes to a
+ * "user:password" login, or it has the length of base64 (hasBase64Length) and a digit, "+", "/" or "=".
+ */
+function isBasicCredential(secret: string): boolean {
+  if (PLACEHOLDER.test(secret) || writtenAsWords(secret)) return false;
+  return decodesToLogin(secret) || (hasBase64Length(secret) && /[\d+/=]/.test(secret));
+}
+
+/** A line break in a private key: a real one, or "\n" written out, as in a JSON string or a .env file. */
+const KEY_LINE_BREAK = /\r?\n|(?:\\r)?\\n/;
+/** KEY_LINE_BREAK as a group, for the private key rules. */
+const KEY_BREAK = `(?:${KEY_LINE_BREAK.source})`;
+/** The end of a whole line: a line break, a "\" that may start one written out, or the end of the text. */
+const LINE_ENDS = "(?![^\\r\\n\\\\])";
+/** One line of a key body: base64 characters only. */
+const KEY_BODY_LINE = /^[A-Za-z0-9+/=]+$/;
+/** A header line of a PEM or OpenPGP block: Proc-Type: 4,ENCRYPTED, DEK-Info: ..., Version: GnuPG v2, Comment: ... */
+const ARMOUR_HEADER = /^[A-Za-z][A-Za-z0-9-]*:(?:[ \t].*)?$/;
+
+/**
+ * True when the text between a private key's BEGIN and END lines is a key body: lines of base64 (KEY_BODY_LINE),
+ * header lines (ARMOUR_HEADER) and blank lines, with MIN_SECRET_LENGTH or more base64 characters. "..." or "<your
+ * key>" in docs is not a body.
+ */
+function isKeyBody(body: string): boolean {
+  let base64Length = 0;
+  for (const line of body.split(KEY_LINE_BREAK).map((l) => l.trim())) {
+    if (KEY_BODY_LINE.test(line)) base64Length += line.length;
+    else if (line !== "" && !ARMOUR_HEADER.test(line)) return false;
+  }
+  return base64Length >= MIN_SECRET_LENGTH;
+}
+
+/** The kind of key a BEGIN or END line names: RSA PRIVATE KEY, PRIVATE KEY, PGP PRIVATE KEY BLOCK. */
+const KEY_KIND = "[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?";
+/** A BEGIN line at the start of the text, and an END line, with the kind of key in group 1. */
+const BEGIN_KIND = new RegExp(`^-----BEGIN (${KEY_KIND})-----`, "i");
+const END_KIND = new RegExp(`^-----END (${KEY_KIND})-----`, "i");
+
+/**
+ * True when the text between a private key's BEGIN line (`before`) and the END line that `after` starts with is a
+ * key body (isKeyBody), and the END line names the same kind of key.
+ */
+function isPrivateKeyBlock(body: string, before: string, after: string): boolean {
+  const begin = BEGIN_KIND.exec(before)?.[1];
+  const end = END_KIND.exec(after)?.[1];
+  return begin !== undefined && begin.toUpperCase() === end?.toUpperCase() && isKeyBody(body);
+}
+
+/** The start of an END line, after an optional line break. */
+const END_LINE_NEXT = new RegExp(`^${KEY_BREAK}?-----END `);
+
+/**
+ * True when base64 lines that follow a private key's BEGIN line have no END line after them (a key cut short, as
+ * `head -5 id_rsa` prints it). A whole block is left to isPrivateKeyBlock, which also checks its END line.
+ */
+function isKeyWithoutEnd(_body: string, _before: string, after: string): boolean {
+  return !END_LINE_NEXT.test(after);
+}
+
+/**
+ * The parts of a connection string whose value is a secret, in any letter case: Password and Pwd (ADO.NET, ODBC),
+ * AccountKey (Azure Storage) and SharedAccessKey (Azure Service Bus and Event Hubs).
+ */
+const CONNECTION_SECRET_KEYS = "password|pwd|account_?key|shared_?access_?key";
+
+/**
+ * True when a connection string part (Password=...) is one: a ";" comes before its name or straight after its value,
+ * so `PWD=/home/user` in `env` output is not taken for one. The value must be a credential literal.
+ */
+function isConnectionStringSecret(secret: string, before: string, after: string): boolean {
+  return (before.startsWith(";") || after.startsWith(";")) && isCredentialLiteral(secret, before, after);
+}
+
+/** The key of a KEY=value command line option, as `before` ends with it (--from-literal=password=). */
+const OPTION_KEY = /([\w.-]+)=$/;
+/** A variable name in capitals, as --build-arg and --set give them (NPM_TOKEN). */
+const CAPITALS_NAME = /^[A-Z][A-Z0-9_]*$/;
+/**
+ * Last words of a lower-case or camelCase option key that holds a secret: password, rootPassword, db-password,
+ * api.token, client_secret. A bare "secret" is not on the list, because a chart's existingSecret or secret names a
+ * Kubernetes Secret rather than holding one.
+ */
+const OPTION_SECRET_WORDS = /(^|_)(password|passwd|pwd|passphrase|token|api_?key|secret_?key|access_?key|private_?key|client_?secret)$/i;
+
+/**
+ * True when a KEY=value command line option sets a secret to a credential literal. A key in capitals must be a name
+ * whose whole value is a secret (redactsWholeValue: NPM_TOKEN, not TOKEN_URL). Any other key must end in one of
+ * OPTION_SECRET_WORDS, after its last "." and with "-" and camelCase read as "_" (auth.rootPassword, db-password, not
+ * username or auth.existingSecret).
+ */
+function setsSecretOption(secret: string, before: string, after: string): boolean {
+  const key = OPTION_KEY.exec(before)?.[1];
+  if (key === undefined || !isCredentialLiteral(secret, before, after)) return false;
+  if (CAPITALS_NAME.test(key)) return redactsWholeValue(key, secret);
+  const lastWord = (key.split(".").pop() as string).replace(/([a-z0-9])([A-Z])/g, "$1_$2").replaceAll("-", "_");
+  return OPTION_SECRET_WORDS.test(lastWord);
+}
+
+/**
  * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
  * whatever its name. In every value and every string markscheme writes, each secret found (group 2) becomes "***" and
  * the context before it (group 1) is kept.
@@ -369,17 +538,49 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     pattern: new RegExp(`((?:^|[\\s,;?&='"{(])(?:${CREDENTIAL_HEADER_NAMES.source})['"]?\\s*[:=]\\s*['"]?)(${CREDENTIAL_CHARS})`, "gi"),
     accepts: isCredentialLiteral,
   },
-  // A bare Bearer or Basic credential, such as a variable set to "Bearer eyJ...". So that prose ("Bearer of bad news",
-  // "Basic information") is kept, the credential must have a digit, "+", "/" or "=", and be 16 or more token
-  // characters after Bearer or 12 or more base64 characters after Basic. A PLACEHOLDER is kept.
-  { pattern: /((?<![a-z0-9])bearer(?:\s+|%20))((?=[\w.~+/-]*[\d+/=])[\w.~+/-]{16,}=*)/gi, accepts: notPlaceholder },
-  { pattern: /((?<![a-z0-9])basic(?:\s+|%20))((?=[a-z0-9+/]*[\d+/=])[a-z0-9+/]{12,}=*)/gi, accepts: notPlaceholder },
+  // A bare Bearer credential, such as a variable set to "Bearer eyJ...": 16 or more token characters with a digit,
+  // "+", "/" or "=", so "Bearer of bad news" is kept. Words joined by "/" or "+" and a PLACEHOLDER are kept
+  // (isBearerCredential).
+  { pattern: /((?<![a-z0-9])bearer(?:\s+|%20))((?=[\w.~+/-]*[\d+/=])[\w.~+/-]{16,}=*)/gi, accepts: isBearerCredential },
+  // A bare Basic credential: 12 or more base64 characters, not written as words, that decode to "user:password" or
+  // have the length of base64 and a digit, "+", "/" or "=" (isBasicCredential). So "Basic information" and "Basic
+  // Input/Output System" are kept.
+  { pattern: /((?<![a-z0-9])basic(?:\s+|%20))([a-z0-9+/]{12,}={0,2})/gi, accepts: isBasicCredential },
+  // A connection string part that holds a secret (CONNECTION_SECRET_KEYS), next to a ";":
+  // "Server=db;User ID=sa;Password=...;", "...;AccountKey=...;EndpointSuffix=...". Only the value is redacted.
+  {
+    pattern: new RegExp(`((?:^|;[ \\t]*|[\\s'"])(?:${CONNECTION_SECRET_KEYS})[ \\t]*=[ \\t]*)(${CREDENTIAL_CHARS})`, "gi"),
+    accepts: isConnectionStringSecret,
+  },
+  // A KEY=value command line option that sets a secret (setsSecretOption): kubectl's --from-literal=password=...,
+  // Helm's --set auth.password=... and --set-string, and docker build --build-arg NPM_TOKEN=.... Only the value is
+  // redacted.
+  {
+    pattern: new RegExp(`((?:^|\\s)--(?:from-literal|set-string|set|build-arg)[= ]['"]?[\\w.-]+=)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: setsSecretOption,
+  },
   // A token in a known format (TOKEN_SHAPES). It must start a run of letters, digits, "_" and "-". The whole token
   // is the secret, unless it is a PLACEHOLDER such as a GitHub prefix followed by x's.
   { pattern: new RegExp(`(?<![\\w-])()(${TOKEN_SHAPES.map((shape) => shape.source).join("|")})`, "g"), accepts: notPlaceholder },
   // A PEM private key ("-----BEGIN RSA PRIVATE KEY-----" and the like) or an OpenPGP private key block ("-----BEGIN
-  // PGP PRIVATE KEY BLOCK-----"). The secret is everything up to the next "-----".
-  { pattern: /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----)((?:[^-]|-(?!----))+)/gi, accepts: always },
+  // PGP PRIVATE KEY BLOCK-----"): a BEGIN line, a body of base64 lines with optional headers, and the END line of the
+  // same kind (isPrivateKeyBlock). The secret is the body. A BEGIN line that code or docs mention, with no body or no
+  // END line after it, is kept, and so is the text after it.
+  {
+    pattern: new RegExp(`(-----BEGIN ${KEY_KIND}-----)((?:[^-]|-(?!----))+)(?=-----END ${KEY_KIND}-----)`, "gi"),
+    accepts: isPrivateKeyBlock,
+  },
+  // A private key cut short, as `head -5 id_rsa` prints it: a BEGIN line, optional header lines, a line break and an
+  // optional blank line, then whole lines of base64, the first of 40 or more characters, with no END line after them
+  // (isKeyWithoutEnd). The secret is the base64 lines.
+  {
+    pattern: new RegExp(
+      `(-----BEGIN ${KEY_KIND}-----(?:${KEY_BREAK}[A-Za-z][A-Za-z0-9-]*:[^\\r\\n\\\\]*)*${KEY_BREAK}(?:${KEY_BREAK})?)` +
+        `([A-Za-z0-9+/=]{40,}${LINE_ENDS}(?:${KEY_BREAK}[A-Za-z0-9+/=]+${LINE_ENDS})*)`,
+      "gi",
+    ),
+    accepts: isKeyWithoutEnd,
+  },
   // A JSON string field that holds a private key (private_key or privateKey, as in a cloud service account file).
   { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
   // A JSON string field that holds another secret, in any letter case and with or without "_": password, secret,
@@ -496,8 +697,9 @@ function redactMatches(text: string, rule: ValueRule): string {
 
 /**
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
- * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a token in
- * a known format, a private key, a secret JSON field, a secret assignment or config line, or a webhook URL.
+ * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a secret
+ * connection string part or command line option, a token in a known format, a private key, a secret JSON field, a
+ * secret assignment or config line, or a webhook URL.
  * Placeholders and code are not secrets (see looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
@@ -522,10 +724,11 @@ export function isSecretName(name: string): boolean {
 /**
  * Last words that say a variable holds a setting about a secret, not the secret: where it is (TOKEN_URL,
  * COOKIE_DOMAIN, PRIVATE_KEY_PATH, DB_SECRET_ARN), what it is called (CSRF_COOKIE_NAME, SIGNING_KEY_ID), who it
- * belongs to (SERVICE_ACCOUNT_EMAIL) or how it behaves (PASSWORD_MIN_LENGTH, MAX_COOKIE_AGE, TOKEN_TYPE).
+ * belongs to (SERVICE_ACCOUNT_EMAIL) or how it behaves (PASSWORD_MIN_LENGTH, MAX_COOKIE_AGE, TOKEN_TYPE,
+ * KEY_FORMAT, KEYSTORE_ALIAS).
  */
 const SETTING_WORDS =
-  /_(URL|URI|ENDPOINT|HOST|DOMAIN|PATH|FILE|DIR|ID|ARN|NAME|EMAIL|LENGTH|LEN|SIZE|TTL|AGE|EXPIRY|TIMEOUT|COUNT|MIN|MAX|ENABLED|MODE|TYPE|ALGORITHM|HEADER|PREFIX|REGION|VERSION)$/;
+  /_(URL|URI|ENDPOINT|HOST|DOMAIN|PATH|FILE|DIR|ID|ARN|NAME|ALIAS|EMAIL|LENGTH|LEN|SIZE|TTL|AGE|EXPIRY|TIMEOUT|COUNT|MIN|MAX|ENABLED|MODE|TYPE|FORMAT|ALGORITHM|HEADER|PREFIX|REGION|VERSION)$/;
 /**
  * Setting words that can hold the secret itself, after a word that says so: a Vault AppRole secret id
  * (VAULT_SECRET_ID), a secret URL or path (TOKEN_SECRET_URL, WEBHOOK_SECRET_PATH), a webhook URL, whose path is the
@@ -553,11 +756,18 @@ export function isSecretNamedSetting(name: string): boolean {
 }
 
 /**
- * Variables that hold the path of a credential file, or on some CI systems the file's JSON itself: the Google Cloud
- * client libraries' GOOGLE_APPLICATION_CREDENTIALS, Terraform's GOOGLE_CREDENTIALS and the gcloud CLI's
- * CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE. They stay hidden from the agent, since the file they point at holds a key.
+ * Variables that hold the path of a credential file, or on some CI systems the file itself: the Google Cloud client
+ * libraries' GOOGLE_APPLICATION_CREDENTIALS, Terraform's GOOGLE_CREDENTIALS, the gcloud CLI's
+ * CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE, and electron-builder's CSC_LINK and WIN_CSC_LINK (a .p12 or .pfx file). They
+ * stay hidden from the agent, since the file they point at holds a key.
  */
-const CREDENTIAL_FILE_NAMES: ReadonlySet<string> = new Set(["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CREDENTIALS", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"]);
+const CREDENTIAL_FILE_NAMES: ReadonlySet<string> = new Set([
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CREDENTIALS",
+  "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+  "CSC_LINK",
+  "WIN_CSC_LINK",
+]);
 
 /**
  * True when a CREDENTIAL_FILE_NAMES variable holds a file path rather than the credential: one line with no "{",
@@ -569,12 +779,27 @@ function holdsCredentialFilePath(name: string, value: string): boolean {
   return CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) && !/[\n{]/.test(path) && (/\.json$/i.test(path) || looksLikePath(path));
 }
 
+/** Names that hold the fingerprints of public OpenPGP keys in many Dockerfiles: GPG_KEY (python), GPG_KEYS (php). */
+const KEY_FINGERPRINT_NAMES = /(^|_)GPG_KEYS?$/i;
+/** One or more 40-character hex fingerprints, separated by spaces or commas. */
+const FINGERPRINTS = /^[0-9A-Fa-f]{40}(?:[\s,]+[0-9A-Fa-f]{40})*$/;
+
+/**
+ * True when GPG_KEY or GPG_KEYS holds only key fingerprints, which are public: the official python images set
+ * GPG_KEY to the fingerprint of the key that signs the release. Such a value is a setting, so it is not redacted.
+ */
+function holdsKeyFingerprints(name: string, value: string): boolean {
+  return KEY_FINGERPRINT_NAMES.test(name) && FINGERPRINTS.test(value.trim());
+}
+
 /**
  * True when a variable's whole value is a secret: its name matches the secret name rules and is not a setting, and
- * (when the value is given) it is not the path in a credential file variable (holdsCredentialFilePath).
+ * (when the value is given) it is not the path in a credential file variable (holdsCredentialFilePath) or a list of
+ * public key fingerprints (holdsKeyFingerprints).
  */
 function redactsWholeValue(name: string, value?: string): boolean {
-  return isSecretName(name) && !isSecretNamedSetting(name) && !(value !== undefined && holdsCredentialFilePath(name, value));
+  if (!isSecretName(name) || isSecretNamedSetting(name)) return false;
+  return value === undefined || !(holdsCredentialFilePath(name, value) || holdsKeyFingerprints(name, value));
 }
 
 /** True for settings and key agent sockets that are hidden from the agent but whose values are not redacted. */
@@ -674,7 +899,8 @@ function decodePercent(text: string): string {
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
  * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
  * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
- * Basic credential, a token in a known format, the body of a private key, a secret JSON field, the value of a secret
+ * Basic credential, the value of a secret connection string part or command line option, a token in a known format,
+ * the body of a private key, a secret JSON field, the value of a secret
  * assignment or config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too. A
  * placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is kept.
  */
