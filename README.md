@@ -96,7 +96,7 @@ Five ideas, each one small and testable. The practice comes from Hamel Husain an
 
 In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error when:
 
-- the judge names no fixed model: `claude-cli` with no model, a Claude Code alias such as `claude-cli:sonnet`, or a model ending in `-latest`, because these move to newer models;
+- the judge names no fixed model, so it moves to newer models: `claude-cli` with no model or with an alias (`sonnet`, `sonnet[1m]`), or a model ending in `-latest` or `:latest`. A `claude-cli` model must be a versioned id such as `claude-haiku-5-5`;
 - the rubric has no calibration, or a stale one (the rubric text or the judge changed);
 - the test TPR or TNR is below your minimum;
 - the test split has fewer than 10 human passes or fewer than 10 human fails, even with no minimums set. A one-class split is refused, because there a judge that always gives the same answer would look perfect;
@@ -432,7 +432,7 @@ cases:
 
 Every assertion takes optional `weight` (default 1) and `name`. A `MARKSCHEME_JUDGE` environment variable, if set, overrides both `--judge` and `judge:` in the file.
 
-When the command exits, markscheme stops anything it left running in the background, such as a server, so it does not outlive the attempt or run beside the next one. It sends SIGTERM to the command's process group, then SIGKILL to anything still running half a second later, and adds a note to each check's details. A background process that holds the output open gets up to 2 seconds to close it first. After that, markscheme stops it and keeps the output printed so far and the command's exit code. The attempt's duration ends when the command exits. `timeout_ms` applies only until then. A process that leaves the process group, for example with `setsid`, is not stopped. On Windows, markscheme does not stop background processes (on a timeout it stops only the shell), so have the command stop them itself.
+When the command exits, markscheme stops anything it left running in its process group, such as a server, so it does not outlive the attempt or run beside the next one. It sends SIGTERM to the command's process group, then SIGKILL to anything still running half a second later. When that signal reached a process, it adds a note to each check's details. A background process that holds the output open gets up to 2 seconds to close it first. After that, markscheme stops what is left in the process group and keeps the output printed so far and the command's exit code. The attempt's duration ends when the command exits. `timeout_ms` applies only until then. A process that leaves the process group, for example with `setsid`, is not stopped. On Windows, markscheme does not stop background processes (on a timeout it stops only the shell), so have the command stop them itself.
 
 With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel GenAI JSONL or Claude Code transcripts into the directory in `MARKSCHEME_TRACES_DIR` (any file names ending in `.jsonl`, `.ndjson` or `.json`), that attempt's trajectory checks and usage numbers come from it. That directory is read with all its subfolders, up to 5 levels down, so put only trace files there. The runner makes a fresh directory per attempt under `<out>/traces`. A case's `traces:` paths do the same job for recorded traces. They are relative to the suite folder and may point outside it. A path that starts with `~/` starts in your home folder. At most 1000 trace files are read for one attempt, and any more are reported like an unreadable trace line.
 
@@ -670,7 +670,7 @@ markscheme --version | --help
 
 Judge specs: `anthropic:<model>`, `openai-compatible:<model>`, `claude-cli[:<model>]`, `mock[:<fixture.json>]`, `none`. `MARKSCHEME_JUDGE` in the environment overrides `--judge` and any judge in a config file.
 
-`run --defer-judge` builds no judge: judged checks are left for `rejudge`, and the run exits 0 once results are written. `--escalate-to <spec>` (or `judge.escalate_to` in the suite) asks a second, stronger judge once when the first answers `unclear` or `unknown`. The calibration gate measures the first judge only, so an escalated answer comes from a judge that calibration did not check.
+`run --defer-judge` builds no judge: judged checks are left for `rejudge`, and the run exits 0 once results are written. When no judged check was left for `rejudge`, nothing is deferred: the run says so and exits by its threshold, as a run without the flag does. `--escalate-to <spec>` (or `judge.escalate_to` in the suite) asks a second, stronger judge once when the first answers `unclear` or `unknown`. The calibration gate measures the first judge only, so an escalated answer comes from a judge that calibration did not check. Under `require_calibration`, leave `escalate_to` unset if every verdict must come from a calibrated judge.
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped (or a regression gate failed), 2 usage or config error.
 

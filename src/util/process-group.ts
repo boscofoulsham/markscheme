@@ -60,11 +60,13 @@ export function groupRunning(pgid: number): boolean {
   }
 }
 
-function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+/** Sends `signal` to the group. True when it reached a process; false when the group had no process left. */
+function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
   try {
     process.kill(-pgid, signal);
+    return true;
   } catch {
-    // The group ended between the check and the signal.
+    return false; // The group ended, or its last process left it (setsid), between the check and the signal.
   }
 }
 
@@ -80,13 +82,15 @@ async function waitForGroupToEnd(pgid: number, ms: number): Promise<boolean> {
 
 /**
  * Stops every process still running in process group `pgid`: SIGTERM, then SIGKILL to what is left after
- * STOP_GRACE_MS, then waits up to KILL_WAIT_MS for the group to end. Resolves to true when something was still running.
- * Never rejects. Does nothing on Windows, or when `pgid` is undefined. A process that started a session or process
- * group of its own (setsid, or job control with `set -m`) is not in the group and is not stopped.
+ * STOP_GRACE_MS, then waits up to KILL_WAIT_MS for the group to end. Resolves to true when a process was still
+ * running in the group and the SIGTERM reached the group, so something was stopped. Never rejects. Does nothing on
+ * Windows, or when `pgid` is undefined. A process that started a session or process group of its own (setsid, or
+ * job control with `set -m`) is not in the group: it is not stopped, and it cannot be seen, so it never makes this
+ * true. One that leaves the group between the check and the SIGTERM is not stopped either.
  */
 export async function stopProcessGroup(pgid: number | undefined): Promise<boolean> {
   if (pgid === undefined || process.platform === "win32" || !groupRunning(pgid)) return false;
-  signalGroup(pgid, "SIGTERM");
+  if (!signalGroup(pgid, "SIGTERM")) return false;
   if (await waitForGroupToEnd(pgid, STOP_GRACE_MS)) return true;
   signalGroup(pgid, "SIGKILL");
   await waitForGroupToEnd(pgid, KILL_WAIT_MS);

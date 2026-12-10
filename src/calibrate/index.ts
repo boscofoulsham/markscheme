@@ -29,7 +29,7 @@ const HELP = `Usage: markscheme calibrate --labels <labels.jsonl> --rubric <rubr
 Measures a judge against human pass/fail labels and writes calibration.json.
 
   --labels <file>       markscheme.label/v1 lines; label null marks an unlabelled item
-  --rubric <file>       one criterion; its trimmed text is hashed so CI can spot changes
+  --rubric <file>       one criterion; its text is hashed (trimmed, with LF line endings) so CI can spot changes
   --judge <spec>        judge the dev, test and unlabelled items live (anthropic:<model>, ...)
   --verdicts <file>     use verdicts recorded elsewhere: {id, verdict: pass | fail | unknown, reason?, judge?}
   --out <file>          where to write the report (default ${DEFAULT_OUT})

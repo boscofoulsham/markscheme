@@ -3,7 +3,7 @@
 #   node src/cli.ts run --config examples/calibration/gated.yml
 #
 # With judge.require_calibration, an llm-rubric check only calls the judge when calibration.json holds a
-# report for the same rubric text (matched by SHA-256 of the trimmed text) and the same judge id, and that
+# report for the same rubric text (matched by SHA-256 of the trimmed text with LF line endings) and the same judge id, and that
 # report's test TPR and TNR meet the minimums below. Otherwise the check is an error, the judge is never
 # called, and the error scores 0, so this run fails its threshold on purpose. Exit code 1 is expected.
 #

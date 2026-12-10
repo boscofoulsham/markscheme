@@ -116,7 +116,7 @@ export function readVerdictsFile(path: string, shown: string): VerdictRecord[] {
 
 export interface RubricFile {
   id: string;
-  /** The trimmed text, as hashed and sent to the judge. */
+  /** The normalised text (see normaliseRubric), as hashed and sent to the judge. */
   text: string;
   sha256: string;
 }
