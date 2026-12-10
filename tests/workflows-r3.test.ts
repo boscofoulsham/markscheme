@@ -312,3 +312,14 @@ describe("shell in the action and workflows", () => {
     expect(blocks).toBeGreaterThan(10);
   });
 });
+
+describe("action.yml third-party actions", () => {
+  it("are pinned by commit, and the results upload overwrites an artefact of the same name", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync("action.yml", "utf8");
+    const uses = [...text.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const u of uses) expect(u).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+    expect(text).toMatch(/upload-artifact@[0-9a-f]{40}\n\s+with:\n\s+name: \$\{\{ inputs\.artifact-name \}\}\n\s+overwrite: true/);
+  });
+});

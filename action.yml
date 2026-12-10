@@ -102,7 +102,8 @@ runs:
         esac
 
     - name: Set up Node
-      uses: actions/setup-node@v7
+      # Pinned by commit, as this step runs in jobs that may hold the judge key (v7.2.0).
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       with:
         node-version: ${{ inputs.node-version }}
 
@@ -275,9 +276,12 @@ runs:
     # results.json lists and that lie inside the suite folder or the results folder.
     - name: Upload results
       if: always() && inputs.mode != 'publish'
-      uses: actions/upload-artifact@v7
+      # Pinned by commit (v7.0.2). overwrite: an artefact of this name made earlier in the run (by anything else
+      # in the job) is replaced, so the upload cannot be blocked by a name taken first.
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ${{ inputs.artifact-name }}
+        overwrite: true
         path: |
           ${{ inputs.working-directory }}/.markscheme/results.json
           ${{ inputs.working-directory }}/.markscheme/score.json
