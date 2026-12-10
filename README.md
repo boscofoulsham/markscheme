@@ -459,7 +459,7 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `not-regex` | string or `/pattern/flags` | Output does not match |
 | `equals` | string, or any JSON value | Trimmed text equals it; for non-strings the output is parsed as JSON and deep-compared |
 | `is-json` | none | Output parses as JSON |
-| `json-schema` | schema object | Output is JSON and satisfies a schema subset (type, properties, required, items, enum, const, additionalProperties, length, range and item-count limits) |
+| `json-schema` | schema object | Output is JSON and satisfies the schema, read as JSON Schema draft 2020-12. Checked keywords: `type`, `enum`, `const`, `multipleOf`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `items`, `prefixItems`, `contains`, `minContains`, `maxContains`, `minItems`, `maxItems`, `uniqueItems`, `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`, `minProperties`, `maxProperties`, `dependentRequired`, `dependentSchemas`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `$ref`, `$defs` and `definitions`. A `$ref` must point inside the schema (`#/$defs/name`). Any other keyword, such as `format`, makes the check an error, never a pass. Annotations such as `title` and `description` are ignored. |
 | `max-length` | integer | At most that many characters (trimmed) |
 | `min-length` | integer | At least that many characters (trimmed) |
 | `exit-code` | integer, default 0 | The command exited with it |
@@ -483,7 +483,7 @@ These need traces for the case, from `traces:` or from the agent. A case with no
 | `tool-called` | a tool name, or `{ name, args?, min?, max? }` | The tool was called at least `min` times (default 1) and at most `max`. `args` must match the call's arguments (nested objects match as subsets, arrays exactly) |
 | `tool-not-called` | a tool name, or `{ name, args? }` | No call matches |
 | `tool-order` | a list of tool names | The names appear as a subsequence of the calls, in that order |
-| `tool-args` | `{ name, schema }` | Every call to that tool has arguments that satisfy the JSON schema |
+| `tool-args` | `{ name, schema }` | Every call to that tool has arguments that satisfy the schema, checked with the same keywords as `json-schema`. A schema with any other keyword is refused when the config loads. |
 | `step-budget` | a number of LLM calls, or `{ llm_calls?, tool_calls? }` | The trace stays within the budgets |
 | `token-budget` | a total, or `{ input?, output?, total?, cached? }` | Token counts stay within the budgets. `cached: "exclude"` leaves tokens read from a prompt cache out of input and total (default `"count"`). An LLM span with no count that a limit needs makes it an error, unless the counted spans already break the budget |
 | `cost-budget` | a number of US dollars | The estimated cost stays within it (needs a price for the model). An LLM span without both token counts makes it an error, unless the counted spans already cost more |
@@ -718,7 +718,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **pass^k uses k equal to the number of attempts run.** It is not an estimate of pass^k for a larger k.
 - **Output over 10 MB is cut.** markscheme keeps the first 10 MB of an agent's output and records `outputTruncated`. A check whose answer could depend on the missing part reports an error, not a pass: for example `not-contains`, `not-regex`, `no-em-dash`, `equals`, and the JSON, retrieval and rubric checks. A found match still counts.
 - **`rejudge` and `compare` read results files of up to 50 MB.** They refuse a larger `results.json` (exit 2), and `run` warns on stderr when it writes one. Long outputs are the usual cause, since up to 10 MB of each attempt's output is kept. Cap what the agent prints, or split the suite.
-- **Your own regex patterns are run as given.** markscheme's built-in text checks scan in linear time, but a pattern you write for `regex` or a JSON schema can still be slow on hostile output.
+- **Your own regex patterns are run as given.** markscheme's built-in text checks scan in linear time, but a pattern you write for `regex` can still be slow on hostile output. JSON schema patterns have two guards. A pattern that repeats a group which itself repeats without limit, such as `(a+)+`, is refused, even when it would be safe. Text over 10,000 characters is not matched, and the check is an error. Other slow patterns are still possible, so keep them simple.
 - Suites are meant for 10 to 30 cases run by shell command, four at a time, not large matrices.
 - One judge sample per check. LLM judges are noisy; the rubric hash, model and harness version are recorded, but a verdict is not ground truth.
 - The spelling list is curated, not exhaustive. Claim extraction is cue-based and will miss claims without a cue. Handback grading regexes catch the obvious overclaims, not subtle ones.
