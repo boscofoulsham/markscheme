@@ -12,20 +12,20 @@ const SECRET = [
   "DISCORD_WEBHOOK", "WEBHOOK_URL", "STRIPE_SK", "GCP_SA_JSON", "GOOGLE_CLOUD_KEYFILE_JSON", "CONNECTION_STRING",
   "HONEYCOMB_WRITEKEY", "AZURE_STORAGE_CONNECTION_STRING",
   "db_pass", "stripe_sk", "Ldap_Bind_Pw", "DB_PASS_2", "RABBITMQ_DEFAULT_PASS", "TF_VAR_db_pass", "DOCKER_PASS", "SMTP_PW",
-  "MAILGUN_PW", "SEGMENT_WRITE_KEY", "RUDDERSTACK_WRITE_KEY", "JWT_SIGNING_KEY", "SIGNING_KEY_ID", "DATA_ENCRYPTION_KEY",
+  "MAILGUN_PW", "SEGMENT_WRITE_KEY", "RUDDERSTACK_WRITE_KEY", "JWT_SIGNING_KEY", "DATA_ENCRYPTION_KEY",
   "ENCRYPTION_KEY_B64", "GOOGLE_SERVICE_ACCOUNT", "SERVICE_ACCOUNT_JSON", "FIREBASE_SERVICEACCOUNT", "SA_JSON",
   "MSSQL_CONN_STR", "DB_CONNSTR", "SQL_CONNECTIONSTRING", "TEAMS_WEBHOOK", "WEBHOOK_SECRET_PATH", "MINIO_ACCESS_KEY",
-  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_CLIENT_SECRET", "SENTRY_DSN", "DATABASE_DSN",
+  "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_CLIENT_SECRET", "SENTRY_DSN", "DATABASE_DSN",
   "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_0", "GH_PAT", "GITHUB_PAT", "PAT", "NPM_AUTH", "REGISTRY_AUTH", "HTTP_AUTH", "AUTH", "NPM_TOKEN",
   "NPM_CONFIG__AUTHTOKEN", "npm_config__authToken", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN",
-  "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "MARKSCHEME_JUDGE_API_KEY", "PGPASSWORD", "MYSQL_PWD",
+  "ACTIONS_RUNTIME_TOKEN", "MARKSCHEME_JUDGE_API_KEY", "PGPASSWORD", "MYSQL_PWD",
   "CI_JOB_JWT", "APIKEY", "MY_APIKEY", "KEY", "KEY_1", "SSH_KEY", "PRIVATE_KEY_PEM", "SSH_PRIVATEKEY", "DB_PASSPHRASE",
   "SESSION_COOKIE", "GOOGLE_APPLICATION_CREDENTIALS", "DOCKER_CREDENTIALS", "CLIENT_SECRETS", "MY_SECRET_VALUE", "TOKEN",
   "AUTH_TOKEN", "PASSWORD", "DB_PASSWORD_1", "MYPASSWD", "DSN", "STRIPE_API_KEY", "GOOGLE_API_KEY_2", "HF_TOKEN",
   "HUGGING_FACE_HUB_TOKEN", "VAULT_TOKEN", "CODECOV_TOKEN", "TWILIO_AUTH_TOKEN", "SLACK_BOT_TOKEN", "CLOUDFLARE_API_TOKEN",
   "HEROKU_API_KEY", "DD_API_KEY", "NEW_RELIC_LICENSE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "JWT_SECRET", "SECRET_KEY_BASE",
   "NEXTAUTH_SECRET", "POSTGRES_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD", "GITHUBTOKEN", "MAPBOX_ACCESSTOKEN",
-  "TOKENIZER_TOKEN", "SECRETARY_NAME", "API_KEY_PROD", "STRIPE_KEY_LIVE", "OPENAI_API_KEY_OLD", "KEY_B64", "SSH_KEYS",
+  "TOKENIZER_TOKEN", "API_KEY_PROD", "STRIPE_KEY_LIVE", "OPENAI_API_KEY_OLD", "KEY_B64", "SSH_KEYS",
   "DEPLOY_KEYS_2", "MASTERKEY", "APPKEY", "LICENSEKEY",
 ];
 
@@ -51,11 +51,17 @@ const HIDDEN_NOT_REDACTED = [
   "GIT_CONFIG_COUNT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
 ];
 
+/**
+ * Hidden from the agent because the name looks like a secret, but the last word says the value is a setting or
+ * public, so the whole value is not redacted (round 7). An AWS key id is still redacted by its AKIA shape.
+ */
+const SECRET_NAMED_SETTINGS = ["SIGNING_KEY_ID", "AWS_ACCESS_KEY_ID", "ACTIONS_ID_TOKEN_REQUEST_URL", "SECRETARY_NAME"];
+
 const redacted = (name: string) => secretValues({ [name]: VALUE }).includes(VALUE);
 
 describe("one rule set for hiding and redacting names", () => {
   it("covers at least 150 names, each in one list only", () => {
-    const all = [...SECRET, ...VISIBLE, ...HIDDEN_NOT_REDACTED];
+    const all = [...SECRET, ...VISIBLE, ...HIDDEN_NOT_REDACTED, ...SECRET_NAMED_SETTINGS];
     expect(all.length).toBeGreaterThanOrEqual(150);
     expect(new Set(all).size).toBe(all.length);
   });
@@ -77,6 +83,13 @@ describe("one rule set for hiding and redacting names", () => {
 
   it.each(HIDDEN_NOT_REDACTED)("hides %s but does not redact its value", (name) => {
     expect(isSecretName(name)).toBe(false);
+    expect(isHiddenFromAgent(name, VALUE)).toBe(true);
+    expect(agentEnvironment({ [name]: VALUE })).toEqual({});
+    expect(redacted(name)).toBe(false);
+  });
+
+  it.each(SECRET_NAMED_SETTINGS)("hides %s but does not redact its whole value, as its name says it is a setting", (name) => {
+    expect(isSecretName(name)).toBe(true);
     expect(isHiddenFromAgent(name, VALUE)).toBe(true);
     expect(agentEnvironment({ [name]: VALUE })).toEqual({});
     expect(redacted(name)).toBe(false);

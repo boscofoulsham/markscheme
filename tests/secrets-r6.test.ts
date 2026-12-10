@@ -276,15 +276,16 @@ function runWithNames(): RunResult {
 describe("S2: redactRun keeps the names that come from the suite file and the runner", () => {
   const secrets = secretValues({ DB_PASSWORD: "analytics" });
 
-  it("keeps the suite name, case id, check ids, check kinds and trace paths", () => {
+  it("keeps the suite name, case id, check ids, check kinds and the trace folders, and redacts the file names the agent chose", () => {
     const raw = runWithNames();
     const run = redactRun(raw, secrets);
     expect(run.suite).toBe("analytics-helper");
     const c = run.cases[0] as CaseResult;
     expect(c.caseId).toBe("analytics-setup");
     expect(c.checks.map((ch) => [ch.id, ch.kind])).toEqual(raw.cases[0]?.checks.map((ch) => [ch.id, ch.kind]));
-    expect(c.traceFiles).toEqual(raw.cases[0]?.traceFiles);
-    expect(c.attempts?.map((a) => a.traceFiles)).toEqual(raw.cases[0]?.attempts?.map((a) => a.traceFiles));
+    const agentFile = (attempt: number) => `.markscheme/traces/analytics-setup-0123456789ab/${attempt}/${REDACTED}.jsonl`;
+    expect(c.traceFiles).toEqual([agentFile(1), agentFile(2)]);
+    expect(c.attempts?.map((a) => a.traceFiles)).toEqual([[agentFile(1)], [agentFile(2)]]);
   });
 
   it("redacts outputs, inputs, messages, details and failure reasons", () => {
