@@ -108,6 +108,12 @@ describe("action.yml modes", () => {
     expect(publish.run).not.toContain("git ");
   });
 
+  it("in mode rejudge, does not publish when rejudge refused its arguments or results (exit code 2)", () => {
+    const publish = step("Publish badge");
+    expect(publish.if).toContain("inputs.mode == 'rejudge' && inputs.publish-badge == 'true' && steps.run.outputs.exit-code != '2'");
+    expect(step("Run suite").id).toBe("run");
+  });
+
   /** Runs the "Publish badge" script with a stand-in publish-badge.sh that prints the files it was given. */
   function publishStep(files: string[], publishResults: string): string {
     const dir = mkdtempSync(join(tmpdir(), "ms-action-publish-"));
