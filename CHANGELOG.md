@@ -20,8 +20,8 @@ Fixes found by repeated independent reviews. No config or results format changes
 - **Traces**
   - Reads Claude Code subagent transcripts, session folders and continued sessions.
   - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
-  - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step`, `rerank`, `decide` and `extract` operations.
-  - Keeps span times to within a microsecond, so spans less than a millisecond apart (a mocked model call) stay in order for `no-error-unhandled` and `tool-order`.
+  - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step`, `rerank`, `decide` and `extract` operations. A `decide` or `extract` span with a model response or token counts is a model call, and the root span over it is an agent span.
+  - Keeps span times to within a microsecond, so spans less than a millisecond apart (a mocked model call) stay in order for `no-error-unhandled` and `tool-order`. Where a source gives some times in whole milliseconds, as the AI SDK does for start times, `no-error-unhandled` compares in whole milliseconds and uses the trace order for a tie.
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
   - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.
@@ -58,8 +58,8 @@ Fixes found by repeated independent reviews. No config or results format changes
   - A comparison is not run, and no badge is published, after a refused rejudge.
   - CI runs the template's eval and judge jobs (with `repeat: 2`) and tests Node 22.18.0.
 - **CLI**
-  - A judge that starts but then skips judged checks (a `claude-cli` judge that is not signed in) says why on stderr.
-  - `copy` writes to `.markscheme/copy` by default, so it no longer overwrites a run's `results.json` in `.markscheme`.
+  - In `run` and `rejudge`, a judge that starts but then skips judged checks (a `claude-cli` judge that is not signed in) says why on stderr.
+  - `copy` writes to `.markscheme/copy` by default, so it no longer overwrites a run's `results.json` in `.markscheme`. A script that reads the copy check's `results.json` from `.markscheme` should pass `--out .markscheme` or read `.markscheme/copy`.
   - Clearer messages: `DEFERRED` for deferred runs, the first error under the headline, "did you mean" for a mistyped assertion type, and the key to set for a judge that cannot run.
 
 ## 2.1.0

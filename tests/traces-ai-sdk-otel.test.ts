@@ -88,3 +88,43 @@ describe("real @ai-sdk/otel exports with failing tools and streaming", () => {
     expect((await check("ai-sdk-otel-stream.jsonl", "tool-not-called", "cancel_*")).status).toBe("pass");
   });
 });
+
+// A real experimental_decide call (ai 7.1.4, @ai-sdk/otel 1.0.194, a hand-written DecisionModelV4 that reports 50,000
+// input and 2,000 output tokens) followed by a generateText call. The same `decide` operation marks the root span and
+// the model call under it; only the model call records a response and tokens (review round 14, blocker 5.2).
+describe("a real @ai-sdk/otel decide export", () => {
+  const parsed = () => parseTraceText(readFileSync(join(import.meta.dirname, "fixtures", "traces", "ai-sdk-otel-decide.jsonl"), "utf8"), "ai-sdk-otel-decide.jsonl");
+
+  it("counts the decision model call and its tokens, and the root decide span as an agent span", () => {
+    const p = parsed();
+    expect(p.errors).toEqual([]);
+    const decide = p.traces.flatMap((t) => t.spans).filter((s) => s.name.startsWith("decide "));
+    expect(decide.map((s) => s.kind).sort()).toEqual(["agent", "llm"]);
+    expect(usageFromTraces(p.traces, 0)).toMatchObject({ llmCalls: 2, inputTokens: 50100, outputTokens: 2020 });
+  });
+
+  it("fails a token budget the decision call breaks", async () => {
+    const p = parsed();
+    const v = await evaluateTrajectory({ type: "token-budget", value: 1000 }, { caseId: "c", index: 0, output: "", exitCode: null, traces: p.traces, traceErrors: p.errors });
+    expect(v.status).toBe("fail");
+  });
+
+  it("reads extract the same way", () => {
+    const problems: string[] = [];
+    expect(spanFromRecord({ span_id: "r", name: "extract m", attributes: { "gen_ai.operation.name": "extract" } }, "t", "f", problems).span.kind).toBe("agent");
+    expect(spanFromRecord({ span_id: "c", name: "extract m", attributes: { "gen_ai.operation.name": "extract", "gen_ai.usage.input_tokens": 10 } }, "t", "f", problems).span.kind).toBe("llm");
+    expect(problems).toEqual([]);
+  });
+});
+
+// Two more real exports from the round 14 reviewer: runs that recovered from a failing tool, where the reply's start
+// time (whole milliseconds) falls in the millisecond in which the tool ended (nanoseconds). One used a 40 ms model.
+describe("real recovered runs whose reply starts in the same millisecond as the tool ended", () => {
+  for (const name of ["ai-sdk-otel-recovered-same-ms.jsonl", "ai-sdk-otel-recovered-same-ms-slow-model.jsonl"]) {
+    it(`passes no-error-unhandled on ${name}`, async () => {
+      const p = parseTraceText(readFileSync(join(import.meta.dirname, "fixtures", "traces", name), "utf8"), name);
+      const v = await evaluateTrajectory({ type: "no-error-unhandled" }, { caseId: "c", index: 0, output: "", exitCode: null, traces: p.traces, traceErrors: p.errors });
+      expect(v, v.message).toMatchObject({ status: "pass" });
+    });
+  }
+});

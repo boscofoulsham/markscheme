@@ -706,17 +706,23 @@ interface UnhandledError {
 const hasError = (s: TraceSpan): boolean => s.error !== undefined && s.error !== null;
 
 /**
- * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time, and after its
- * start time. When either
+ * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time. When either
  * time is unknown, the trace order (start time, then file order) decides.
+ *
+ * Times are kept to within a microsecond (see nanosToMs), but some sources give only whole milliseconds for some of
+ * them: the AI SDK's @ai-sdk/otel records start times in whole milliseconds and end times to the nanosecond. So when
+ * either time is a whole millisecond, they are compared in whole milliseconds, and a tie within the same millisecond
+ * is decided by the trace order too. A model call that replies to a tool that failed within a millisecond then counts
+ * as after it, and the model call that asked for the tool, which comes before the tool in the trace order, does not.
  */
 function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
   const end = failed.span.endMs;
   const start = later.span.startMs;
-  // Times are kept to the microsecond. A span that starts at the same moment as the failed one cannot have seen its
-  // result, even when the failed span took no time at all.
-  if (end !== null && start !== null) return start >= end && (failed.span.startMs === null || start > failed.span.startMs);
-  return later.index > failed.index;
+  if (end === null || start === null) return later.index > failed.index;
+  if (!Number.isInteger(start) && !Number.isInteger(end)) return start >= end;
+  const s = Math.floor(start);
+  const e = Math.floor(end);
+  return s === e ? later.index > failed.index : s > e;
 }
 
 /**

@@ -40,9 +40,23 @@ describe("spans less than a millisecond apart", () => {
     expect(v.status).toBe("pass");
   });
 
-  it("does not count a model call that starts at the same moment as a failing tool that took no time", async () => {
-    const v = await verdict([span("a", "02", "execute_tool cancel_booking", "execute_tool", 200, 200, { status: { code: 2, message: "boom" } }), span("a", "03", "chat m", "chat", 200, 900)], "no-error-unhandled");
-    expect(v.status).toBe("fail");
+  // The AI SDK's @ai-sdk/otel writes start times in whole milliseconds and end times to the nanosecond (review round
+  // 14, blocker 5.1). Times are then compared in whole milliseconds, and the trace order breaks a tie.
+  const mixed = (trace: string, id: string, name: string, op: string, startMs: number, endUs: number, extra: Record<string, unknown> = {}) =>
+    span(trace, id, name, op, startMs * 1000, endUs, extra);
+
+  it("passes a run whose reply starts in the same millisecond as the failing tool ended, with whole-millisecond starts", async () => {
+    const lines = [
+      mixed("m", "01", "chat m", "chat", 0, 400),
+      mixed("m", "02", "execute_tool cancel_booking", "execute_tool", 1, 1300, { status: { code: 2, message: "boom" } }),
+      mixed("m", "03", "chat m", "chat", 1, 1900),
+    ];
+    expect((await verdict(lines, "no-error-unhandled")).status).toBe("pass");
+  });
+
+  it("does not count the model call that asked for the tool, even in the same millisecond", async () => {
+    const lines = [mixed("m", "01", "chat m", "chat", 1, 1100), mixed("m", "02", "execute_tool cancel_booking", "execute_tool", 1, 1300, { status: { code: 2, message: "boom" } })];
+    expect((await verdict(lines, "no-error-unhandled")).status).toBe("fail");
   });
 
   it("keeps tool-order right for tools started 0.5 ms apart", async () => {

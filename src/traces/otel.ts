@@ -72,10 +72,24 @@ const KIND_BY_OPERATION: Record<string, SpanKind> = {
   // and the tool calls it asked for, and a reranking call. Neither is a model call or a tool call.
   agent_step: "other",
   rerank: "other",
-  // Its experimental decide and extract operations: a root span over the model calls they make, like invoke_agent.
+  // Its experimental decide and extract operations. The same name marks both the root span and the model call under
+  // it, so a span with the model call's response or token counts is an LLM call (see modelCallOf) and the root, which
+  // records neither, is an agent span, like invoke_agent.
   decide: "agent",
   extract: "agent",
 };
+
+/** Operations whose name marks both a root span and the model call under it (the AI SDK's decide and extract). */
+const ROOT_OR_MODEL_CALL = new Set(["decide", "extract"]);
+
+/** Attributes only a model call's span records: its response and its token counts. */
+const MODEL_CALL_KEYS = ["gen_ai.response.id", "gen_ai.response.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens"];
+
+/** The kind of a span with a known operation: an LLM call for a decide or extract span that records a model call's response or tokens. */
+function modelCallOf(operation: string, known: SpanKind, attrs: JsonRecord): SpanKind {
+  if (!ROOT_OR_MODEL_CALL.has(operation.toLowerCase())) return known;
+  return MODEL_CALL_KEYS.some((key) => isPresent(attrs[key])) ? "llm" : known;
+}
 
 /** The kind a known operation name marks, in any letter case; undefined when the name is missing or unknown. */
 function knownKind(operation: string | undefined): SpanKind | undefined {
@@ -148,7 +162,7 @@ function classifyGenAi(attrs: JsonRecord, spanName: string | undefined, spanId: 
   const toolSpanName = spanNameMatch === null ? undefined : spanName;
   if (known !== undefined && known !== "tool") {
     if (hasToolAttribute || toolSpanName !== undefined) problems.push(`span has gen_ai.operation.name ${quote(String(operationValue))} but ${toolMarks(toolValue, toolSpanName)} a tool call, so it was not counted as one`);
-    return { kind: known };
+    return { kind: modelCallOf(String(operationValue), known, attrs) };
   }
   const fromAttribute = readToolName(toolValue);
   const fromSpanName = readToolName(spanNameMatch?.[1]);

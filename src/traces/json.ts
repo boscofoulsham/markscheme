@@ -57,7 +57,7 @@ export function isoToMs(v: unknown): number | null {
   if (typeof v !== "string") return null;
   const ms = Date.parse(v);
   if (!Number.isFinite(ms)) return null;
-  const fraction = /T\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(v);
+  const fraction = /[T ]\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(v);
   return fraction === null ? ms : ms + Number((fraction[1] ?? "").padEnd(3, "0")) / 1000;
 }
 

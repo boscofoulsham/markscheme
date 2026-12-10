@@ -501,6 +501,7 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
     ...(repeat === undefined ? {} : { repeat }),
   });
   const written = await writeResults(outcome.run, outDir, io);
+  noteJudgeSkips(written, io);
   const kept = outcome.kept === 0 ? "" : `; kept ${outcome.kept} that never reached the judge because the agent's attempt failed`;
   const rubricChecks = `${outcome.rejudged} rubric check${outcome.rejudged === 1 ? "" : "s"}`;
   const onHidden = outcome.judgedOnHidden === 0 || judge.id === "none" ? "" : `; ${outcome.judgedOnHidden} of them on outputs that hide text as ***`;
