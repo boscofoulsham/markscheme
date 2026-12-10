@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { CalibrationGate } from "../assertions/rubric.ts";
 import type { CalibrationReport, CalibrationRequirement } from "../types.ts";
+import { isMockJudgeId } from "../score.ts";
 import { MIN_PER_CLASS } from "./report.ts";
 import { parseCalibrationReport } from "./schema.ts";
 
@@ -180,16 +181,35 @@ function belowMinimum(name: "TPR" | "TNR", rate: number | null, minimum: number 
 /** Added to the message of every check the gate lets through on a recorded calibration. */
 export const RECORDED_NOTE = "calibration from recorded verdicts, trusted as given";
 
+/** Added to the message of every check the gate lets through on a mock judge's calibration. */
+export const MOCK_NOTE = "calibration of a mock judge, whose answers come from a fixture file, trusted as given";
+
+/**
+ * True when the report's verdicts did not come from running a model: recorded verdicts (calibrate --verdicts), or a
+ * mock judge, which answers from a fixture file. The judge id is checked as well as the source, so a mock judge's
+ * report edited to say "live" is still a mock judge's report.
+ */
+function recordedOrMock(report: CalibrationReport): "recorded" | "mock" | null {
+  if (report.judge.source === "verdicts-file") return "recorded";
+  return report.judge.source === "mock" || isMockJudgeId(report.judge.id) ? "mock" : null;
+}
+
 /**
  * Null when the gate may trust where the report's verdicts came from, else the reason. A report made from a verdicts
  * file (calibrate --verdicts) only claims its judge id: anyone can write such a file with the labels copied into it.
- * So it counts only when the suite sets require_calibration.allow_recorded.
+ * A mock judge's fixture is the same thing under another name. So either counts only when the suite sets
+ * require_calibration.allow_recorded.
  */
 function untrustedSource(report: CalibrationReport, req: CalibrationRequirement): string | null {
-  if (report.judge.source !== "verdicts-file" || req.allowRecorded === true) return null;
+  const kind = recordedOrMock(report);
+  if (kind === null || req.allowRecorded === true) return null;
+  const how =
+    kind === "mock"
+      ? `it measures the mock judge ${report.judge.id}, which answers from a fixture file rather than a model`
+      : `it was made from recorded verdicts, not by running judge ${report.judge.id}`;
   return (
-    `untrusted calibration: it was made from recorded verdicts, not by running judge ${report.judge.id}, so the gate does not trust it. ` +
-    "Re-run markscheme calibrate with --judge, or set judge.require_calibration.allow_recorded: true to trust recorded verdicts"
+    `untrusted calibration: ${how}, so the gate does not trust it. ` +
+    `Re-run markscheme calibrate with --judge${kind === "mock" ? " and a real judge" : ""}, or set judge.require_calibration.allow_recorded: true to trust ${kind === "mock" ? "a mock judge's answers" : "recorded verdicts"}`
   );
 }
 
@@ -206,11 +226,12 @@ function createdTime(report: CalibrationReport): number {
 
 /**
  * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
- * text), a report for this judge id (exact match), a live report unless allow_recorded is set (the newest report
- * for the judge decides), rates that agree with the report's own counts, both classes in the test split with at
- * least MIN_PER_CLASS items each (whether or not minimums are set), a judge better than chance, then the test-split
- * TPR and TNR minimums. The minimums are compared with the point estimates; messages about them give the test-split
- * counts. A recorded report that passes carries RECORDED_NOTE.
+ * text), a report for this judge id (exact match), a live report of a real judge unless allow_recorded is set (the
+ * newest report for the judge decides; recorded verdicts and mock judges need allow_recorded), rates that agree with
+ * the report's own counts, both classes in the test split with at least MIN_PER_CLASS items each (whether or not
+ * minimums are set), a judge better than chance, then the test-split TPR and TNR minimums. The minimums are compared
+ * with the point estimates; messages about them give the test-split counts. A recorded report that passes carries
+ * RECORDED_NOTE, and a mock judge's report MOCK_NOTE.
  */
 export function checkCalibration(
   reports: readonly CalibrationReport[],
@@ -239,7 +260,9 @@ export function checkCalibration(
     belowMinimum("TPR", report.metrics.test.tpr, req.minTpr, counts) ??
     belowMinimum("TNR", report.metrics.test.tnr, req.minTnr, counts);
   if (reason !== null) return { ok: false, reason };
-  return report.judge.source === "verdicts-file" ? { ok: true, report, note: RECORDED_NOTE } : { ok: true, report };
+  const kind = recordedOrMock(report);
+  if (kind === null) return { ok: true, report };
+  return { ok: true, report, note: kind === "mock" ? MOCK_NOTE : RECORDED_NOTE };
 }
 
 /**

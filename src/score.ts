@@ -50,19 +50,76 @@ export function formatScoreAndThreshold(score: number | null, threshold: number)
   return [`${(score * 100).toFixed(places)}%`, `${(threshold * 100).toFixed(places)}%`];
 }
 
+/** True for the id of a mock judge ("mock" or "mock:<fixture>"), which answers from a fixture file, not a model. */
+export function isMockJudgeId(id: string | null | undefined): boolean {
+  const lower = (id ?? "").trim().toLowerCase();
+  return lower === "mock" || lower.startsWith("mock:");
+}
+
+/** The model name a mock judge gives with every answer (src/judge/mock.ts). */
+const MOCK_MODEL = "mock";
+
 /**
- * shields.io endpoint badge for a run. A failed run is always red. A run that passed with a skipped
- * judge is grey-blue, so a partial score never looks fully green.
+ * Judged checks whose pass or fail came from a mock judge: every such check when the run's judge is a mock, otherwise
+ * those whose answer names the mock model (an escalation judge that is a mock). Errors and skipped checks are not
+ * counted, because they have no verdict.
+ */
+export function mockJudgedCount(run: RunResult): number {
+  // A results file written by hand, or by an older markscheme, may lack the judge or the cases: count what is there.
+  const runJudgeIsMock = isMockJudgeId(run.judge?.id);
+  let n = 0;
+  for (const c of run.cases ?? []) {
+    for (const k of c.checks ?? []) {
+      if (!k.judged || (k.status !== "pass" && k.status !== "fail")) continue;
+      if (runJudgeIsMock || k.details?.model === MOCK_MODEL) n += 1;
+    }
+  }
+  return n;
+}
+
+/** One sentence on the mock judge for the console and summary.md, or null when no verdict came from one. */
+export function mockJudgeText(run: RunResult): string | null {
+  const n = mockJudgedCount(run);
+  if (n === 0) return null;
+  const id = run.judge?.id;
+  const which = isMockJudgeId(id) ? `the mock judge ${id}` : "a mock judge";
+  return `${n} judged ${n === 1 ? "check was" : "checks were"} answered by ${which} from a fixture file, not by a model, so the judged score does not measure the agent`;
+}
+
+/**
+ * Why the badge shows the overall score although the suite asks for pass^k, or null when it does not need to. pass^k
+ * goes on the badge only when it covers every case: each case ran more than once and has a scored attempt. Otherwise
+ * a case that ran once, and may have failed, would not count towards a number that reads as the suite's.
+ */
+export function passHatKFallback(run: RunResult): string | null {
+  if (run.badgeMetric !== "pass_hat_k") return null;
+  const r = run.reliability;
+  const total = run.cases?.length ?? 0;
+  if (r === undefined) return "badge: pass_hat_k, but no case has a scored repeated attempt, so the badge shows the overall score";
+  if (r.cases >= total) return null;
+  return (
+    `badge: pass_hat_k, but pass^${r.k} covers only ${r.cases} of ${total} cases (the others ran once or have no scored attempt), ` +
+    "so the badge shows the overall score. Set repeat on the suite to show pass^k"
+  );
+}
+
+/**
+ * shields.io endpoint badge for a run. A failed run is always red. A run that passed with a mock judge is grey and
+ * says "(mock judge)", so a score from canned answers never looks like a judged result. A run that passed with a
+ * skipped judge is grey-blue, so a partial score never looks fully green. pass^k is shown only when it covers every
+ * case (see passHatKFallback).
  */
 export function badgeFor(run: RunResult, label = "markscheme"): ShieldsBadge {
   const { overall, judgeSkipped } = run.summary;
   if (overall === null) return { schemaVersion: 1, label, message: "no checks", color: "lightgrey", isError: true };
-  const useHatK = run.badgeMetric === "pass_hat_k" && run.reliability !== undefined;
+  const useHatK = run.badgeMetric === "pass_hat_k" && passHatKFallback(run) === null;
   const shown = useHatK ? (run.reliability as SuiteReliability).passHatK : overall;
   const prefix = useHatK ? `pass^${(run.reliability as SuiteReliability).k} ` : "";
-  const message = prefix + formatPercent(shown) + (judgeSkipped > 0 ? " (no judge)" : "");
+  const mock = mockJudgedCount(run) > 0;
+  const message = prefix + formatPercent(shown) + (judgeSkipped > 0 ? " (no judge)" : "") + (mock ? " (mock judge)" : "");
   let color: string;
   if (!run.passed) color = "red";
+  else if (mock) color = "grey";
   else if (judgeSkipped > 0) color = "9cf";
   else if (shown >= 0.9) color = "brightgreen";
   else if (shown >= 0.8) color = "green";

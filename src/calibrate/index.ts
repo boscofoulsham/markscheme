@@ -8,6 +8,7 @@ import type { RubricVerdict } from "../assertions/rubric.ts";
 import { UsageError } from "../errors.ts";
 import { createJudge } from "../judge/index.ts";
 import type { CalibrationReport, CliIo, Judge, LabelRecord, VerdictRecord } from "../types.ts";
+import { isMockJudgeId } from "../score.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { formatReport } from "./format.ts";
 import { readLabelsFile, readRubricFile, readVerdictsFile, type RubricFile } from "./inputs.ts";
@@ -203,7 +204,9 @@ async function fromLiveJudge(spec: string, io: CliIo, rubric: RubricFile, plan: 
   const judge = buildJudge(spec, io);
   const result = await judgeItems(judge, { id: rubric.id, text: rubric.text, fewShot: plan.fewShot }, itemsToJudge(plan));
   if (!result.ok) return { failed: result.message };
-  return { verdicts: result.verdicts, judge: { id: judge.id, source: "live" }, notes: [] };
+  // A mock judge answers from a fixture file, which can hold the labels themselves, so its report says so.
+  const source = isMockJudgeId(judge.id) ? "mock" : "live";
+  return { verdicts: result.verdicts, judge: { id: judge.id, source }, notes: [] };
 }
 
 export async function cmdCalibrate(args: string[], io: CliIo): Promise<number> {

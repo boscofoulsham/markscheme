@@ -384,10 +384,10 @@ describe("3.1 end to end: a code-writing agent through run, then rejudge in a fr
   it("scores 100% in a judged run and in rejudge, and stores the code unchanged", async () => {
     const { runCode, runOut, code, out, stored, run } = await runThenRejudge(["--judge", "mock:JUDGE"]);
     expect(runCode).toBe(0);
-    expect(runOut).toContain("code-agent: 100% (threshold 100%) PASSED");
+    expect(runOut).toContain("code-agent: 100% (mock judge) (threshold 100%) PASSED");
     expect(stored.cases[0]?.output).toBe(AGENT_OUTPUT);
     expect(code).toBe(0);
-    expect(out).toContain("code-agent: 100% (threshold 100%) PASSED");
+    expect(out).toContain("code-agent: 100% (mock judge) (threshold 100%) PASSED");
     expect(out).not.toContain("fails on stored outputs that hide text");
     expect(run.summary.overall).toBe(1);
     expect(run.cases[0]?.checks.every((check) => check.status === "pass")).toBe(true);
@@ -398,7 +398,7 @@ describe("3.1 end to end: a code-writing agent through run, then rejudge in a fr
     expect(runCode).toBe(0);
     expect(stored.cases[0]?.output).toBe(AGENT_OUTPUT);
     expect(code).toBe(0);
-    expect(out).toContain("code-agent: 100% (threshold 100%) PASSED");
+    expect(out).toContain("code-agent: 100% (mock judge) (threshold 100%) PASSED");
     expect(run.summary.overall).toBe(1);
   });
 });

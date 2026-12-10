@@ -39,10 +39,17 @@ function correctedLine(report: CalibrationReport): string {
   );
 }
 
+/** How the report's verdicts were made, for its first line. */
+function sourceText(judge: CalibrationReport["judge"]): string {
+  if (judge.source === "live") return "live";
+  if (judge.source === "mock") return "mock judge: answers from a fixture file, not a model";
+  return `recorded in ${judge.verdictsFile ?? "a verdicts file"}`;
+}
+
 /** A compact summary: what was measured, the split, dev and test metrics, the corrected pass rate and the warnings. */
 export function formatReport(report: CalibrationReport, outFile: string): string {
   const { split, judge, rubric, labels } = report;
-  const source = judge.source === "live" ? "live" : `recorded in ${judge.verdictsFile ?? "a verdicts file"}`;
+  const source = sourceText(judge);
   const lines = [
     `Rubric ${rubric.id} (sha256 ${rubric.sha256.slice(0, 12)}), judge ${judge.id} (${source})`,
     `Labels: ${labels.labelled} labelled, ${labels.unlabelled} unlabelled. Split (seed ${split.seed}): train ${split.counts.train}, dev ${split.counts.dev}, test ${split.counts.test}.`,

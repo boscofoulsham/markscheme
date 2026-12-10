@@ -161,7 +161,7 @@ describe("markscheme rejudge", () => {
     expect(bad.reliability).toMatchObject({ n: 3, passes: 0, passHatK: 0 });
     expect(good.reliability).toMatchObject({ n: 3, passes: 3, passHatK: 1 });
     expect(run.reliability).toMatchObject({ k: 3, passHatK: 0.5, passRate: 0.5 });
-    expect(readJson<ShieldsBadge>(join(dir, "judged/score.json"))).toEqual({ schemaVersion: 1, label: "markscheme", message: "pass^3 50%", color: "yellow" });
+    expect(readJson<ShieldsBadge>(join(dir, "judged/score.json"))).toEqual({ schemaVersion: 1, label: "markscheme", message: "pass^3 50% (mock judge)", color: "grey" });
     expect(readFileSync(join(dir, "judged/summary.md"), "utf8")).toContain(`Judge: ${mockSpec(dir)} (available)`);
     // No agent code ran.
     expect(existsSync(join(dir, "agent-ran.txt"))).toBe(false);

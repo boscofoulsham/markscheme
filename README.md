@@ -100,10 +100,10 @@ In CI, `judge.require_calibration` refuses a judge that has not been measured. A
 - the test TPR or TNR is below your minimum;
 - the test split has fewer than 10 human passes or fewer than 10 human fails, even with no minimums set. A one-class split is refused, because there a judge that always gives the same answer would look perfect;
 - the judge is no better than chance (TPR plus TNR not above 1);
-- the calibration was made from recorded verdicts and the suite does not set `allow_recorded: true`, because anyone can write a verdicts file;
+- the calibration was made from recorded verdicts or with a `mock` judge, and the suite does not set `allow_recorded: true`, because anyone can write a verdicts file or a mock fixture that copies the labels;
 - the file's rates or totals do not agree with its own counts.
 
-Otherwise the gate reads calibration files as given, including the source a file states, so a file edited to say `live` passes that check. Review calibration files like the suite file. Details are in [docs/judges.md](docs/judges.md).
+Otherwise the gate reads calibration files as given, including the source a file states, so a file edited to say `live` passes that check. A `mock` judge is known by its id as well, so that edit does not help it. Review calibration files like the suite file. Details are in [docs/judges.md](docs/judges.md).
 
 **2. Reliability, not one lucky run.** `repeat: k` runs every case k times. The report gives pass@k and pass^k. pass@k is the chance that at least one of k tries passes. pass^k is the chance that all k tries pass. The definitions come from [Chen and colleagues (2021)](https://arxiv.org/abs/2107.03374) and [Yao and colleagues (2024)](https://arxiv.org/abs/2406.12045). pass@k tells you what is possible. pass^k tells you what you can rely on. In this repository pass^k uses k equal to the number of attempts run. When every case ran the same number of times, it is the share of cases that passed every attempt. Pass rates come with 95% intervals. The run-level interval resamples whole cases, because attempts of one case are alike, so treating them as independent would make it too narrow. Each attempt also records tokens, LLM calls, tool calls and latency. Cost is an estimate from an editable price table, never a quote.
 
@@ -397,7 +397,7 @@ version: 2                # optional label; 1 and 2 parse the same way
 name: my-agent
 threshold: 0.8            # overall score needed to pass, 0 to 1
 repeat: 5                 # run every case 5 times (1 to 100); --repeat wins
-badge: pass_hat_k         # badge shows pass^k instead of the overall score (default: overall)
+badge: pass_hat_k         # badge shows pass^k instead of the overall score when every case repeats (default: overall)
 judge:                    # a plain string such as anthropic:claude-haiku-5-5 still works
   spec: anthropic:claude-haiku-5-5
   calibration: calibration/          # a calibration.json, or a directory of them
@@ -437,7 +437,7 @@ With `repeat`, the agent sees `MARKSCHEME_ATTEMPT` (1-based). If it writes OTel 
 
 Fuller examples are in [`examples/traces`](examples/traces).
 
-Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `claude-cli[:<model>]` (a signed-in Claude Code CLI, for local runs), `mock` for tests, or `none`. See [docs/judges.md](docs/judges.md).
+Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL`), `openai-compatible:<model>` (key from `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` for a local or third-party server), `claude-cli[:<model>]` (a signed-in Claude Code CLI, for local runs), `mock` for tests and examples (a run it judged says "(mock judge)"), or `none`. See [docs/judges.md](docs/judges.md).
 
 ### Assertions
 
@@ -530,7 +530,8 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 - Scores are weighted means, reported three ways: deterministic, judged, and overall (over everything that ran). The judged score appears separately so a flaky judge cannot hide behind solid deterministic checks.
 - The run passes when `overall >= threshold` and, if `require_judge` is set, nothing judged was skipped.
 - **With `repeat`**, an attempt passes when every check in it that ran passed. Check ids get an `@<attempt>` suffix, and the run score is the mean over all attempts. Per case you get the pass rate with a Wilson interval, pass@n, pass^n, and the mean and variance of attempt scores. Per run, pass@k and pass^k are the means over cases. When every case ran the same number of times, pass^k is the share of cases that passed every attempt. If cases ran different numbers of times, k is the smallest count. Each case then gives its unbiased pass^k at that k: 9 passes in 10 attempts gives 0.5 at k = 5. An attempt in which every check was skipped is left out and counted separately.
-- **The badge** shows the overall score. With `badge: pass_hat_k` and a repeated run it shows pass^k instead, for example `pass^10 20%`.
+- **The badge** shows the overall score. With `badge: pass_hat_k` it shows pass^k instead, for example `pass^10 20%`, but only when pass^k covers every case: every case ran more than once and has a scored attempt. Otherwise the badge shows the overall score, and the run prints a warning that says why. Set `repeat` on the suite, not on single cases, to show pass^k.
+- **A mock judge is always named.** When a `mock` judge gave any judged verdict, the console headline, `summary.md`, the report and the badge say "(mock judge)", so canned answers never pass as a judged result.
 
 | Badge | Meaning |
 |---|---|
@@ -539,6 +540,7 @@ markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
 | Yellow | Passed with a threshold below 80%, shown number under 80% |
 | Red | Failed (also when the judge was skipped under `require_judge`) |
 | Pale blue, "(no judge)" | Passed, but at least one judged check was skipped, so the number is partial |
+| Grey, "(mock judge)" | Passed, but a `mock` judge answered at least one judged check from a fixture file, not a model |
 | Grey, "no checks" | No score: no check ran, or every check that ran has weight 0 |
 
 ### Labels format (error-analysis loop)
