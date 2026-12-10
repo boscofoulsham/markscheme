@@ -213,7 +213,10 @@ async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, 
   }
 }
 
-/** Judge backed by the Claude Code CLI. Its id is "claude-cli:<model>", or "claude-cli:default". */
+/**
+ * Judge backed by the Claude Code CLI. Its id is "claude-cli:<model>", or "claude-cli:default", which names no fixed
+ * model, so the calibration gate refuses it (floatingModel in src/calibrate/gate.ts).
+ */
 export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
   const env = opts.env ?? process.env;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS;

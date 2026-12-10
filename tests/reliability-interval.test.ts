@@ -90,7 +90,7 @@ describe("attempts where no check ran", () => {
     expect(s?.usage.latencyMs).toBe(60);
     const lines = reliabilityLines(baseRun({ cases, reliability: s }));
     expect(lines[0]).toBe(
-      "reliability: 3 attempts per case over 1 case; pass@3 100%, pass^3 100%; pass rate 100% (95% interval 44% to 100%, resampling cases; rough: fewer than 10 cases); 3 attempts not scored (no check ran) and left out, so 1 case has no scored attempt",
+      "reliability: 3 attempts per case over 1 case; pass@3 100%, pass^3 100% (over 1 of 2 cases; the others ran once or have no scored attempt); pass rate 100% (95% interval 44% to 100%, resampling cases; rough: fewer than 10 cases); 3 attempts not scored (no check ran) and left out, so 1 case has no scored attempt",
     );
   });
   it("use the smallest scored count as k", () => {

@@ -11,6 +11,7 @@ import { createMockJudge } from "../src/judge/index.ts";
 import { parseSuite } from "../src/config.ts";
 import { runSuite } from "../src/runner.ts";
 import { summarise } from "../src/score.ts";
+import { HARNESS_VERSION } from "../src/version.ts";
 import type { CaseResult, CheckResult, RunResult, ShieldsBadge, SuiteCase } from "../src/types.ts";
 
 function capture(cwd: string, env: Record<string, string | undefined> = {}) {
@@ -273,8 +274,9 @@ describe("markscheme rejudge", () => {
     expect(await main(["rejudge", "--results", "v1.json", "--judge", mockSpec(dir), "--out", "judged"], c.io)).toBe(0);
     const run = readJson<RunResult>(join(dir, "judged/results.json"));
     expect(run.cases[0]?.checks[0]).toMatchObject({ status: "pass", message: "rubric met: saw the input" });
-    expect(run.harnessVersion).toBe("1.0.0");
-    expect(run.cases[0]?.input).toBeUndefined();
+    // This markscheme scored the run, and the input shown is the suite's, the one the judge saw.
+    expect(run.harnessVersion).toBe(HARNESS_VERSION);
+    expect(run.cases[0]?.input).toBe("question-xyz");
   });
 
   it("keeps a rubric check whose attempt failed before any check ran", async () => {

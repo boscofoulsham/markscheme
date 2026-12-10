@@ -317,7 +317,8 @@ async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeO
     if (again === null) counts.usageLeftOut++;
     usage.push(again);
   }
-  return { result: rescoreCase(c, perAttempt, usage), ...counts };
+  // The input shown beside the output is the suite's, the one the checks ran against, never the copy in results.json.
+  return { result: rescoreCase({ ...c, input: suiteCase.input }, perAttempt, usage), ...counts };
 }
 
 const total = (outcomes: readonly CaseOutcome[], key: keyof Counts) => outcomes.reduce((sum, o) => sum + o[key], 0);

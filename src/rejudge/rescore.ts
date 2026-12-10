@@ -9,6 +9,7 @@ import { addUsage, caseReliability, suiteReliability } from "../reliability/inde
 import { attemptScore } from "../runner.ts";
 import { formatScoreAndThreshold, noScoreReason, summarise } from "../score.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, ScoreSummary, Usage } from "../types.ts";
+import { HARNESS_VERSION } from "../version.ts";
 
 /** What decides whether a run passes. */
 export interface Gates {
@@ -37,7 +38,8 @@ export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Ju
  * for a case whose usage the runner does not record. The usage, attempt scores and reliability in results.json are
  * never kept: the case's usage is the sum over its attempts when every attempt has one, and is left out otherwise.
  * When the case stored its attempts (it ran more than once), each attempt's score and passed are recomputed from its
- * own checks, and so is the case's reliability. Everything else (output, exit code, duration, trace files) is kept.
+ * own checks, and so is the case's reliability. Everything else (input, output, exit code, duration, trace files) is
+ * kept, so the caller gives `c` with the suite's input in place of the stored one (see rejudgeCase).
  */
 export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][], usage: readonly (Usage | null)[] = []): CaseResult {
   const result: CaseResult = { ...c, checks: perAttempt.flat() };
@@ -58,12 +60,16 @@ export function rescoreCase(c: CaseResult, perAttempt: readonly CheckResult[][],
   return result;
 }
 
-/** The run with its cases replaced and every derived figure recomputed. `judge` is the judge that judged it. */
+/**
+ * The run with its cases replaced and every derived figure recomputed. `judge` is the judge that judged it.
+ * harnessVersion is this markscheme's version, since this markscheme scored the run, not the one results.json names.
+ */
 export function rescoreRun(run: RunResult, cases: CaseResult[], gates: Gates, judge: Judge): RunResult {
   const summary = summarise(cases.flatMap((c) => c.checks));
   const failureReasons = failureReasonsFor(summary, gates, judge);
   const result: RunResult = {
     ...run,
+    harnessVersion: HARNESS_VERSION,
     judge: { id: judge.id, available: judge.available() },
     threshold: gates.threshold,
     passed: failureReasons.length === 0,
