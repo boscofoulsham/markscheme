@@ -63,7 +63,7 @@ describe("checkCalibration and recorded verdicts", () => {
 
   it("reports a judge mismatch as stale before the source, so the message names the real problem first", () => {
     const answer = checkCalibration([RECORDED], MINIMUMS, { text: RUBRIC }, "mock");
-    expect(answer).toEqual({ ok: false, reason: `stale: calibrated with judge ${JUDGE}, running mock` });
+    expect(answer).toEqual({ ok: false, reason: `stale: calibrated with judge ${JUDGE}, but this run uses judge mock` });
   });
 
   it("lets the newest report for the judge decide: a newer recorded one beside an older live one is refused", () => {

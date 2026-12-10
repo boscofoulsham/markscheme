@@ -235,7 +235,7 @@ describe("markscheme rejudge", () => {
     const run = readJson<RunResult>(join(dir, "judged/results.json"));
     const judged = run.cases.flatMap((k) => k.checks.filter((x) => x.judged));
     expect(judged.map((k) => k.status)).toEqual(["error", "error"]);
-    expect(judged[0]?.message).toMatch(/^rubric: stale: calibrated with judge .+, running mock$/);
+    expect(judged[0]?.message).toMatch(/^rubric: stale: calibrated with judge .+, but this run uses judge mock$/);
     expect(judged[1]?.message).toBe("rubric-ungrounded: no calibration for this rubric");
   });
 

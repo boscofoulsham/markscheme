@@ -239,7 +239,17 @@ This is how the CI template keeps the key out of the job that runs the agent.
 node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 ```
 
-You should see the output shown in [What it looks like](#what-it-looks-like), followed by a "results written to" line: 81% on average, pass^10 of 20%. As in step 3, stderr may also name the variables kept from the agent. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
+You should see:
+
+```text
+markscheme: flaky-tickly-assistant: 81% (threshold 70%) PASSED
+  deterministic 81%, judged n/a; 57 pass, 13 fail, 0 error, 0 skipped
+  reliability: 10 attempts per case over 5 cases; pass@10 100%, pass^10 20%; pass rate 80% (95% interval 67% to 92%, resampling cases; rough: fewer than 10 cases)
+  usage: 21786 tokens (50 LLM calls, 0 tool calls); estimated cost $0.0270
+  results written to .markscheme/flaky
+```
+
+That is 81% on average and pass^10 of 20%. As in step 3, stderr may also name the variables kept from the agent. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
 
 ### 6. Calibrate a judge on the bundled data
 
@@ -253,10 +263,13 @@ This prints the table shown above, plus a few more lines: which items became few
 
 ```sh
 node src/cli.ts compare examples/compare/baseline.json examples/compare/candidate-bad.json --fail-on-regression significant
+```
+
+```sh
 node src/cli.ts run --config examples/traces/markscheme.yml --out .markscheme/traces-demo
 ```
 
-The first prints the regression report and exits with code 1. On your own small suites expect "no significant change" more often: fewer than 5 changed cases are never called significant. The second runs trajectory checks on hand-written traces of a fictional booking agent. It should pass:
+Run them one at a time. The first prints the regression report and exits with code 1, as intended. On your own small suites expect "no significant change" more often: fewer than 5 changed cases are never called significant. The second runs trajectory checks on hand-written traces of a fictional booking agent. It should pass:
 
 ```text
 markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
@@ -301,7 +314,7 @@ The key is read from the environment only. It is never written to results.
 ### Next steps
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
-- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder, which is created when you save the first one. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). Each item shows only the checks that failed, so a passing case shows none. It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder, which is created when you save the first one. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does. For a worked example with a sources file, run `node src/cli.ts copy examples/copy/copy.md --sources examples/copy/sources.yml --config examples/copy/copy.yml --out .markscheme/copy-example`. With no key its 3 judged checks are skipped.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. To run it again, add `--force` or pick another `--out`. See [docs/synth.md](docs/synth.md).

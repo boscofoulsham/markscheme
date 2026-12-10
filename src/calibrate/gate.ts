@@ -226,7 +226,7 @@ export function checkCalibration(
   }
   const sameJudge = sameText.filter((r) => r.judge.id === judgeId);
   if (sameJudge.length === 0) {
-    return { ok: false, reason: `stale: calibrated with judge ${newest(sameText).judge.id}, running ${judgeId}` };
+    return { ok: false, reason: `stale: calibrated with judge ${newest(sameText).judge.id}, but this run uses judge ${judgeId}` };
   }
   const report = newest(sameJudge);
   const counts = testCounts(report);

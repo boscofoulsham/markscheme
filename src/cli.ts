@@ -288,7 +288,29 @@ function checkDeferJudge(values: { judge?: string; "require-judge": boolean; "ju
  */
 function noteHiddenVariables(env: Record<string, string | undefined>, passthrough: readonly string[] | undefined, io: CliIo): void {
   const hidden = hiddenVariableNames(env, passthrough);
-  if (hidden.length > 0) io.stderr(`markscheme: hidden from the agent because they look like secrets or secret settings: ${hidden.join(", ")}. To pass one on, list it in run.env_passthrough.\n`);
+  if (hidden.length > 0) io.stderr(`markscheme: hidden from the agent because they look like secrets or secret settings: ${summariseNames(hidden)}. To pass one on, list it in run.env_passthrough.\n`);
+}
+
+/** Prefixes whose settings are hidden as a family; two or more of one family are shown as `AWS_* (3)`. */
+const HIDDEN_FAMILIES: readonly string[] = ["ACTIONS_", "AWS_", "AZURE_", "GIT_CONFIG_"];
+/** At most this many entries are shown; the rest are counted. */
+const MAX_HIDDEN_SHOWN = 10;
+
+/** Sorted names, with families of settings folded and the list capped, so the line stays short in CI shells. */
+export function summariseNames(names: readonly string[]): string {
+  const entries: string[] = [];
+  const folded = new Set<string>();
+  for (const family of HIDDEN_FAMILIES) {
+    const members = names.filter((n) => n.startsWith(family));
+    if (members.length >= 2) {
+      entries.push(`${family}* (${members.length})`);
+      for (const m of members) folded.add(m);
+    }
+  }
+  for (const n of names) if (!folded.has(n)) entries.push(n);
+  entries.sort();
+  if (entries.length <= MAX_HIDDEN_SHOWN) return entries.join(", ");
+  return `${entries.slice(0, MAX_HIDDEN_SHOWN).join(", ")} and ${entries.length - MAX_HIDDEN_SHOWN} more`;
 }
 
 async function cmdRun(args: string[], io: CliIo): Promise<number> {

@@ -86,7 +86,7 @@ describe("loadCalibrationGate", () => {
     const gate = loadCalibrationGate({ path: "c.json" }, dirWith({ "c.json": report() }));
     expect(gate.check({ text: RUBRIC }, "anthropic:claude-sonnet-5-5")).toEqual({
       ok: false,
-      reason: "stale: calibrated with judge anthropic:claude-haiku-5-5, running anthropic:claude-sonnet-5-5",
+      reason: "stale: calibrated with judge anthropic:claude-haiku-5-5, but this run uses judge anthropic:claude-sonnet-5-5",
     });
   });
 
@@ -242,7 +242,7 @@ describe("llm-rubric with a calibration gate", () => {
 
   it("errors without calling the judge when the gate refuses", async () => {
     const refusals: Array<[CalibrationGate, string, string]> = [
-      [gate(), "anthropic:claude-sonnet-5-5", "stale: calibrated with judge anthropic:claude-haiku-5-5, running anthropic:claude-sonnet-5-5"],
+      [gate(), "anthropic:claude-sonnet-5-5", "stale: calibrated with judge anthropic:claude-haiku-5-5, but this run uses judge anthropic:claude-sonnet-5-5"],
       [gate(undefined, report({}, { tnr: 0.5 })), HAIKU, "calibration below threshold: test TNR 0.50 is under 0.80 (test split: 20 passes, 20 fails)"],
       [gate(undefined, report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") } })), HAIKU, "no calibration for this rubric"],
       [loadCalibrationGate({ path: "missing.json" }, dirWith({})), HAIKU, "cannot read calibration missing.json (ENOENT)"],
