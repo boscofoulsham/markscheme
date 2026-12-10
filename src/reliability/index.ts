@@ -52,7 +52,8 @@ export function spanTiming(spans: readonly TraceSpan[]): SpanTiming {
       incomplete++;
     }
   }
-  return { extentMs: complete > 0 ? last - first : null, complete, incomplete };
+  // Span times are kept to the microsecond (see nanosToMs); the extent is given in whole milliseconds.
+  return { extentMs: complete > 0 ? Math.round(last - first) : null, complete, incomplete };
 }
 
 /** Sum of token counts, capped at MAX_TOKEN_COUNT so it stays a finite, exact whole number. */

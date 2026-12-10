@@ -72,6 +72,9 @@ const KIND_BY_OPERATION: Record<string, SpanKind> = {
   // and the tool calls it asked for, and a reranking call. Neither is a model call or a tool call.
   agent_step: "other",
   rerank: "other",
+  // Its experimental decide and extract operations: a root span over the model calls they make, like invoke_agent.
+  decide: "agent",
+  extract: "agent",
 };
 
 /** The kind a known operation name marks, in any letter case; undefined when the name is missing or unknown. */

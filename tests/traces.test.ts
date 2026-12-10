@@ -72,14 +72,14 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
     ]);
   });
 
-  it("keeps nanosecond numbers beyond 2^53 exact to the millisecond", () => {
+  it("keeps nanosecond numbers beyond 2^53 exact to the microsecond", () => {
     // As a double, 1765270800999999999 rounds up to ...801000000000, which would give the wrong millisecond.
     expect(Math.floor(Number("1765270800999999999") / 1e6)).toBe(1765270801000);
     // Written as raw text: a JavaScript number literal would already be rounded.
     const line = flat({ start_time_unix_nano: "START", end_time_unix_nano: "1765270801999999999" }).replace('"START"', "1765270800999999999");
     const span = only(spansOf(line));
-    expect(span.startMs).toBe(1765270800999);
-    expect(span.endMs).toBe(1765270801999);
+    expect(span.startMs).toBe(1765270800999.999);
+    expect(span.endMs).toBe(1765270801999.999);
   });
 
   it("classifies spans by gen_ai.operation.name, not by span name", () => {
@@ -350,8 +350,9 @@ describe("orderSpans", () => {
 
 describe("JSON helpers", () => {
   it("converts nanoseconds to milliseconds and treats 0 or junk as no time", () => {
-    expect(nanosToMs("1765270800123456789")).toBe(1765270800123);
+    expect(nanosToMs("1765270800123456789")).toBe(1765270800123.456);
     expect(nanosToMs(1765270800123000000)).toBe(1765270800123);
+    expect(nanosToMs("1765270800000000100")).toBe(1765270800000);
     expect(nanosToMs("0")).toBeNull();
     expect(nanosToMs("12abc")).toBeNull();
     expect(nanosToMs(-5)).toBeNull();

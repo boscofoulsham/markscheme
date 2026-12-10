@@ -410,3 +410,13 @@ describe("fixed-output cases with recorded traces (review round 12)", () => {
     expect(report).not.toContain("FORGED");
   });
 });
+
+describe("stored durations (review round 13)", () => {
+  it("publishes a negative or non-finite duration as 0, never as a negative time", async () => {
+    const suite = "name: d\nthreshold: 1\nrun:\n  command: echo hi\ncases:\n  - id: c\n    input: x\n    assert:\n      - { type: contains, value: hi }\n";
+    const { run } = await forgeAndRejudge(suite, (stored) => {
+      stored.cases[0]!.durationMs = -2000000000;
+    });
+    expect(run.cases[0]!.durationMs).toBe(0);
+  });
+});

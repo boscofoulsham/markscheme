@@ -119,7 +119,7 @@ jobs:
           test "$JUDGE_SKIPPED" = "0"
           grep -q '"judged": *true' examples/agent-suite/.markscheme/results.json
 
-  # The three-job template (examples/workflows/agent-repo-v2.yml) end to end, as the action runs it: the agent writes
+  # The eval and judge jobs of the three-job template (examples/workflows/agent-repo-v2.yml), as the action runs them: the agent writes
   # its own trace files in one job, the artefact carries them, and a fresh job judges them. No API key anywhere.
   template-eval:
     name: Template flow, eval job (defer-judge, agent-written traces)

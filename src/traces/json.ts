@@ -30,29 +30,35 @@ function keepNanoDigits(key: string, value: unknown, context?: { source?: string
   return value;
 }
 
-const NANOS_PER_MS = 1_000_000n;
+const NANOS_PER_MICRO = 1_000n;
 
 /**
- * Converts an OTel nanosecond timestamp (decimal string or number) to Unix milliseconds, rounding
- * down. Zero, negative or unreadable values give null (OTLP uses 0 for "not set").
+ * Converts an OTel nanosecond timestamp (decimal string or number) to Unix milliseconds, kept to within a microsecond so
+ * that the order of spans less than a millisecond apart is not lost (a mocked or replayed model call can be that
+ * short). Zero, negative or unreadable values give null (OTLP uses 0 for "not set").
  */
 export function nanosToMs(v: unknown): number | null {
   if (typeof v === "string" && /^\d{1,30}$/.test(v)) {
-    const ms = Number(BigInt(v) / NANOS_PER_MS);
-    return ms > 0 ? ms : null;
+    const ms = Number(BigInt(v) / NANOS_PER_MICRO) / 1000;
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
   }
   if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-    const ms = Math.floor(v / 1e6);
+    const ms = Math.floor(v / 1e3) / 1000;
     return ms > 0 ? ms : null;
   }
   return null;
 }
 
-/** Parses an ISO 8601 timestamp to Unix milliseconds, or null. */
+/**
+ * Converts an ISO 8601 time to Unix milliseconds. Digits of the seconds past the third (the Python SDK writes
+ * microseconds) are kept to the microsecond, as in nanosToMs.
+ */
 export function isoToMs(v: unknown): number | null {
   if (typeof v !== "string") return null;
   const ms = Date.parse(v);
-  return Number.isFinite(ms) ? ms : null;
+  if (!Number.isFinite(ms)) return null;
+  const fraction = /T\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(v);
+  return fraction === null ? ms : ms + Number((fraction[1] ?? "").padEnd(3, "0")) / 1000;
 }
 
 /** Tool results are kept to this many characters (UTF-16 code units). */

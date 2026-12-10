@@ -95,6 +95,21 @@ async function makeJudge(spec: string | undefined, io: CliIo, cacheDir: string |
   return judge;
 }
 
+/**
+ * Says on stderr why a judge that was asked for skipped judged checks, once per reason (at most 3), when it seemed
+ * available at the start (a claude-cli judge that is not signed in, say). Otherwise the reason is only in summary.md.
+ */
+export function noteJudgeSkips(run: RunResult, io: Pick<CliIo, "stderr">): void {
+  if (run.judge.id === null || run.judge.id === "none" || !run.judge.available) return;
+  const reasons = new Set<string>();
+  for (const check of run.cases.flatMap((c) => c.checks)) {
+    if (check.status === "skipped" && check.message.startsWith("judge skipped: ")) reasons.add(check.message.slice("judge skipped: ".length));
+  }
+  for (const reason of [...reasons].slice(0, 3)) io.stderr(`markscheme: judge ${run.judge.id} skipped judged checks: ${truncateForLine(reason)}\n`);
+}
+
+const truncateForLine = (text: string): string => (text.length > 200 ? `${text.slice(0, 197)}...` : text).replace(/\s+/g, " ");
+
 /** Variables that hold a judge key or judge setting. Their presence where the agent runs defeats --defer-judge. */
 const JUDGE_KEY_VARS: readonly string[] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MARKSCHEME_JUDGE"];
 
@@ -400,6 +415,7 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
   if (values.repeat !== undefined) raw.repeatOverride = config.repeat as number;
   if (deferJudge) markDeferred(raw);
   const run = await writeResults(raw, outDir, io);
+  if (!deferJudge) noteJudgeSkips(run, io);
   io.stdout(shortSummary(run, displayPath(outDir, io.cwd), { deferred: deferJudge }));
   if (deferJudge && run.summary.judgeSkipped > 0) {
     io.stdout(DEFERRED_NOTE);

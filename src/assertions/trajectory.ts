@@ -706,13 +706,16 @@ interface UnhandledError {
 const hasError = (s: TraceSpan): boolean => s.error !== undefined && s.error !== null;
 
 /**
- * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time. When either
+ * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time, and after its
+ * start time. When either
  * time is unknown, the trace order (start time, then file order) decides.
  */
 function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
   const end = failed.span.endMs;
   const start = later.span.startMs;
-  if (end !== null && start !== null) return start >= end;
+  // Times are kept to the microsecond. A span that starts at the same moment as the failed one cannot have seen its
+  // result, even when the failed span took no time at all.
+  if (end !== null && start !== null) return start >= end && (failed.span.startMs === null || start > failed.span.startMs);
   return later.index > failed.index;
 }
 

@@ -20,7 +20,8 @@ Fixes found by repeated independent reviews. No config or results format changes
 - **Traces**
   - Reads Claude Code subagent transcripts, session folders and continued sessions.
   - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
-  - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step` and `rerank` operations.
+  - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step`, `rerank`, `decide` and `extract` operations.
+  - Keeps span times to within a microsecond, so spans less than a millisecond apart (a mocked model call) stay in order for `no-error-unhandled` and `tool-order`.
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
   - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.
@@ -44,6 +45,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - `compare` scores a case the same way in both runs when only one run used `repeat`.
   - Rejudge refuses stored attempts on a case the suite runs once.
   - Rejudge never reads trace files that `results.json` adds to a fixed-output case, and publishes the suite's output for it.
+  - Rejudge publishes a negative or non-finite stored duration as 0.
   - Nested LLM spans that record one call (a framework and the provider SDK) count once.
   - `no-error-unhandled` passes an error that the call around it recovered from.
 - **Runner**
@@ -55,6 +57,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - A comparison is not run, and no badge is published, after a refused rejudge.
   - CI runs the template's eval and judge jobs (with `repeat: 2`) and tests Node 22.18.0.
 - **CLI**
+  - A judge that starts but then skips judged checks (a `claude-cli` judge that is not signed in) says why on stderr.
   - `copy` writes to `.markscheme/copy` by default, so it no longer overwrites a run's `results.json` in `.markscheme`.
   - Clearer messages: `DEFERRED` for deferred runs, the first error under the headline, "did you mean" for a mistyped assertion type, and the key to set for a judge that cannot run.
 

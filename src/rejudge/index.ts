@@ -141,10 +141,15 @@ interface StoredAttempt {
   traceFiles: string[];
 }
 
-/** One attempt as results.json stored it: the stored attempt when the case ran more than once (planCase checked it is there), otherwise the case. */
-function storedAttempt(c: CaseResult, attempt: number): StoredAttempt {
+/**
+ * One attempt as results.json stored it: the stored attempt when the case ran more than once (planCase checked it is
+ * there), otherwise the case. A duration that is negative or not a finite number counts as 0, and a fixed-output case,
+ * which runs no command, always has 0, as in the run.
+ */
+function storedAttempt(c: CaseResult, suiteCase: SuiteCase, attempt: number): StoredAttempt {
   const a = c.attempts?.[attempt - 1] ?? c;
-  return { output: a.output, exitCode: a.exitCode, truncated: a.outputTruncated === true, durationMs: a.durationMs, traceFiles: a.traceFiles ?? [] };
+  const durationMs = suiteCase.output === undefined ? saneDuration(a.durationMs) : 0;
+  return { output: a.output, exitCode: a.exitCode, truncated: a.outputTruncated === true, durationMs, traceFiles: a.traceFiles ?? [] };
 }
 
 /** The context the runner gives every check of an attempt, built from what results.json stored. */
@@ -275,7 +280,7 @@ function readsTraces(suiteCase: SuiteCase, attempts: number): boolean {
 }
 
 async function planAttempt(slots: Slot[], c: CaseResult, suiteCase: SuiteCase, attempt: number, withTraces: boolean, opts: RejudgeOptions): Promise<AttemptPlan> {
-  const stored = storedAttempt(c, attempt);
+  const stored = storedAttempt(c, suiteCase, attempt);
   const failed = slots.length > 0 && slots.every((s) => attemptFailed(s.check));
   // An attempt that failed before its checks ran read no traces in the run, so none are read here either.
   const traces = withTraces && !failed ? await loadAttemptTraces(suiteCase, stored.traceFiles, opts.traceDirs) : null;
@@ -324,8 +329,18 @@ async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeO
     usage.push(again);
   }
   // The input shown beside the output is the suite's, the one the checks ran against, never the copy in results.json.
-  const shown = suiteCase.output === undefined ? { ...c, input: suiteCase.input } : fixedOutputCase(c, suiteCase.input, outputs, files);
+  const shown = suiteCase.output === undefined ? withSaneDurations({ ...c, input: suiteCase.input }) : fixedOutputCase(c, suiteCase.input, outputs, files);
   return { result: rescoreCase(shown, perAttempt, usage), ...counts };
+}
+
+/** A duration as published: one that is negative or not a finite number becomes 0, as storedAttempt reads it. */
+const saneDuration = (d: unknown): number => (typeof d === "number" && Number.isFinite(d) && d >= 0 ? d : 0);
+
+/** The case with every stored duration made sane, so the published results never show a negative time. */
+function withSaneDurations(c: CaseResult): CaseResult {
+  const result: CaseResult = { ...c, durationMs: saneDuration(c.durationMs) };
+  if (c.attempts !== undefined) result.attempts = c.attempts.map((a) => ({ ...a, durationMs: saneDuration(a.durationMs) }));
+  return result;
 }
 
 /**

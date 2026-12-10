@@ -61,3 +61,30 @@ describe("a real @ai-sdk/otel export", () => {
     }
   });
 });
+
+// Three more real exports, made the same way (ai 7.1.4, @ai-sdk/otel 1.0.194, MockLanguageModelV4) by the round 13
+// reviewer: a tool that fails and is the last thing in the run, a failing tool the model then answers after, and a
+// streamed tool call. A mock model call takes well under a millisecond, so span times must keep their microseconds.
+describe("real @ai-sdk/otel exports with failing tools and streaming", () => {
+  const read = (name: string) => parseTraceText(readFileSync(join(import.meta.dirname, "fixtures", "traces", name), "utf8"), name);
+  const check = async (name: string, type: AssertionType, value?: unknown) => {
+    const parsed = read(name);
+    return evaluateTrajectory({ type, value }, { caseId: "c", index: 0, output: "", exitCode: null, traces: parsed.traces, traceErrors: parsed.errors });
+  };
+
+  it("fails no-error-unhandled when the run ends on the failed tool", async () => {
+    const v = await check("ai-sdk-otel-tool-error-last.jsonl", "no-error-unhandled");
+    expect(v.status).toBe("fail");
+    expect(v.message).toContain("cancel_booking failed (boom) and the trace ends there");
+  });
+
+  it("passes no-error-unhandled when a later model call follows the failed tool", async () => {
+    const v = await check("ai-sdk-otel-tool-error-recovered.jsonl", "no-error-unhandled");
+    expect(v).toMatchObject({ status: "pass", message: "1 error, followed by an LLM call" });
+  });
+
+  it("reads a streamed tool call", async () => {
+    expect((await check("ai-sdk-otel-stream.jsonl", "tool-called", "search")).status).toBe("pass");
+    expect((await check("ai-sdk-otel-stream.jsonl", "tool-not-called", "cancel_*")).status).toBe("pass");
+  });
+});
