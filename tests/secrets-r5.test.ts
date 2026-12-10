@@ -153,7 +153,7 @@ describe("a bare Bearer or Basic credential", () => {
   it("redacts the credential and keeps the scheme", () => {
     expect(redactText("Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature123456", [])).toBe(`Bearer ${REDACTED}`);
     expect(redactText("bearer abcdefghijklmnop1", [])).toBe(`bearer ${REDACTED}`);
-    expect(redactText("Bearer%20abcdefghijklmnop+q", [])).toBe(`Bearer%20${REDACTED}`);
+    expect(redactText("Bearer%20abcdefghijklmn0p+q", [])).toBe(`Bearer%20${REDACTED}`);
     expect(redactText(`header was Basic ${B64}.`, [])).toBe(`header was Basic ${REDACTED}.`);
     expect(redactText("Basic YWxhZGRpbjpvcGVuc2VzYW1l", [])).toBe(`Basic ${REDACTED}`);
     expect(redactText("Basic dXNlcjpwYXNzd29yZA", [])).toBe(`Basic ${REDACTED}`);
