@@ -33,6 +33,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - Many more credential names, token formats and value shapes are caught.
   - Placeholders, settings, code and ordinary prose are left alone.
   - A secret in a JSON field, an XML element such as `<password>`, or a quoted string set by a secret name is redacted whole, whatever its shape.
+  - Lower-case password keys (`db_password`, `dbPassword`, `pwd`) are redacted too, while list settings such as `AUTH_PASSWORD_VALIDATORS` and joined words such as `next_page_cursor` are left alone.
   - The judge sees the redacted output in `run` too.
   - A stderr line names the variables kept from the agent.
 - **Judges**
