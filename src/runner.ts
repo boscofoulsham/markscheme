@@ -4,8 +4,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { maskLeakedAttempt } from "./assertions/memory.ts";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
@@ -55,7 +55,21 @@ export interface CommandResult {
   stderrTruncated: boolean;
   /** Set when the process could not be started. */
   spawnError?: string;
+  /**
+   * True when the command exited but something it started in the background still held stdout or stderr open
+   * EXIT_GRACE_MS later. The command's process group was then stopped, and the output is what came before that.
+   */
+  outputHeldOpen: boolean;
 }
+
+/**
+ * How long, after the command exits, the runner waits for stdout and stderr to close. A process the command left in
+ * the background can hold them open; after this the runner stops the process group and keeps the output so far.
+ */
+export const EXIT_GRACE_MS = 2000;
+
+/** The note on every check of an attempt whose command left a background process holding its output open. */
+export const OUTPUT_HELD_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so markscheme stopped it after ${EXIT_GRACE_MS / 1000} s and kept the output printed until then`;
 
 /** Turns a var name into the suffix of MARKSCHEME_VAR_<NAME>: upper case, other characters become "_". */
 export function envVarName(name: string): string {
@@ -127,6 +141,7 @@ export function runCommand(
     const out = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     const err = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     let timedOut = false;
+    let outputHeldOpen = false;
     let settled = false;
     let graceTimer: NodeJS.Timeout | undefined;
 
@@ -143,6 +158,7 @@ export function runCommand(
         timedOut,
         stdoutTruncated: out.truncated(),
         stderrTruncated: err.truncated(),
+        outputHeldOpen,
       };
       if (spawnError !== undefined) result.spawnError = spawnError;
       done(result);
@@ -167,6 +183,18 @@ export function runCommand(
     child.stdout.on("data", (b: Buffer) => out.add(b));
     child.stderr.on("data", (b: Buffer) => err.add(b));
     child.on("error", (e) => finish(null, e.message));
+    // "close" waits for every holder of stdout and stderr, which includes processes the command left in the
+    // background. So once the command itself exits, the timeout no longer applies: wait EXIT_GRACE_MS for the pipes
+    // to close, then stop the process group and finish with the command's own exit code.
+    child.on("exit", (code) => {
+      if (timedOut) return;
+      clearTimeout(timer);
+      graceTimer = setTimeout(() => {
+        outputHeldOpen = true;
+        killTree(child.pid, () => child.kill("SIGKILL"));
+        finish(code);
+      }, EXIT_GRACE_MS);
+    });
     child.on("close", (code) => finish(code));
 
     // A command that never reads stdin may close it early; that is not an error.
@@ -212,17 +240,62 @@ function traceFilesIn(dir: string): TraceSource[] {
   return existsSync(dir) ? [{ path: dir, allSubfolders: true }] : [];
 }
 
-/** Marks a trace path that lies outside both folders, so only its file name is stored. */
+/** Marks a trace path that lies outside both folders and came from no `traces:` entry, so only its file name is stored. */
 export const OUTSIDE_FOLDERS_NOTE = "(outside the suite and results folders, so only the file name is kept)";
 
 /**
- * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
- * otherwise relative to the results folder (outDir) when inside that, otherwise only the file name with a note.
- * Never an absolute path, so a home folder or user name does not leak.
+ * A `traces:` path with a leading `~` (alone, or followed by a slash) replaced by the home folder (os.homedir(), which
+ * reads HOME where it is set). Other paths are returned as they are. Run and rejudge both read a case's `traces:`
+ * through this, so they find the same files.
  */
-export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined): string {
+export function expandHome(path: string, home: string = homedir()): string {
+  if (path === "~") return home;
+  if (path.startsWith("~/") || (sep === "\\" && path.startsWith("~\\"))) return join(home, path.slice(2));
+  return path;
+}
+
+/** A case's `traces:` paths as the runner and rejudge read them: with `~` expanded (see expandHome). */
+export function suiteTracePaths(c: SuiteCase): string[] {
+  return (c.traces ?? []).map((path) => expandHome(path));
+}
+
+/** The start of the stored path of a file that `traces:` entry `entry` (1-based) gave, outside both folders. */
+export function suiteTracesMarker(entry: number): string {
+  return `[suite traces: entry ${entry}]`;
+}
+
+/** Reads the entry number from a stored path that starts with suiteTracesMarker, or returns undefined. */
+export function suiteTracesEntry(stored: string): number | undefined {
+  const match = /^\[suite traces: entry ([1-9]\d{0,5})\] /.exec(stored);
+  return match === null ? undefined : Number(match[1]);
+}
+
+/**
+ * The `traces:` entry (1-based) that gives `absolute`, with the file's path relative to the folder that holds the
+ * entry: the entry itself, a file inside it when it is a folder, or the `<entry>.jsonl` beside it (see loadTraces).
+ */
+function fromSuiteTraces(absolute: string, suiteDir: string, suiteTraces: readonly string[]): { entry: number; path: string } | undefined {
+  const file = resolve(absolute);
+  for (const [index, configured] of suiteTraces.entries()) {
+    const entry = resolve(suiteDir, expandHome(configured));
+    if (file === entry || file === `${entry}.jsonl` || isInside(entry, file)) return { entry: index + 1, path: relative(dirname(entry), file) || basename(file) };
+  }
+  return undefined;
+}
+
+/**
+ * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
+ * otherwise relative to the results folder (outDir) when inside that. A file outside both that a `traces:` entry of
+ * the case gave (`suiteTraces`, as the suite file has them) is stored as suiteTracesMarker(entry) and its path
+ * relative to the folder that holds the entry, and rejudge reads that entry again from the suite file. Any other
+ * file is stored as its file name with OUTSIDE_FOLDERS_NOTE. Never an absolute path, so a home folder or user name
+ * does not leak.
+ */
+export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined, suiteTraces: readonly string[] = []): string {
   if (isInside(suiteDir, absolute)) return relative(resolve(suiteDir), resolve(absolute)) || ".";
   if (outDir !== undefined && isInside(outDir, absolute)) return relative(resolve(outDir), resolve(absolute)) || ".";
+  const given = fromSuiteTraces(absolute, suiteDir, suiteTraces);
+  if (given !== undefined) return `${suiteTracesMarker(given.entry)} ${given.path}`;
   return `${basename(absolute)} ${OUTSIDE_FOLDERS_NOTE}`;
 }
 
@@ -286,7 +359,8 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
-  const tracePaths: TraceSource[] = [...(c.traces ?? [])];
+  let outputHeldOpen = false;
+  const tracePaths: TraceSource[] = suiteTracePaths(c);
 
   if (c.output !== undefined) {
     output = c.output;
@@ -316,6 +390,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
+    outputHeldOpen = r.outputHeldOpen;
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
@@ -331,7 +406,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   let traceFiles: string[] = [];
   if (tracePaths.length > 0) {
     try {
-      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir));
+      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir, c.traces));
       traces = loaded.traces;
       traceFiles = loaded.files;
       if (loaded.errors.length > 0) traceErrors = loaded.errors;
@@ -354,7 +429,9 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
     if (suite.gate !== undefined) ctx.calibration = suite.gate;
     if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
-    checks.push(await evaluateAssertion(a, ctx));
+    const check = await evaluateAssertion(a, ctx);
+    if (outputHeldOpen) check.details = { ...check.details, note: OUTPUT_HELD_OPEN_NOTE };
+    checks.push(check);
   }
   return { output, outputTruncated, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
 }

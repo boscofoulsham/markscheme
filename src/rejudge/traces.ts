@@ -1,11 +1,13 @@
 // Reads an attempt's traces again for markscheme rejudge, so trajectory checks are evaluated again rather than taken
-// from results.json. The trace list in results.json is untrusted (it comes from the job that ran the agent), so a
-// stored path is only read when it names a trace file (.jsonl, .ndjson or .json) inside the suite folder or the
-// results folder, after following links. The suite's own `traces:` paths come from the suite file, as in the run.
+// from results.json. The suite case's own `traces:` paths come from the trusted suite file, so they are read from it,
+// as in the run, wherever they point. The trace list in results.json is untrusted (it comes from the job that ran the
+// agent), so a stored path is only read when it names a trace file (.jsonl, .ndjson or .json) inside the suite folder
+// or the results folder, after following links. A stored path that says a `traces:` entry gave it (see
+// suiteTracesMarker in src/runner.ts) is not read: that entry is read again from the suite file instead.
 
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { isInside, OUTSIDE_FOLDERS_NOTE, storedTracePath } from "../runner.ts";
+import { isInside, OUTSIDE_FOLDERS_NOTE, storedTracePath, suiteTracePaths, suiteTracesEntry } from "../runner.ts";
 import { loadTraces } from "../traces/index.ts";
 import type { SuiteCase, Trace } from "../types.ts";
 
@@ -67,24 +69,43 @@ function quotedPath(stored: string): string {
 }
 
 /**
- * Loads an attempt's traces as the runner did: the suite case's `traces:` paths first, then the stored files.
- * With folders given, a stored file that is not a trace file inside them (missing, outside, or a link that leads
- * out), or more than MAX_TRACE_FILES_PER_ATTEMPT of them, makes the load "unreadable". Without folders it is
+ * The stored files of an attempt that rejudge reads itself, as absolute paths, or the problem that makes the load
+ * "unreadable". A stored path a `traces:` entry of the case gave (suiteTracesEntry) is left out, since that entry is
+ * read from the suite file, but it must name an entry the case has.
+ */
+function storedFilesToRead(storedFiles: readonly string[], entries: number, dirs: TraceDirs): { paths: string[] } | { problem: string } {
+  if (storedFiles.length > MAX_TRACE_FILES_PER_ATTEMPT) {
+    return { problem: `results.json lists ${storedFiles.length} trace files for this attempt, more than the ${MAX_TRACE_FILES_PER_ATTEMPT} rejudge reads` };
+  }
+  const paths: string[] = [];
+  for (const stored of storedFiles) {
+    const entry = suiteTracesEntry(stored);
+    if (entry !== undefined) {
+      if (entry > entries) return { problem: `the stored trace file ${quotedPath(stored)} names a \`traces:\` entry that this case of the suite file does not have` };
+      continue;
+    }
+    const path = resolveStoredTrace(stored, dirs);
+    if (path === null) return { problem: `the stored trace file ${quotedPath(stored)} is not a trace file inside the suite folder or the results folder` };
+    paths.push(path);
+  }
+  return { paths };
+}
+
+/**
+ * Loads an attempt's traces as the runner did: the suite case's `traces:` paths first (with `~` expanded, as the
+ * runner does), then the stored files. A `traces:` path that does not exist where rejudge runs is a trace error that
+ * names it, as in the run, so its trajectory checks do not pass on it. With folders given, a stored file that is not a
+ * trace file inside them (missing, outside, or a link that leads out), a stored `traces:` entry the case does not
+ * have, or more than MAX_TRACE_FILES_PER_ATTEMPT stored files, makes the load "unreadable". Without folders it is
  * "no-folders" whenever there is a trace to read.
  */
 export async function loadAttemptTraces(suiteCase: SuiteCase, storedFiles: readonly string[], dirs: TraceDirs | undefined): Promise<TraceLoad> {
-  const configured = suiteCase.traces ?? [];
+  const configured = suiteTracePaths(suiteCase);
   if (configured.length === 0 && storedFiles.length === 0) return { status: "read", traces: { traces: [], errors: [], notes: [] } };
   if (dirs === undefined) return { status: "no-folders" };
-  if (storedFiles.length > MAX_TRACE_FILES_PER_ATTEMPT) {
-    return { status: "unreadable", problem: `results.json lists ${storedFiles.length} trace files for this attempt, more than the ${MAX_TRACE_FILES_PER_ATTEMPT} rejudge reads` };
-  }
-  const resolved: string[] = [];
-  for (const stored of storedFiles) {
-    const path = resolveStoredTrace(stored, dirs);
-    if (path === null) return { status: "unreadable", problem: `the stored trace file ${quotedPath(stored)} is not a trace file inside the suite folder or the results folder` };
-    resolved.push(path);
-  }
-  const loaded = await loadTraces([...configured, ...resolved], dirs.suite, (absolute) => storedTracePath(absolute, dirs.suite, dirs.results));
+  const stored = storedFilesToRead(storedFiles, configured.length, dirs);
+  if ("problem" in stored) return { status: "unreadable", problem: stored.problem };
+  const show = (absolute: string) => storedTracePath(absolute, dirs.suite, dirs.results, suiteCase.traces);
+  const loaded = await loadTraces([...configured, ...stored.paths], dirs.suite, show);
   return { status: "read", traces: { traces: loaded.traces, errors: loaded.errors, notes: loaded.notes } };
 }

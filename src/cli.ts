@@ -342,23 +342,35 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
 /** Files writeResults derives from results.json. */
 const DERIVED_FILES = ["score.json", "summary.md", "report.html"] as const;
 
+/** Removes the files writeResults derives from results.json from `outDir`. An out folder that is a file holds none. */
 function removeDerivedFiles(outDir: string): void {
-  for (const name of DERIVED_FILES) rmSync(join(outDir, name), { force: true });
+  for (const name of DERIVED_FILES) {
+    try {
+      rmSync(join(outDir, name), { force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOTDIR") throw err;
+    }
+  }
 }
 
+const REJUDGE_OPTIONS = {
+  results: { type: "string", short: "r" },
+  config: { type: "string", short: "c", default: "markscheme.yml" },
+  out: { type: "string", short: "o", default: ".markscheme" },
+  "require-judge": { type: "boolean", default: false },
+  judge: { type: "string" },
+  "judge-cache": { type: "string" },
+  "escalate-to": { type: "string" },
+  repeat: { type: "string" },
+} as const;
+
 /**
- * Runs `check` on the results file that rejudge was given. If the check refuses it and that file is the results.json
- * in --out, the score, summary and report made from it are removed before the error goes on. They describe results
- * that rejudge refused, and in CI the agent's job wrote them, so they must not be published as judged. A results
- * file elsewhere (a mistyped path, say) leaves --out as it was.
+ * The --out folder of a rejudge, read without checking the other arguments, so its derived files can be removed
+ * before anything else can stop rejudge. A missing or bad value gives the default, as the full check would.
  */
-function checkingResults<T>(resultsPath: string, outDir: string, check: () => T): T {
-  try {
-    return check();
-  } catch (err) {
-    if (resultsPath === join(outDir, "results.json")) removeDerivedFiles(outDir);
-    throw err;
-  }
+function rejudgeOutFolder(args: string[]): string {
+  const { values } = parseArgs({ args, options: REJUDGE_OPTIONS, strict: false, allowPositionals: true });
+  return typeof values.out === "string" ? values.out : ".markscheme";
 }
 
 /** The value of rejudge's --repeat, checked as run checks its own. */
@@ -369,28 +381,18 @@ function parseRepeat(value: string): number {
 }
 
 async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
-  const { values } = parseArgs({
-    args,
-    options: {
-      results: { type: "string", short: "r" },
-      config: { type: "string", short: "c", default: "markscheme.yml" },
-      out: { type: "string", short: "o", default: ".markscheme" },
-      "require-judge": { type: "boolean", default: false },
-      judge: { type: "string" },
-      "judge-cache": { type: "string" },
-      "escalate-to": { type: "string" },
-      repeat: { type: "string" },
-    },
-    strict: true,
-    allowPositionals: false,
-  });
+  // First of all, remove the score, summary and report in --out. In CI the agent's job wrote them, so if rejudge
+  // stops for any reason before it writes its own, nothing is left there that could be published as judged. A
+  // mistyped rejudge costs only these files, which a rejudge that runs writes again.
+  removeDerivedFiles(resolve(io.cwd, rejudgeOutFolder(args)));
+  const { values } = parseArgs({ args, options: REJUDGE_OPTIONS, strict: true, allowPositionals: false });
   if (!values.results) throw new UsageError("rejudge needs --results <results.json>");
   const repeat = values.repeat === undefined ? undefined : parseRepeat(values.repeat);
   const outDir = resolve(io.cwd, values.out);
   const resultsPath = resolve(io.cwd, values.results);
   const { loadResults, otherChecksLine, planRun, rejudgeRun } = await import("./rejudge/index.ts");
   const { loadCalibrationGate } = await import("./assertions/rubric.ts");
-  const run = checkingResults(resultsPath, outDir, () => loadResults(resultsPath, values.results as string));
+  const run = loadResults(resultsPath, values.results);
   const configPath = resolve(io.cwd, values.config);
   if (!existsSync(configPath)) {
     throw new UsageError(`rejudge needs the suite file the results came from, and ${displayPath(configPath, io.cwd)} does not exist: pass --config <suite file>`);
@@ -399,14 +401,11 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
   const requireJudge = values["require-judge"] || config.requireJudge === true;
-  // Every argument is checked, and the results cover the suite, before anything in --out changes. The out folder may
-  // hold the score, summary and report of the run that the agent's job wrote: remove them now, so that if rejudge
-  // stops before it writes its own, nothing is left that could be published as judged.
-  checkingResults(resultsPath, outDir, () => planRun(run, config, repeat));
-  removeDerivedFiles(outDir);
+  planRun(run, config, repeat);
   // Trace files are read again from the suite folder and the folder that holds results.json, so trajectory checks
-  // are re-evaluated too (the lower of the stored and recomputed result counts). A trace file it cannot find there, or a
-  // privacy-leak check on a masked output, cannot be checked again and becomes an error unless it already failed.
+  // are re-evaluated too (the lower of the stored and recomputed result counts). The case's own `traces:` paths are
+  // read from the suite file wherever they point. A stored trace file it cannot find, or a privacy-leak check on a
+  // masked output, cannot be checked again and becomes an error unless it already failed.
   const traceDirs = { suite: dirname(configPath), results: dirname(resultsPath) };
   const outcome = await rejudgeRun(run, config, {
     judge,
