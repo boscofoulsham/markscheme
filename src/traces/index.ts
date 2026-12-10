@@ -2,8 +2,9 @@
 // Code / Agent SDK transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
 // A load whose OTel spans hold no LLM call and no tool call is a problem: see noCallsProblem.
 // A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts. Links that must hold across the
-// files of a load (a subagent's transcript and the parent call that ran it, the tool span of a tool_call in a message)
-// are checked in links.ts. A folder in `traces:` that holds more than one Claude Code session is refused: see loadTraces.
+// files of a load (a subagent's transcript and the parent call that ran it, the tool span of a tool call that a model
+// asked for) are checked in links.ts. A folder in `traces:` that holds more than one Claude Code session is refused:
+// see loadTraces.
 // Trace content is untrusted data: it is parsed, never executed, and tool results are truncated.
 
 import type { Dirent } from "node:fs";
@@ -13,7 +14,7 @@ import type { Trace, TraceSpan } from "../types.ts";
 import { CopiedPrefix, TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
 import { SpanDeduper, type SpanCopy } from "./dedupe.ts";
 import { isRecord, parseJson, truncateText, type JsonRecord } from "./json.ts";
-import { TraceLinks } from "./links.ts";
+import { TraceLinks, type ToolSpanSeen } from "./links.ts";
 import { groupTraces, mergeTraces } from "./order.ts";
 import { isFlatSpan, isOtlpEnvelope, spanFromRecord, spansFromEnvelope, type ParsedSpan } from "./otel.ts";
 
@@ -99,7 +100,7 @@ interface JsonLine {
  * at most MAX_SPANS_PER_FILE spans are kept. A repeated span is kept once, with one note (identical copies) or one
  * problem (copies that differ) for the file. A tool call whose arguments are text but not JSON keeps no arguments, with
  * a note (see readToolArgs in json.ts). Links that do not hold within the text (a subagent whose lines are not in it,
- * subagent lines with no parent call, a tool_call part with no tool span: see links.ts) are problems too. This
+ * subagent lines with no parent call, a requested tool call with no tool span: see links.ts) are problems too. This
  * function never throws for bad content. The text is taken as a whole load, so OTel spans with no LLM or tool call
  * among them are a problem too (see noCallsProblem).
  */
@@ -128,12 +129,12 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   };
   let dropped = 0;
   const keep = (parsed: ParsedSpan, format: SpanCopy["format"]): void => {
-    const { messageToolCalls, unreadArgs, ...rest } = parsed;
+    const { requestedCalls, unreadArgs, ...rest } = parsed;
     const item: SpanCopy = { ...rest, format };
     if (!deduper.admit(item)) return;
     if (unreadArgs !== undefined) argNotes.add(unreadArgsNote(label, item.span, unreadArgs));
-    if (item.span.tool?.callId !== undefined) links.sawToolSpan(item.span.tool.callId);
-    if (messageToolCalls !== undefined) links.expectToolSpans(label, item.span.id, messageToolCalls);
+    if (item.span.tool !== undefined) links.sawToolSpan(toolSpanSeen(item, item.span.tool));
+    if (requestedCalls !== undefined) links.expectToolSpans({ file: label, traceId: item.traceId, spanId: item.span.id, startMs: item.span.startMs }, requestedCalls);
     if (items.length < MAX_SPANS_PER_FILE) items.push(item);
     else dropped++;
   };
@@ -169,6 +170,13 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   const notes = [...(duplicates.note === undefined ? [] : [duplicates.note]), ...(copiedNote === undefined ? [] : [copiedNote]), ...argNotes.list()];
   if (notes.length > 0) parsed.notes = notes;
   return parsed;
+}
+
+/** A tool span (whose tool is `tool`) as links.ts matches it. */
+function toolSpanSeen(item: SpanCopy, tool: NonNullable<TraceSpan["tool"]>): ToolSpanSeen {
+  const seen: ToolSpanSeen = { traceId: item.traceId, name: tool.name, startMs: item.span.startMs };
+  if (tool.callId !== undefined) seen.callId = tool.callId;
+  return seen;
 }
 
 /** The session a file is named after: <session>.jsonl gives <session>. Undefined for any other name or no file. */
