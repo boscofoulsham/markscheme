@@ -23,6 +23,9 @@ Fixes found by repeated independent reviews. No config or results format changes
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
   - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.
+  - Calls repeated in input messages (seeded conversation history) are never counted and never make a check an error.
+  - A folder in `traces:` is read with its subfolders, skipping only Claude Code's data folders.
+  - `no-error-unhandled` fails a run whose agent span failed, or that ended on a Claude Code API error.
 - **Secrets**
   - One rule set decides what the agent does not see and what is redacted.
   - Many more credential names, token formats and value shapes are caught.
@@ -32,7 +35,8 @@ Fixes found by repeated independent reviews. No config or results format changes
 - **Judges**
   - A calibration made with a `mock` judge needs `allow_recorded`, like recorded verdicts.
   - A run a mock judge answered says "(mock judge)" in its headline, summary, report and badge.
-  - `badge: pass_hat_k` shows pass^k only when every case repeats.
+  - `badge: pass_hat_k` shows pass^k, and the `pass-hat-k` output is set, only when every case repeats.
+  - The calibration gate refuses a judge with no fixed model (`claude-cli` with none, an alias, or `-latest`).
 - **Runner**
   - A command that leaves a background process running is no longer reported as timed out.
   - Background processes are stopped when the command exits.
