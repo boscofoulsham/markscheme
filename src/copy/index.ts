@@ -161,7 +161,7 @@ async function claimChecks(
   }
   if (!sources) {
     return claims.map((c) =>
-      check("claim", `copy:claim:${c.id}`, "fail", "Claim cannot be checked: a sources file is required (sources.yml); pass --sources", {
+      check("claim", `copy:claim:${c.id}`, "fail", NO_SOURCES_MESSAGE, {
         location: { file, line: c.line },
         details: { claim: c.text },
         judged: true,
@@ -227,9 +227,26 @@ async function toneCheck(text: string, file: string, examples: string, judge: Ju
     : check("tone", id, "fail", `Off tone${issues[0] ? `: ${issues[0]}` : ""}`, { location, judged: true, details });
 }
 
+const NO_SOURCES_MESSAGE = "Claim cannot be checked: a sources file is required (sources.yml); pass --sources";
+
 function reasonFor(c: CheckResult): string {
   const where = c.location ? `${c.location.file}:${c.location.line}${c.location.column ? `:${c.location.column}` : ""}` : c.id;
   return `${where} ${c.kind}${c.status === "error" ? " (error)" : ""}: ${c.message}`;
+}
+
+/**
+ * One line per failing check, except that claims failing for want of a sources file share one line: the
+ * cause is the same for every claim, and listing each would bury the other reasons.
+ */
+function failureLines(failing: readonly CheckResult[]): string[] {
+  const noSources = failing.filter((c) => c.kind === "claim" && c.message === NO_SOURCES_MESSAGE);
+  const lines = failing.filter((c) => !noSources.includes(c)).map(reasonFor);
+  const [first] = noSources;
+  if (first !== undefined) {
+    const more = noSources.length - 1;
+    lines.push(more === 0 ? reasonFor(first) : `${reasonFor(first)} (and ${more} more claim${more === 1 ? "" : "s"} for the same reason)`);
+  }
+  return lines;
 }
 
 /** Run the copy and claims check over files. Any failing or erroring check fails the run. */
@@ -301,7 +318,7 @@ export async function runCopyCheck(opts: RunCopyCheckOptions): Promise<RunResult
 
   const all = cases.flatMap((c) => c.checks);
   const summary = summarise(all);
-  const failureReasons = all.filter((c) => c.status === "fail" || c.status === "error").map(reasonFor);
+  const failureReasons = failureLines(all.filter((c) => c.status === "fail" || c.status === "error"));
   if (opts.requireJudge && summary.judgeSkipped > 0) {
     failureReasons.push(`Judge required but ${summary.judgeSkipped} judged check(s) were skipped`);
   }

@@ -211,7 +211,27 @@ node src/cli.ts run --config examples/agent-suite/markscheme.yml --defer-judge -
 node src/cli.ts rejudge --results .markscheme/deferred/results.json --config examples/agent-suite/markscheme.yml --out .markscheme/rejudged
 ```
 
-The first prints `DEFERRED (not judged yet)` and exits 0. The second needs the suite file the results came from, so pass `--config`. With no key it skips the judged check, as in step 3. This is how the CI template keeps the key out of the job that runs the agent.
+The first exits 0 and prints:
+
+```text
+markscheme: tickly-assistant: 100% (no judge) (threshold 80%) DEFERRED (not judged yet)
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  - judging deferred: 1 judged check is not judged yet, so markscheme rejudge decides the verdict
+  results written to .markscheme/deferred
+  judging deferred: exit code 0 means the run finished. Run markscheme rejudge on these results, in a job that runs no agent code, to judge them and apply the threshold.
+```
+
+The second needs the suite file the results came from, so pass `--config`. With no key it skips the judged check, as in step 3:
+
+```text
+markscheme: skipped 1 rubric check: no judge
+markscheme: checked 21 other checks again on the stored outputs
+markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  results written to .markscheme/rejudged
+```
+
+This is how the CI template keeps the key out of the job that runs the agent.
 
 ### 5. Run a flaky agent ten times
 

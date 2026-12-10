@@ -185,10 +185,18 @@ function buildJudge(spec: string, io: CliIo): Judge {
   }
   if (!judge.available()) {
     throw new UsageError(
-      `judge ${judge.id} is not available (check its API key). Calibration needs a judge or recorded verdicts: fix the judge, or pass --verdicts <verdicts.jsonl>`,
+      `judge ${judge.id} is not available (${judgeSetupHint(judge.id)}). Calibration needs a judge or recorded verdicts: fix the judge, or pass --verdicts <verdicts.jsonl>`,
     );
   }
   return judge;
+}
+
+/** What to set up for a judge that is not available, named by its provider. */
+function judgeSetupHint(id: string): string {
+  if (id.startsWith("anthropic:")) return "set ANTHROPIC_API_KEY";
+  if (id.startsWith("openai-compatible:")) return "set OPENAI_API_KEY";
+  if (id.startsWith("claude-cli")) return "install the claude CLI and sign in";
+  return "check its API key";
 }
 
 async function fromLiveJudge(spec: string, io: CliIo, rubric: RubricFile, plan: CalibrationPlan): Promise<Judged | { failed: string }> {

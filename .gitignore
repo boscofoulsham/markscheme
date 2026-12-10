@@ -6,3 +6,6 @@ coverage/
 
 # Review files that markscheme synth writes in the docs examples
 synth-review*.yml
+
+# Labels that markscheme review writes in the folder it runs from
+/labels.jsonl
