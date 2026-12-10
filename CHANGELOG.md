@@ -21,7 +21,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - Reads Claude Code subagent transcripts, session folders and continued sessions.
   - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
   - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step`, `rerank`, `decide` and `extract` operations. A `decide` or `extract` span with a model response or token counts is a model call, and the root span over it is an agent span.
-  - Keeps span times to within a microsecond, so spans less than a millisecond apart (a mocked model call) stay in order for `no-error-unhandled` and `tool-order`. Where a source gives some times in whole milliseconds, as the AI SDK does for start times, `no-error-unhandled` compares in whole milliseconds and uses the trace order for a tie.
+  - Keeps span times to within a microsecond, so spans less than a millisecond apart (a mocked model call) stay in order for `no-error-unhandled` and `tool-order`. Spans whose start times are the same whole millisecond (AI SDK tool calls run in parallel) still go by line order in the file. Where a source gives some times in whole milliseconds, as the AI SDK does for start times, `no-error-unhandled` compares in whole milliseconds and uses the trace order for a tie.
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
   - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.

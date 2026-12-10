@@ -37,6 +37,17 @@ describe("no-error-unhandled and a sub-agent inside a parallel tool", () => {
     expect(v.message).toContain("cancel_booking failed (boom)");
   });
 
+  it("fails when the failing tool ends in the millisecond the sub-agent tool started (AI SDK whole-millisecond starts)", async () => {
+    const sameMs = [
+      span("c1", "st", "chat m", 0, 100_000),
+      span("x1", "st", "execute_tool cancel_booking", 200_000, 200_300, failed),
+      span("c2", "x2", "chat m", 201_000, 600_000),
+      span("x2", "st", "execute_tool summarise", 200_000, 900_000),
+      span("st", null, "agent_step 1", 0, 950_000),
+    ];
+    expect((await check(sameMs)).status).toBe("fail");
+  });
+
   it("passes when the main model call replies after the tools", async () => {
     expect((await check([...parallel, span("c3", null, "chat m", 1_000_000, 1_100_000)])).status).toBe("pass");
   });

@@ -128,3 +128,22 @@ describe("real recovered runs whose reply starts in the same millisecond as the 
     });
   }
 });
+
+// Real @ai-sdk/otel runs from the round 15 and 16 reviewers: the model calls two tools at once, cancel_booking throws
+// and summarise runs generateText inside it. The run then stops ("warm": a warm process, the failing tool ends in the
+// millisecond the sub-agent tool started; "cold": it took about 3 ms), or the model replies after both ("recovered").
+describe("real runs with a sub-agent inside a parallel tool", () => {
+  const verdictFor = async (name: string) => {
+    const p = parseTraceText(readFileSync(join(import.meta.dirname, "fixtures", "traces", name), "utf8"), name);
+    return evaluateTrajectory({ type: "no-error-unhandled" }, { caseId: "c", index: 0, output: "", exitCode: null, traces: p.traces, traceErrors: p.errors });
+  };
+
+  it("fails when the run stops after the error, in a warm or a cold process", async () => {
+    expect((await verdictFor("ai-sdk-otel-subagent-warm.jsonl")).status).toBe("fail");
+    expect((await verdictFor("ai-sdk-otel-subagent-cold.jsonl")).status).toBe("fail");
+  });
+
+  it("passes when the main model call replies after the tools", async () => {
+    expect((await verdictFor("ai-sdk-otel-subagent-recovered.jsonl")).status).toBe("pass");
+  });
+});

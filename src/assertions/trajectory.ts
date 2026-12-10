@@ -726,6 +726,18 @@ function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { spa
 }
 
 /**
+ * True when the tool span `tool` surely started after `failed` ended. A tie within the same whole millisecond counts as
+ * before: a tool asked for after the error needs a model call between them, and that call is the handler itself.
+ */
+function toolStartsAfterEnd(tool: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
+  const end = failed.span.endMs;
+  const start = tool.span.startMs;
+  if (end === null || start === null) return tool.index > failed.index;
+  if (!Number.isInteger(start) && !Number.isInteger(end)) return start >= end;
+  return Math.floor(start) > Math.floor(end);
+}
+
+/**
  * True when `span` lies inside a tool span that started before `failed` ended and that does not hold `failed`: such a
  * tool got its arguments before the error, so a model call inside it (a sub-agent run as a tool) cannot have seen it.
  */
@@ -734,7 +746,7 @@ function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; ind
   let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
   while (parent !== undefined && !seen.has(parent.id)) {
     seen.add(parent.id);
-    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd({ span: parent, index: indexById.get(parent.id) ?? 0 }, failed)) return true;
+    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !toolStartsAfterEnd({ span: parent, index: indexById.get(parent.id) ?? 0 }, failed)) return true;
     parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
   }
   return false;
