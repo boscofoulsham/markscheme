@@ -42,7 +42,7 @@
 import type { AssertionContext } from "../assertions.ts";
 import { cacheOf, spanTiming } from "../reliability/index.ts";
 import { estimateCostUsd } from "../reliability/prices.ts";
-import { validateJsonSchema } from "./json-schema.ts";
+import { jsonSchemaProblems, JsonSchemaError, validateJsonSchema } from "./json-schema.ts";
 import { addTokens, canonicalJson, isRecord, MAX_JSON_DEPTH, MAX_TOKEN_COUNT, nestedTooDeep, truncateText, type JsonRecord } from "../traces/json.ts";
 import { orderSpans } from "../traces/order.ts";
 import type { AssertionType, JsonSchema, Trace, TraceSpan } from "../types.ts";
@@ -186,6 +186,8 @@ function parseSpec(type: TrajectoryType, v: unknown): Parsed {
       if (extra) return bad(extra);
       if (!isNamePattern(v.name)) return bad(`"tool-args" name must be ${NAME_RULE}`);
       if (!isRecord(v.schema)) return bad(`"tool-args" schema must be a JSON schema object`);
+      const problems = jsonSchemaProblems(v.schema);
+      if (problems.length > 0) return bad(`"tool-args" schema cannot be checked: ${problems.join("; ")}`);
       return ok({ type, name: v.name, schema: v.schema });
     }
     case "step-budget": {
@@ -453,24 +455,46 @@ function toolOrder(names: readonly NamePattern[], t: Trajectory): Verdict {
 
 type SchemaValidator = (value: unknown, schema: JsonSchema) => string[];
 
+/** Problems with one call's args, or why they could not be checked (text too long for a pattern, a looping $ref). */
+function checkArgs(args: unknown, schema: JsonSchema, validate: SchemaValidator): { errors: string[]; unchecked?: string } {
+  try {
+    return { errors: validate(args, schema) };
+  } catch (err) {
+    if (err instanceof JsonSchemaError) return { errors: [], unchecked: err.message };
+    throw err;
+  }
+}
+
 function toolArgs(name: NamePattern, schema: JsonSchema, t: Trajectory, validate: SchemaValidator): Verdict {
   const calls = t.tools.filter((c) => matchesName(name, c.tool.name));
   if (calls.length === 0) return fail(`no calls to ${name}`, callNames(t.tools));
   const deep = tooDeepArgs(calls, ` to ${name}`, "validated");
   if (deep !== null) return deep;
-  const invalid = calls
+  const checked = calls
     .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, args: c.tool.args }))
     .filter((r) => r.args !== undefined)
-    .map(({ index, callId, args }) => ({ index, callId, errors: validate(args, schema) }))
-    .filter((r) => r.errors.length > 0);
+    .map(({ index, callId, args }) => ({ index, callId, ...checkArgs(args, schema, validate) }));
+  const invalid = checked.filter((r) => r.errors.length > 0).map(({ index, callId, errors }) => ({ index, callId, errors }));
+  const unchecked = checked.flatMap((r) => (r.unchecked === undefined ? [] : [{ index: r.index, callId: r.callId, reason: r.unchecked }]));
   const unknown = calls.filter((c) => c.tool.args === undefined).length;
-  const details = { calls: calls.length, invalidCount: invalid.length, invalid: invalid.slice(0, MAX_DETAIL_CALLS), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  const details = {
+    calls: calls.length,
+    invalidCount: invalid.length,
+    invalid: invalid.slice(0, MAX_DETAIL_CALLS),
+    ...(unknown > 0 ? { unrecordedArgs: unknown } : {}),
+    ...(unchecked.length > 0 ? { uncheckedCount: unchecked.length, unchecked: unchecked.slice(0, MAX_DETAIL_CALLS) } : {}),
+  };
   if (invalid.length > 0) {
     const first = invalid[0] as (typeof invalid)[number];
     const subject = `${invalid.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name} ${invalid.length === 1 ? "has" : "have"}`;
     return fail(`${subject} invalid args: ${first.errors.slice(0, 2).join("; ")}`, details);
   }
   if (unknown > 0) return error(`${unrecordedText(unknown, name)}, so ${unknown === 1 ? "it" : "they"} cannot be validated`, details);
+  if (unchecked.length > 0) {
+    const first = unchecked[0] as (typeof unchecked)[number];
+    const subject = `${unchecked.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}`;
+    return error(`the args of ${subject} cannot be validated: ${first.reason}`, details);
+  }
   return pass(`${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}, all with valid args`, details);
 }
 
