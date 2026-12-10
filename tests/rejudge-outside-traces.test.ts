@@ -170,18 +170,32 @@ describe("stored traces: entries are checked against the suite file", () => {
     return { root, suite, config, run };
   }
 
+  /** The suite's case as if it ran a command: only then does rejudge read the trace files that results.json lists. */
+  const commandCase = (c: SuiteCase): SuiteCase => {
+    const copy = { ...c };
+    delete copy.output;
+    return copy;
+  };
+
   it("refuses an entry number the case does not have", async () => {
+    const { suite, config } = await outsideRun();
+    const load = await loadAttemptTraces(commandCase(config.cases[0] as SuiteCase), ["[suite traces: entry 2] good.jsonl"], { suite, results: join(suite, ".markscheme") });
+    expect(load).toEqual({ status: "unreadable", problem: 'the stored trace file "[suite traces: entry 2] good.jsonl" names a `traces:` entry that this case of the suite file does not have' });
+  });
+
+  it("never reads the stored list of a fixed-output case, so a forged entry changes nothing", async () => {
     const { suite, config, run } = await outsideRun();
-    (run.cases[0] as { traceFiles: string[] }).traceFiles = ["[suite traces: entry 2] good.jsonl"];
+    const before = statuses(run);
+    (run.cases[0] as { traceFiles: string[] }).traceFiles = ["[suite traces: entry 2] good.jsonl", "../good.jsonl"];
     const { run: rejudged, notCheckedAgain } = await rejudgeRun(run, config, { judge: NO_JUDGE, requireJudge: false, traceDirs: { suite, results: join(suite, ".markscheme") } });
-    expect(notCheckedAgain).toBe(2);
-    expect(rejudged.cases[0]?.checks[0]?.message).toContain('the stored trace file "[suite traces: entry 2] good.jsonl" names a `traces:` entry that this case of the suite file does not have');
+    expect(notCheckedAgain).toBe(0);
+    expect(statuses(rejudged)).toEqual(before);
   });
 
   it("reads the suite's entry, not the path after the marker", async () => {
     const { root, suite, config } = await outsideRun();
     writeFileSync(join(root, "other.jsonl"), `${span("0000000000000009", "cancel_booking")}\n`);
-    const suiteCase = config.cases[0] as SuiteCase;
+    const suiteCase = commandCase(config.cases[0] as SuiteCase);
     const load = await loadAttemptTraces(suiteCase, ["[suite traces: entry 1] other.jsonl"], { suite, results: join(suite, ".markscheme") });
     expect(load.status).toBe("read");
     if (load.status !== "read") return;
@@ -191,7 +205,7 @@ describe("stored traces: entries are checked against the suite file", () => {
   it("still refuses the old placeholder and paths that climb out", async () => {
     const { suite, config } = await outsideRun();
     for (const stored of [`good.jsonl ${OUTSIDE_FOLDERS_NOTE}`, "../good.jsonl", " [suite traces: entry 1] good.jsonl"]) {
-      const load = await loadAttemptTraces(config.cases[0] as SuiteCase, [stored], { suite, results: join(suite, ".markscheme") });
+      const load = await loadAttemptTraces(commandCase(config.cases[0] as SuiteCase), [stored], { suite, results: join(suite, ".markscheme") });
       expect(load.status, stored).toBe("unreadable");
     }
   });

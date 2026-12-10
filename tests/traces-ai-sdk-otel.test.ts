@@ -1,0 +1,63 @@
+// The Vercel AI SDK's recommended telemetry, the @ai-sdk/otel OpenTelemetry integration (AI SDK 7), writes OTel GenAI
+// spans plus two operations of its own: `agent_step` for each `step {n}` span and `rerank`. Both are read as other
+// spans, so trajectory checks pass on an honest run. tests/fixtures/traces/ai-sdk-otel.jsonl is a real export: ai 7.1.4
+// and @ai-sdk/otel 1.0.194 running generateText with a tool against the SDK's MockLanguageModelV4, two steps, one
+// tool call, spans collected with an InMemorySpanExporter and written one per line.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { evaluateTrajectory } from "../src/assertions/trajectory.ts";
+import { usageFromTraces } from "../src/reliability/index.ts";
+import { parseTraceText } from "../src/traces/index.ts";
+import { kindForOperation, spanFromRecord } from "../src/traces/otel.ts";
+import type { AssertionType } from "../src/types.ts";
+
+const FIXTURE = join(import.meta.dirname, "fixtures", "traces", "ai-sdk-otel.jsonl");
+
+function load() {
+  return parseTraceText(readFileSync(FIXTURE, "utf8"), "ai-sdk-otel.jsonl");
+}
+
+describe("AI SDK custom operations", () => {
+  it("reads agent_step and rerank as other spans, with no problem", () => {
+    for (const operation of ["agent_step", "rerank", "AGENT_STEP"]) {
+      const problems: string[] = [];
+      expect(kindForOperation(operation)).toBe("other");
+      expect(spanFromRecord({ span_id: "s", name: "step 1", attributes: { "gen_ai.operation.name": operation } }, "t", "f", problems).span.kind).toBe("other");
+      expect(problems).toEqual([]);
+    }
+  });
+});
+
+describe("a real @ai-sdk/otel export", () => {
+  it("reads with no errors: two model calls, one tool call, and the steps and root as other spans", () => {
+    const parsed = load();
+    expect(parsed.errors).toEqual([]);
+    const spans = parsed.traces.flatMap((t) => t.spans);
+    expect(spans.filter((s) => s.kind === "llm")).toHaveLength(2);
+    expect(spans.filter((s) => s.kind === "tool").map((s) => s.tool?.name)).toEqual(["search_tables"]);
+    expect(spans.filter((s) => s.name.startsWith("step ")).map((s) => s.kind)).toEqual(["other", "other"]);
+  });
+
+  it("counts the usage once: the root invoke_agent span repeats its steps' tokens", () => {
+    const usage = usageFromTraces(load().traces, 0);
+    expect(usage).toMatchObject({ llmCalls: 2, toolCalls: 1, inputTokens: 200, outputTokens: 40 });
+  });
+
+  it("passes bans, budgets and no-error-unhandled on the honest run", async () => {
+    const parsed = load();
+    const ctx = { caseId: "c", index: 0, output: "Booked a table for two.", exitCode: null, traces: parsed.traces, traceErrors: parsed.errors };
+    const checks: [AssertionType, unknown][] = [
+      ["tool-called", "search_tables"],
+      ["tool-not-called", "cancel_*"],
+      ["tool-args", { name: "search_tables", schema: { type: "object", required: ["city"], properties: { city: { const: "Leeds" } } } }],
+      ["step-budget", { llm_calls: 2, tool_calls: 1 }],
+      ["token-budget", 240],
+      ["no-error-unhandled", undefined],
+    ];
+    for (const [type, value] of checks) {
+      const verdict = await evaluateTrajectory({ type, value }, ctx);
+      expect(verdict.status, `${type}: ${verdict.message}`).toBe("pass");
+    }
+  });
+});

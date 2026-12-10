@@ -20,6 +20,7 @@ Fixes found by repeated independent reviews. No config or results format changes
 - **Traces**
   - Reads Claude Code subagent transcripts, session folders and continued sessions.
   - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
+  - Reads the AI SDK 7 `@ai-sdk/otel` integration's own `agent_step` and `rerank` operations.
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
   - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.
@@ -41,6 +42,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - `json-schema` and `tool-args` check JSON Schema draft 2020-12 keywords in full; a schema with a keyword they do not check is refused when the suite loads.
   - `compare` scores a case the same way in both runs when only one run used `repeat`.
   - Rejudge refuses stored attempts on a case the suite runs once.
+  - Rejudge never reads trace files that `results.json` adds to a fixed-output case, and publishes the suite's output for it.
   - Nested LLM spans that record one call (a framework and the provider SDK) count once.
   - `no-error-unhandled` passes an error that the call around it recovered from.
 - **Runner**
@@ -50,7 +52,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - The artefact carries the agent's trace files to the judge job.
   - Rejudge gets the run's `repeat`.
   - A comparison is not run, and no badge is published, after a refused rejudge.
-  - CI runs the three-job template end to end and tests Node 22.18.0.
+  - CI runs the template's eval and judge jobs (with `repeat: 2`) and tests Node 22.18.0.
 - **CLI**
   - Clearer messages: `DEFERRED` for deferred runs, the first error under the headline, "did you mean" for a mistyped assertion type, and the key to set for a judge that cannot run.
 

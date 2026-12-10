@@ -68,6 +68,10 @@ const KIND_BY_OPERATION: Record<string, SpanKind> = {
   create_agent: "agent",
   embeddings: "other",
   retrieval: "other",
+  // Custom operations of the Vercel AI SDK's @ai-sdk/otel integration: a `step {n}` span that groups one model call
+  // and the tool calls it asked for, and a reranking call. Neither is a model call or a tool call.
+  agent_step: "other",
+  rerank: "other",
 };
 
 /** The kind a known operation name marks, in any letter case; undefined when the name is missing or unknown. */

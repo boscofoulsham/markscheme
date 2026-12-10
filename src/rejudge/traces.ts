@@ -27,6 +27,8 @@ export interface AttemptTraces {
   traces: Trace[];
   errors: string[];
   notes: string[];
+  /** The trace files read, as the runner stores them in results.json. */
+  files?: string[];
 }
 
 function realInside(root: string, path: string): boolean {
@@ -93,7 +95,7 @@ function storedFilesToRead(storedFiles: readonly string[], entries: number, dirs
 
 /**
  * Loads an attempt's traces as the runner did: the suite case's `traces:` paths first (with `~` expanded, as the
- * runner does), then the stored files. A `traces:` path that does not exist where rejudge runs is a trace error that
+ * runner does), then the stored files, except for a fixed-output case, whose stored list is never read. A `traces:` path that does not exist where rejudge runs is a trace error that
  * names it, as in the run, so its trajectory checks do not pass on it. With folders given, a stored file that is not a
  * trace file inside them (missing, outside, or a link that leads out), a stored `traces:` entry the case does not
  * have, or more than MAX_TRACE_FILES_PER_ATTEMPT stored files, makes the load "unreadable". Without folders it is
@@ -101,11 +103,14 @@ function storedFilesToRead(storedFiles: readonly string[], entries: number, dirs
  */
 export async function loadAttemptTraces(suiteCase: SuiteCase, storedFiles: readonly string[], dirs: TraceDirs | undefined): Promise<TraceLoad> {
   const configured = suiteTracePaths(suiteCase);
+  // A fixed-output case runs no command, so the run reads only its `traces:` paths. The stored list is never read for
+  // it, so a file the agent's job adds to results.json cannot add calls to a recorded trajectory.
+  if (suiteCase.output !== undefined) storedFiles = [];
   if (configured.length === 0 && storedFiles.length === 0) return { status: "read", traces: { traces: [], errors: [], notes: [] } };
   if (dirs === undefined) return { status: "no-folders" };
   const stored = storedFilesToRead(storedFiles, configured.length, dirs);
   if ("problem" in stored) return { status: "unreadable", problem: stored.problem };
   const show = (absolute: string) => storedTracePath(absolute, dirs.suite, dirs.results, suiteCase.traces);
   const loaded = await loadTraces([...configured, ...stored.paths], dirs.suite, show);
-  return { status: "read", traces: { traces: loaded.traces, errors: loaded.errors, notes: loaded.notes } };
+  return { status: "read", traces: { traces: loaded.traces, errors: loaded.errors, notes: loaded.notes, files: loaded.files } };
 }

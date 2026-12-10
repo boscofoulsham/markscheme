@@ -18,7 +18,7 @@ import { isTrajectoryType } from "../assertions/trajectory.ts";
 import { usageFromTraces } from "../reliability/index.ts";
 import { DEFAULT_CONCURRENCY, MAX_OUTPUT_BYTES } from "../runner.ts";
 import { mapLimit } from "../util/concurrency.ts";
-import type { CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Usage } from "../types.ts";
+import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Usage } from "../types.ts";
 import { planRun, type PlannedCase, type Slot } from "./match.ts";
 import {
   checkId,
@@ -243,7 +243,8 @@ async function decideOtherCheck(slot: Slot, plan: AttemptPlan, ctx: Omit<Asserti
   return [decided.check, [decided.confirmed ? "recomputed" : "unconfirmed"]];
 }
 
-async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOptions): Promise<CheckResult[]> {
+/** The attempt's checks decided again, and the output to publish: for a fixed-output case, the suite's copy, masked as the runner masks it. */
+async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOptions): Promise<{ output: string; checks: CheckResult[] }> {
   const traces = plan.traces?.status === "read" ? plan.traces.traces : null;
   const ctx = attemptContext(plan.c, plan.suiteCase, plan.stored, traces);
   const checks: CheckResult[] = [];
@@ -254,7 +255,7 @@ async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOpt
   }
   // As the runner does: when a privacy-leak check did not pass, mask what it finds in every other check's message.
   const privacyValues = plan.suiteCase.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value);
-  return maskLeakedAttempt(privacyValues, plan.stored.output, checks).checks;
+  return maskLeakedAttempt(privacyValues, plan.suiteCase.output ?? plan.stored.output, checks);
 }
 
 /**
@@ -309,16 +310,40 @@ async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeO
   const withTraces = readsTraces(suiteCase, groups.length);
   const perAttempt: CheckResult[][] = [];
   const usage: (Usage | null)[] = [];
+  const files: (string[] | undefined)[] = [];
+  const outputs: string[] = [];
   for (const [i, slots] of groups.entries()) {
     const plan = await planAttempt(slots, c, suiteCase, i + 1, withTraces, opts);
-    perAttempt.push(await decideAttempt(plan, counts, opts));
+    const decided = await decideAttempt(plan, counts, opts);
+    perAttempt.push(decided.checks);
+    outputs.push(decided.output);
+    files.push(plan.traces?.status === "read" ? plan.traces.traces.files : undefined);
     if (!withTraces) continue;
     const again = usageAgain(plan);
     if (again === null) counts.usageLeftOut++;
     usage.push(again);
   }
   // The input shown beside the output is the suite's, the one the checks ran against, never the copy in results.json.
-  return { result: rescoreCase({ ...c, input: suiteCase.input }, perAttempt, usage), ...counts };
+  const shown = suiteCase.output === undefined ? { ...c, input: suiteCase.input } : fixedOutputCase(c, suiteCase.input, outputs, files);
+  return { result: rescoreCase(shown, perAttempt, usage), ...counts };
+}
+
+/**
+ * A fixed-output case as the runner writes it: the suite's output (masked where a privacy-leak check failed), no exit code, no duration and the trace files
+ * read again, never what results.json stored, so the published results and report show only what was checked.
+ * Trace files that could not be listed again are left out.
+ */
+function fixedOutputCase(c: CaseResult, input: string, outputs: readonly string[], files: readonly (string[] | undefined)[]): CaseResult {
+  const fixed = <T extends AttemptResult | CaseResult>(a: T, output: string, read: string[] | undefined): T => {
+    const out: T = { ...a, output, exitCode: null, durationMs: 0 };
+    delete out.outputTruncated;
+    delete out.traceFiles;
+    if (read !== undefined && read.length > 0) out.traceFiles = read;
+    return out;
+  };
+  const result = fixed({ ...c, input }, outputs[0] ?? "", files[0]);
+  if (c.attempts !== undefined) result.attempts = c.attempts.map((a, i) => fixed(a, outputs[i] ?? "", files[i]));
+  return result;
 }
 
 const total = (outcomes: readonly CaseOutcome[], key: keyof Counts) => outcomes.reduce((sum, o) => sum + o[key], 0);

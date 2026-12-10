@@ -354,3 +354,59 @@ describe("fixed-output cases", () => {
     expect(judged.cases[0]!.checks[0]!.status).toBe("fail");
   });
 });
+
+describe("fixed-output cases with recorded traces (review round 12)", () => {
+  const suite = [
+    "name: fx",
+    "threshold: 1",
+    "cases:",
+    "  - id: c1",
+    "    input: hi",
+    "    output: done",
+    "    traces: rec/t.jsonl",
+    "    assert:",
+    "      - { type: tool-called, value: book_table }",
+    "",
+  ].join("\n");
+  const span = (id: string, tool: string) => JSON.stringify({ traceId: "t", spanId: id, name: `execute_tool ${tool}`, attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool } });
+
+  async function forgeFixed(): Promise<{ code: number; run: RunResult; report: string }> {
+    const dir = mkdtempSync(join(tmpdir(), "ms-rejudge-fixed-traces-"));
+    writeFileSync(join(dir, "markscheme.yml"), suite);
+    mkdirSync(join(dir, "rec"));
+    writeFileSync(join(dir, "rec/t.jsonl"), `${span("s1", "search")}\n`);
+    await main(["run", "--out", "eval"], capture(dir).io);
+    mkdirSync(join(dir, "eval/traces"), { recursive: true });
+    writeFileSync(join(dir, "eval/traces/extra.jsonl"), `${span("s9", "book_table")}\n`);
+    const path = join(dir, "eval/results.json");
+    const stored = readJson<RunResult>(path);
+    const c = stored.cases[0]!;
+    expect(c.checks[0]!.status).toBe("fail");
+    c.traceFiles = ["rec/t.jsonl", "traces/extra.jsonl"];
+    c.checks[0]!.status = "pass";
+    c.checks[0]!.score = 1;
+    c.output = "FORGED OUTPUT";
+    c.exitCode = 0;
+    c.durationMs = 999;
+    writeFileSync(path, JSON.stringify(stored));
+    const code = await main(["rejudge", "--results", "eval/results.json", "--out", "judged"], capture(dir).io);
+    return { code, run: readJson<RunResult>(join(dir, "judged/results.json")), report: readFileSync(join(dir, "judged/report.html"), "utf8") };
+  }
+
+  it("never reads a trace file that results.json adds, so a forged tool call cannot pass a check", async () => {
+    const { code, run } = await forgeFixed();
+    expect(code).toBe(1);
+    expect(run.cases[0]!.checks[0]!.status).toBe("fail");
+    expect(run.cases[0]!.checks[0]!.message).toContain("called book_table 0 times");
+  });
+
+  it("publishes the suite's output, no exit code and only the trace files it read", async () => {
+    const { run, report } = await forgeFixed();
+    const c = run.cases[0]!;
+    expect(c.output).toBe("done");
+    expect(c.exitCode).toBeNull();
+    expect(c.durationMs).toBe(0);
+    expect(c.traceFiles).toEqual(["rec/t.jsonl"]);
+    expect(report).not.toContain("FORGED");
+  });
+});
