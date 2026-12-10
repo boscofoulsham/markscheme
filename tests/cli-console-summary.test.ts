@@ -105,3 +105,11 @@ describe("a judge asked for that cannot run", () => {
     expect(t.err()).not.toContain("is not available");
   });
 });
+
+describe("first error with more than one error", () => {
+  it("says how many more there are", async () => {
+    const t = setup(`name: e2\nthreshold: 0.5\nrun:\n  command: echo hi\ncases:\n  - id: c1\n    assert:\n      - { type: tool-called, value: lookup }\n  - id: c2\n    assert:\n      - { type: tool-called, value: lookup }\n`);
+    await main(["run", "--out", "eval"], t.io);
+    expect(t.out()).toMatch(/first error: c1: .+ \(and 1 more: see summary\.md\)\n/);
+  });
+});

@@ -224,7 +224,10 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
   const mock = mockJudgeText(run);
   if (mock !== null) parts.push(`  mock judge: ${mock}`);
   const err = firstError(run);
-  if (err !== null) parts.push(`  first error: ${err.length > 300 ? `${err.slice(0, 297)}...` : err}`);
+  if (err !== null) {
+    const more = s.counts.error > 1 ? ` (and ${s.counts.error - 1} more: see summary.md)` : "";
+    parts.push(`  first error: ${err.length > 300 ? `${err.slice(0, 297)}...` : err}${more}`);
+  }
   const fromCache = cachedLine(run);
   if (fromCache) parts.push(`  ${fromCache}`);
   if (run.retrieval) parts.push(`  retrieval: ${retrievalLine(run)}`);
