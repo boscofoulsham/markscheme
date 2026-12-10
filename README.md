@@ -283,6 +283,13 @@ To see trajectory checks fail, run the same agent's looping traces. This scores 
 node src/cli.ts run --config examples/traces/bad.yml --out .markscheme/traces-bad
 ```
 
+```text
+markscheme: table-booker-looping: 8% (threshold 80%) FAILED
+  deterministic 8%, judged n/a; 1 pass, 11 fail, 0 error, 0 skipped
+  - score 8% is below the threshold of 80%
+  results written to .markscheme/traces-bad
+```
+
 ### 8. Score agent hand-offs (the weekly report)
 
 This copies a small fixture memory repo, then reports on one week of fake hand-offs (the commands are for macOS, Linux or WSL):
@@ -306,7 +313,7 @@ Get an API key from the [Anthropic Console](https://console.anthropic.com/), the
 
 ```sh
 export ANTHROPIC_API_KEY=YOUR-API-KEY
-node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5
+node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --out .markscheme/judged
 ```
 
 The key is read from the environment only. It is never written to results.

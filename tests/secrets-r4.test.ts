@@ -228,7 +228,7 @@ describe("markscheme run names the hidden variables on stderr, once", () => {
     const dir = suite(AGENT + CASES);
     const r = await run(dir, { ZED_TOKEN: VALUE, SSHPASS: "deploy-pass-123", MAX_TOKENS: "4096", B_PASSWORD: VALUE });
     expect(r.code).toBe(0);
-    expect(r.err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: B_PASSWORD, SSHPASS, ZED_TOKEN. To pass one on, list it in run.env_passthrough.\n"]);
+    expect(r.err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: B_PASSWORD, SSHPASS, ZED_TOKEN. This is expected; to pass one on, list it in run.env_passthrough (see the Security notes in the README).\n"]);
     expect(r.out).not.toContain("hidden from the agent");
     expect(r.err.join("")).not.toContain(VALUE);
     expect(r.err.join("")).not.toContain("deploy-pass-123");
@@ -239,7 +239,7 @@ describe("markscheme run names the hidden variables on stderr, once", () => {
   it("leaves out names listed in run.env_passthrough", async () => {
     const dir = suite(`run:\n  command: echo key\n  env_passthrough: [ZED_TOKEN]\n${CASES}`);
     const r = await run(dir, { ZED_TOKEN: VALUE, SSHPASS: "deploy-pass-123" });
-    expect(r.err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: SSHPASS. To pass one on, list it in run.env_passthrough.\n"]);
+    expect(r.err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: SSHPASS. This is expected; to pass one on, list it in run.env_passthrough (see the Security notes in the README).\n"]);
   });
 
   it("prints nothing when nothing is hidden", async () => {

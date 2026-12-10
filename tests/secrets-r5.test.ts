@@ -331,7 +331,7 @@ describe("markscheme run names the new hidden variables on stderr and redacts wh
     };
     const code = await main(["run", "--out", join(dir, "out")], { stdout: (t) => void out.push(t), stderr: (t) => void err.push(t), env, cwd: dir });
     expect(code).toBe(0);
-    expect(err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: BUNDLE_GITHUB__COM, DOCKER_AUTH_CONFIG, OTEL_EXPORTER_OTLP_HEADERS, YARN_NPM_AUTH_IDENT. To pass one on, list it in run.env_passthrough.\n"]);
+    expect(err).toEqual(["markscheme: hidden from the agent because they look like secrets or secret settings: BUNDLE_GITHUB__COM, DOCKER_AUTH_CONFIG, OTEL_EXPORTER_OTLP_HEADERS, YARN_NPM_AUTH_IDENT. This is expected; to pass one on, list it in run.env_passthrough (see the Security notes in the README).\n"]);
     expect(err.join("")).not.toContain(B64);
     const results = readFileSync(join(dir, "out", "results.json"), "utf8");
     expect(results).toContain(`otel=unset bundle=unset path=vendor/bundle literal=${REDACTED} hdr=x-api-key:${REDACTED}`);

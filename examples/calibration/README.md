@@ -113,7 +113,7 @@ git diff --exit-code -- examples/
 
 ## Re-run with a live judge
 
-With an API key:
+With no key, use the recorded runs above. With an API key:
 
 ```sh
 export ANTHROPIC_API_KEY=YOUR-API-KEY

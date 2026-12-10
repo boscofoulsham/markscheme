@@ -29,3 +29,14 @@ describe("renderTaxonomy", () => {
     expect(renderTaxonomy(t)).toContain("slow: 4 (100%, 3 shown)");
   });
 });
+
+describe("calibrate when every item fails for the same reason", () => {
+  it("says the reason once", async () => {
+    const r = await judgeItems(failing(() => ({ status: "skipped", reason: "claude CLI is not signed in" }) as never), rubric, items);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.message).toContain("  all 2: ");
+      expect(r.message.match(/not signed in/g)?.length).toBe(1);
+    }
+  });
+});

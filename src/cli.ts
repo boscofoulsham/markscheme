@@ -301,7 +301,7 @@ function checkDeferJudge(values: { judge?: string; "require-judge": boolean; "ju
  */
 function noteHiddenVariables(env: Record<string, string | undefined>, passthrough: readonly string[] | undefined, io: CliIo): void {
   const hidden = hiddenVariableNames(env, passthrough);
-  if (hidden.length > 0) io.stderr(`markscheme: hidden from the agent because they look like secrets or secret settings: ${summariseNames(hidden)}. To pass one on, list it in run.env_passthrough.\n`);
+  if (hidden.length > 0) io.stderr(`markscheme: hidden from the agent because they look like secrets or secret settings: ${summariseNames(hidden)}. This is expected; to pass one on, list it in run.env_passthrough (see the Security notes in the README).\n`);
 }
 
 /** Prefixes whose settings are hidden as a family; two or more of one family are shown as `AWS_* (3)`. */
