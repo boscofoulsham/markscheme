@@ -13,6 +13,7 @@ import type { RunResult } from "../src/types.ts";
 interface Step {
   name?: string;
   id?: string;
+  if?: string;
   uses?: string;
   run?: string;
   env?: Record<string, string>;
@@ -32,12 +33,20 @@ const EXAMPLE = join(ROOT, "examples/traces-agent");
 const FIXTURE_JUDGE = `mock:${join(ROOT, "evals/self/fixtures/rubric-pass.json")}`;
 const WORKDIR_PREFIX = "${{ inputs.working-directory }}/";
 
-/** The paths the action uploads, relative to its working-directory, in the order action.yml lists them. */
-function uploadList(): string[] {
+/** A path line that only one mode uploads: ${{ inputs.mode == '<mode>' && format('{0}/<path>', inputs.working-directory) || '' }}. */
+const MODE_ONLY_LINE = /^\$\{\{ inputs\.mode == '(\w+)' && format\('\{0\}\/([^']+)', inputs\.working-directory\) \|\| '' \}\}$/;
+
+/**
+ * The paths the action uploads in `mode`, relative to its working-directory, in the order action.yml lists them. A
+ * line for another mode evaluates to an empty line, which the upload ignores.
+ */
+function uploadList(mode: "run" | "rejudge" = "run"): string[] {
   const lines = (step("Upload results").with?.path ?? "").split("\n").filter((l) => l.trim() !== "");
-  return lines.map((l) => {
+  return lines.flatMap((l) => {
+    const modeOnly = MODE_ONLY_LINE.exec(l.trim());
+    if (modeOnly !== null) return modeOnly[1] === mode ? [modeOnly[2] as string] : [];
     expect(l.startsWith(WORKDIR_PREFIX), l).toBe(true);
-    return l.slice(WORKDIR_PREFIX.length);
+    return [l.slice(WORKDIR_PREFIX.length)];
   });
 }
 
@@ -95,9 +104,15 @@ describe("action.yml upload list", () => {
   it("carries the trace folder, keeps every path under .markscheme and includes hidden files", () => {
     const paths = uploadList();
     expect(paths).toContain(".markscheme/traces/");
-    for (const p of paths) expect(p.startsWith(".markscheme/"), p).toBe(true);
+    for (const p of [...paths, ...uploadList("rejudge")]) expect(p.startsWith(".markscheme/"), p).toBe(true);
     expect(step("Upload results").with?.["include-hidden-files"]).toBe(true);
     expect(step("Upload results").with?.["if-no-files-found"]).toBe("ignore");
+  });
+
+  it("uploads the trace folder only in mode run, which the judge job needs it from", () => {
+    expect(uploadList("rejudge")).not.toContain(".markscheme/traces/");
+    expect(uploadList("rejudge")).toEqual(uploadList("run").filter((p) => p !== ".markscheme/traces/"));
+    expect(step("Upload results").if).toBe("always() && inputs.mode != 'publish'");
   });
 });
 

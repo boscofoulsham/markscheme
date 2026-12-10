@@ -13,6 +13,10 @@
 //   a positional argument.
 // - openllmetry-langchain.jsonl: opentelemetry-instrumentation-langchain 0.64.0 with langchain-core 1.9.3, a tool run
 //   with .invoke({...}) and a tool run with .invoke("A7").
+// These five files hold tool spans (and, for openai-agents, one AGENT span) but no LLM span: the tools were run directly,
+// with no model call. So they test only how tool calls are read. Reading OpenInference and OpenLLMetry LLM spans (token
+// counts, models, requested calls) is tested on spans written by hand in the instrumentations' shapes, and for
+// OpenInference also on the real openai-agents runs in openinference-openai-agents-run.jsonl (traces-handoffs.test.ts).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { evaluateTrajectory } from "../src/assertions/trajectory.ts";

@@ -273,7 +273,8 @@ runs:
     # Every path is under .markscheme, so the artefact keeps that layout: download it to .markscheme under the same
     # working-directory and mode rejudge finds results.json and the trace files where results.json says they are.
     # The trace files were written by the agent, so they are untrusted: rejudge reads only trace files that
-    # results.json lists and that lie inside the suite folder or the results folder.
+    # results.json lists and that lie inside the suite folder or the results folder. Only mode run uploads them, since
+    # only the judge job after it needs them: in mode rejudge the line is empty, and the upload ignores empty lines.
     - name: Upload results
       if: always() && inputs.mode != 'publish'
       # Pinned by commit (v7.0.2). overwrite: an artefact of this name made earlier in the run (by anything else
@@ -289,7 +290,7 @@ runs:
           ${{ inputs.working-directory }}/.markscheme/report.html
           ${{ inputs.working-directory }}/.markscheme/comparison.md
           ${{ inputs.working-directory }}/.markscheme/comparison.json
-          ${{ inputs.working-directory }}/.markscheme/traces/
+          ${{ inputs.mode == 'run' && format('{0}/.markscheme/traces/', inputs.working-directory) || '' }}
         include-hidden-files: true
         if-no-files-found: ignore
 

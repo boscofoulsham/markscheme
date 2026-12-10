@@ -1,6 +1,7 @@
 // Claude Code session transcripts (~/.claude/projects/<project>/<session>.jsonl) and Agent SDK
-// stream-json lines, normalised to TraceSpan. Only assistant and user lines carry spans; every other
-// line type (system, result, attachment, summary, queue-operation, cost-state, ...) is skipped.
+// stream-json lines, normalised to TraceSpan. Assistant and user lines carry the spans. An Agent SDK result line with
+// is_error: true gives an errored "agent" span (see #addFailedResult); any other result line, and every other line type
+// (system, attachment, summary, queue-operation, cost-state, ...), is skipped.
 //
 // - Each distinct assistant message.id becomes one "llm" span. One API response can be split over
 //   several lines that repeat the same usage, so the last line's usage for an id is used, never a sum.
@@ -57,8 +58,8 @@ export class TranscriptCollector {
   readonly #spans: ParsedSpan[] = [];
   readonly #llmById = new Map<string, TraceSpan>();
   readonly #toolById = new Map<string, TraceSpan>();
-  /** Ids of the spans made for API error lines. */
-  readonly #apiErrorIds = new Set<string>();
+  /** Ids of the spans made for API error lines and failed result lines. */
+  readonly #errorLineIds = new Set<string>();
   /** Fingerprint of the first tool_use block with each id; null when it cannot be compared safely. */
   readonly #toolPrints = new Map<string, string | null>();
   /** The trace ids (session ids) of the lines that are not a subagent's. */
@@ -83,6 +84,10 @@ export class TranscriptCollector {
 
   /** Reads one line. Returns problems (empty when the line was used or skipped on purpose). */
   add(line: JsonRecord): string[] {
+    if (line.type === "result") {
+      this.#addFailedResult(line);
+      return [];
+    }
     if (line.type !== "assistant" && line.type !== "user") return [];
     const marks: SubagentMarks = {};
     const agentId = nonEmptyString(line.agentId);
@@ -149,9 +154,25 @@ export class TranscriptCollector {
   #addApiError(text: string, line: JsonRecord, ts: number | null): void {
     const sourceId = nonEmptyString(line.uuid) ?? (isRecord(line.message) ? nonEmptyString(line.message.id) : undefined);
     const id = `api-error:${sourceId ?? `${++this.#unnamed}`}`;
-    if (this.#apiErrorIds.has(id)) return;
-    this.#apiErrorIds.add(id);
+    if (this.#errorLineIds.has(id)) return;
+    this.#errorLineIds.add(id);
     const span: TraceSpan = { id, kind: "other", name: "api_error", startMs: ts, endMs: ts, error: text };
+    this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
+  }
+
+  /**
+   * Adds an errored "agent" span for an Agent SDK result line with is_error: true (the SDK reports the run as failed,
+   * as with subtype error_max_turns or error_during_execution), so no-error-unhandled fails a run that ends on one. The
+   * line has no timestamp, so the span has no timing and keeps its place in the file. Other result lines add nothing.
+   * A line repeated with the same uuid adds no second span.
+   */
+  #addFailedResult(line: JsonRecord): void {
+    if (line.is_error !== true) return;
+    const sourceId = nonEmptyString(line.uuid);
+    const id = `result:${sourceId ?? `${++this.#unnamed}`}`;
+    if (this.#errorLineIds.has(id)) return;
+    this.#errorLineIds.add(id);
+    const span: TraceSpan = { id, kind: "agent", name: "agent_result", startMs: null, endMs: null, error: failedResultText(line) };
     this.#spans.push({ traceId: this.#traceId(line), span, idFromSource: sourceId !== undefined });
   }
 
@@ -255,6 +276,18 @@ function notModelCall(line: JsonRecord): string | undefined {
   if (line.isApiErrorMessage === true) return "an API error line (isApiErrorMessage: true)";
   if (isRecord(line.message) && line.message.model === "<synthetic>") return 'a "<synthetic>" line';
   return undefined;
+}
+
+/**
+ * The error text of a failed result line: its subtype (unless it is "success", which the SDK also gives a run that ended
+ * on an API error), then the first of its result text or its errors list. "agent run failed" when it has none of these.
+ */
+function failedResultText(line: JsonRecord): string {
+  const subtype = nonEmptyString(line.subtype);
+  const errors = Array.isArray(line.errors) ? line.errors : [];
+  const detail = nonEmptyString(line.result) ?? errors.map(nonEmptyString).find((e) => e !== undefined);
+  const parts = [subtype === "success" ? undefined : subtype, detail].filter((p): p is string => p !== undefined);
+  return parts.length === 0 ? "agent run failed" : truncateText(parts.join(": "));
 }
 
 /** Text that starts the message of a Claude Code API error line, as in "API Error: 529 Overloaded". */
