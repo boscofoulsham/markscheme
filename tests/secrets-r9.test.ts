@@ -329,7 +329,9 @@ describe("the ninth-round rules stay linear on hostile text", () => {
       hasSecretValue(text);
       secretValues({ X: text, GPG_KEY: text });
     }
-    expect(Date.now() - started).toBeLessThan(2000);
+    // About 0.9 s on a laptop and twice that on a slow CI runner. Backtracking that is not linear takes minutes here, so
+    // a 5 s limit still catches it without failing on a busy runner.
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });
 
