@@ -55,6 +55,7 @@ Fixes found by repeated independent reviews. No config or results format changes
   - A comparison is not run, and no badge is published, after a refused rejudge.
   - CI runs the template's eval and judge jobs (with `repeat: 2`) and tests Node 22.18.0.
 - **CLI**
+  - `copy` writes to `.markscheme/copy` by default, so it no longer overwrites a run's `results.json` in `.markscheme`.
   - Clearer messages: `DEFERRED` for deferred runs, the first error under the headline, "did you mean" for a mistyped assertion type, and the key to set for a judge that cannot run.
 
 ## 2.1.0

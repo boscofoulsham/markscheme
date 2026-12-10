@@ -134,7 +134,7 @@ Read this before you quote any number from the calibration example.
 - **No API key was available when I built this.** So the judge verdicts were not made through the API. They were recorded by Claude Haiku 5.5 running as a blind judge inside agent sessions. The judge saw the rubric and the items, never the labels.
 - **Isolated batches.** The verdicts were recorded in isolated batches, one agent session per batch, with one item per question template in each. A first attempt judged all items in one context. The judge could compare near-duplicate items, and it scored perfectly even without the facts. That run measured nothing useful, so it was thrown away.
 - **With the facts in the rubric**, the judge agreed with every label: TPR and TNR 1.00 on 40 test items. The report itself warns that a perfect score needs independent checking, and it is right to.
-- **Without the facts**, the judge answered `unknown` on most items: test TPR 0.00 and kappa 0.00. The CI gate refuses it as no better than chance: `node scripts/gate-check.ts examples/calibration/calibration-ungrounded.json examples/calibration/rubric-ungrounded.md` asks the gate and prints the refusal.
+- **Without the facts**, the judge answered `unknown` on most items: test TPR 0.00 and kappa 0.00. The CI gate refuses it as no better than chance: `node scripts/gate-check.ts examples/calibration/calibration-ungrounded.json examples/calibration/rubric-ungrounded.md` asks the gate and prints the refusal. It exits 1 when the gate refuses and 0 when it accepts.
 - **With half the facts**, the judge failed many correct answers it could not check: test TPR 0.50, TNR 1.00. On the 60 unlabelled items it passed 0.32. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55. Rogan-Gladen uses the measured error rates to correct 0.32 to 0.63, with a 95% interval of 0.37 to 1.00 that contains the truth. The interval is wide because the test split holds only 40 items.
 - With the facts, the correction changes nothing (a perfect judge needs none), so 0.55 there is not evidence that it works. The half-facts run is the one that tests it.
 
@@ -647,7 +647,7 @@ markscheme export-cases --labels <labels.jsonl> [--out regression-cases.yml] [--
 markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
                  [--out synth-review.yml] [--force] [--json]
 markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
-markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
+markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme/copy] [--judge <spec>] [--require-judge]
                 [--escalate-to <spec>]
 markscheme export-promptfoo [--config markscheme.yml]
 markscheme --version | --help

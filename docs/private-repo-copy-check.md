@@ -88,7 +88,7 @@ jobs:
         if: always()
         with:
           name: copy-check-results
-          path: .markscheme/results.json
+          path: .markscheme/copy/results.json
           include-hidden-files: true
           if-no-files-found: ignore
 ```
@@ -98,7 +98,7 @@ Notes:
 - The judge secret is `ANTHROPIC_API_KEY`, a repository or environment secret in the private repo. Pull requests from forks do not receive secrets, which is usually what you want for a private repo. If you allow outside contributors, drop `--require-judge` for them or run the claim check only after merge.
 - Never paste real source text or real claims into issues or logs of a public repository. The results artefact contains the claim sentences and quotes, so keep it in the private repo.
 - Judge input is treated as untrusted data and answers are structured JSON, but a judge is an aid, not an authority. A human should still review claims before publication.
-- Cost: one judge call per claim. Answers are cached in `.markscheme/cache`, so re-running locally on unchanged copy does not call the API again. Check current API pricing for your model.
+- Cost: one judge call per claim. Answers are cached in `.markscheme/copy/cache`, so re-running locally on unchanged copy does not call the API again. Check current API pricing for your model.
 
 ## Rolling it out
 

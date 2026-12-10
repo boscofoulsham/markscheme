@@ -248,6 +248,16 @@ describe("markscheme copy", () => {
     expect(readFileSync(join(dir, "o/summary.md"), "utf8")).toContain("| page.md | no-em-dash (page.md:3) | pass |");
   });
 
+  it("writes to .markscheme/copy by default, so a run's results.json in .markscheme is kept", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, ".markscheme"), { recursive: true });
+    writeFileSync(join(dir, ".markscheme/results.json"), "{\"kept\":true}");
+    copyResult = copyRun(1, 0);
+    expect(await main(["copy", "a.md"], capture(dir).io)).toBe(0);
+    expect(readFileSync(join(dir, ".markscheme/results.json"), "utf8")).toBe("{\"kept\":true}");
+    expect(existsSync(join(dir, ".markscheme/copy/results.json"))).toBe(true);
+  });
+
   it("exits 1 on failure, and on a skipped judge with --require-judge", async () => {
     const dir = tempDir();
     copyResult = copyRun(0.5, 0);

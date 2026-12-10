@@ -48,7 +48,7 @@ Usage:
   markscheme synth --dimensions <dims.yml> [--count 30] [--seed 1] [--judge <spec>] [--dedupe 0.8]
                    [--out synth-review.yml] [--force] [--json]
   markscheme weekly [--dir <memory clone>] [--week YYYY-Www] [--write-lessons] [--judge <spec>]
-  markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme] [--judge <spec>] [--require-judge]
+  markscheme copy <files...> [--sources sources.yml] [--config copy.yml] [--out .markscheme/copy] [--judge <spec>] [--require-judge]
                   [--escalate-to <spec>]
   markscheme export-promptfoo [--config markscheme.yml]
   markscheme --version | --help
@@ -573,7 +573,7 @@ async function cmdCopy(args: string[], io: CliIo): Promise<number> {
     options: {
       sources: { type: "string", short: "s" },
       config: { type: "string", short: "c" },
-      out: { type: "string", short: "o", default: ".markscheme" },
+      out: { type: "string", short: "o", default: join(".markscheme", "copy") },
       judge: { type: "string" },
       "require-judge": { type: "boolean", default: false },
       "escalate-to": { type: "string" },
