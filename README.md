@@ -757,7 +757,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **`report.html`** has no scripts. Its Content-Security-Policy blocks scripts, all external loads, frames, form submission and a change of base address. `markscheme report` checks every field it renders. Before publishing to Pages, the action renders the report again from `results.json`. Then `scripts/publish-badge.sh` refuses any file that lacks markscheme's exact header, or holds a tag, attribute or link the renderer never writes (see [docs/pages.md](docs/pages.md)).
 - Judge API keys are read only from environment variables (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`), set from a repository secret. They are never put in config.
 - Every judge except `mock` and `none` sends the material being judged to its provider. Do not judge material you are not allowed to share.
-- Third-party actions in this repository's workflows are pinned to major versions. Pinning to commit SHAs is stricter. Inside `action.yml`, which runs in jobs that may hold the judge key, `actions/setup-node` and `actions/upload-artifact` are pinned by commit.
+- Third-party actions in this repository's workflows, the workflow templates and `action.yml` are pinned by commit SHA, with the version in a comment beside each, so a moved tag cannot change what runs.
 
 ## Licence
 

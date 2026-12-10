@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 
-# Third-party actions are pinned to major versions for readability. Pinning to full commit SHAs is
-# stricter (a moved tag cannot change what runs) and is worth doing for a security-sensitive repository.
+# Third-party actions are pinned to full commit SHAs (the version is in the comment beside each), so a
+# moved tag cannot change what runs.
 jobs:
   test:
     name: Node ${{ matrix.node }}
@@ -19,10 +19,10 @@ jobs:
         # 22.18.0 is the oldest Node the package supports (engines), so it is tested as it is.
         node: ["22.18.0", "22.x", "24.x"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -35,7 +35,7 @@ jobs:
     name: Action on the example suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -60,7 +60,7 @@ jobs:
     name: Action v2 inputs (repeat, report)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -86,7 +86,7 @@ jobs:
     name: Action judge separation (defer-judge, then rejudge)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -127,7 +127,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -147,12 +147,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that the checkout holds no results or traces
         run: test ! -e examples/traces-agent/.markscheme
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-template-eval
           path: examples/traces-agent/.markscheme
@@ -187,11 +187,11 @@ jobs:
     name: markscheme grades itself (evals/self)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -202,10 +202,10 @@ jobs:
     name: Committed example files regenerate exactly
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -224,10 +224,10 @@ jobs:
     name: markscheme checks its own docs (copy loop)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -238,7 +238,7 @@ jobs:
     name: No em dashes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Fail on U+2014 in tracked files

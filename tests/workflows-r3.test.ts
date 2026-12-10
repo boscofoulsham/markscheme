@@ -323,3 +323,23 @@ describe("action.yml third-party actions", () => {
     expect(text).toMatch(/upload-artifact@[0-9a-f]{40}\n\s+with:\n\s+name: \$\{\{ inputs\.artifact-name \}\}\n\s+overwrite: true/);
   });
 });
+
+describe("workflows and templates pin third-party actions by commit", () => {
+  it("every uses: line names a 40-hex commit, except the action itself", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const files = [
+      ...readdirSync(".github/workflows").map((f) => `.github/workflows/${f}`),
+      ...readdirSync("examples/workflows").map((f) => `examples/workflows/${f}`),
+      "docs/private-repo-copy-check.md",
+    ].filter((f) => /\.(ya?ml|md)$/.test(f));
+    const loose: string[] = [];
+    for (const f of files) {
+      for (const m of readFileSync(f, "utf8").matchAll(/uses:\s*(\S+)/g)) {
+        const ref = m[1]!;
+        if (ref.startsWith("./") || ref.startsWith("boscofoulsham/markscheme@")) continue;
+        if (!/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(ref)) loose.push(`${f}: ${ref}`);
+      }
+    }
+    expect(loose).toEqual([]);
+  });
+});

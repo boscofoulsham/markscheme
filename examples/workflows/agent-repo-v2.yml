@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: boscofoulsham/markscheme@v2
@@ -69,13 +69,13 @@ jobs:
     outputs:
       results-written: ${{ steps.rejudge.outputs.judge-skipped != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Download to .markscheme in the same folder as in the eval job (the action's working-directory), so rejudge
       # finds results.json and reads the trace files again where results.json says they are. The trace files were
       # written by the agent: rejudge reads only those inside the suite folder or .markscheme.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-eval
           path: .markscheme
@@ -108,7 +108,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-results
           path: .markscheme
