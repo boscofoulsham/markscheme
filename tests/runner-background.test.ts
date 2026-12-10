@@ -34,12 +34,12 @@ describe.skipIf(process.platform === "win32")("runCommand with a background proc
     expect(r).toMatchObject({ stdout: "done\n", exitCode: 3, timedOut: false, outputHeldOpen: true });
   });
 
-  it("does not wait when the background process does not hold the output", async () => {
+  it("does not wait for a background process that does not hold the output, and stops it", async () => {
     const started = performance.now();
     const r = await runCommand("sh -c 'sleep 33.5 >/dev/null 2>&1 & echo done'", opts(20_000));
-    expect(r).toMatchObject({ stdout: "done\n", exitCode: 0, outputHeldOpen: false });
+    expect(r).toMatchObject({ stdout: "done\n", exitCode: 0, outputHeldOpen: false, backgroundStopped: true });
     expect(performance.now() - started).toBeLessThan(EXIT_GRACE_MS);
-    spawnSync("pkill", ["-f", "^sleep 33.5$"]);
+    expect(sleeping("33.5")).toBe(false);
   });
 
   it("still times out a command that does not exit", async () => {

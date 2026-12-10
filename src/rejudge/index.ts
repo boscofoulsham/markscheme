@@ -29,6 +29,7 @@ import {
   lowerOf,
   notReadAgain,
   outputWasMasked,
+  withRunnerNote,
   withSuiteFields,
 } from "./recheck.ts";
 import { rescoreCase, rescoreRun } from "./rescore.ts";
@@ -249,7 +250,7 @@ async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOpt
   for (const slot of plan.slots) {
     const [check, counted] = await decideCheck(slot, plan, ctx, opts);
     for (const key of counted) counts[key]++;
-    checks.push(check);
+    checks.push(withRunnerNote(check, slot.check));
   }
   // As the runner does: when a privacy-leak check did not pass, mask what it finds in every other check's message.
   const privacyValues = plan.suiteCase.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value);

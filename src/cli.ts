@@ -7,9 +7,10 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml, stringify as toYaml } from "yaml";
+import { MAX_RESULTS_BYTES } from "./compare/load.ts";
 import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
-import { runSuite } from "./runner.ts";
+import { MAX_OUTPUT_BYTES, runSuite } from "./runner.ts";
 import { badgeFor, formatPercent, formatScoreAndThreshold, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
@@ -219,6 +220,17 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
   return `${parts.join("\n")}\n`;
 }
 
+const MB = 1024 * 1024;
+
+/** Warns when a results file is over MAX_RESULTS_BYTES, the most markscheme rejudge and markscheme compare read. */
+export function warnIfTooLargeToRead(bytes: number, path: string, io: CliIo): void {
+  if (bytes <= MAX_RESULTS_BYTES) return;
+  io.stderr(
+    `markscheme: warning: ${displayPath(path, io.cwd)} is ${(bytes / MB).toFixed(1)} MB, over the ${MAX_RESULTS_BYTES / MB} MB that markscheme rejudge and markscheme compare read, so they will refuse it. ` +
+      `Very long agent outputs are the likely cause (up to ${MAX_OUTPUT_BYTES / MB} MB of each attempt's output is kept): cap what the agent prints, or run fewer cases or attempts per suite.\n`,
+  );
+}
+
 /**
  * Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available.
  * Secrets are replaced with "***" in the run first: the values of secret-looking environment variables and the
@@ -230,7 +242,9 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
 export async function writeResults(raw: RunResult, outDir: string, io: CliIo): Promise<RunResult> {
   const run = redactRun(raw, secretValues({ ...process.env, ...io.env }));
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "results.json"), `${JSON.stringify(run, null, 2)}\n`);
+  const resultsJson = `${JSON.stringify(run, null, 2)}\n`;
+  writeFileSync(join(outDir, "results.json"), resultsJson);
+  warnIfTooLargeToRead(Buffer.byteLength(resultsJson), join(outDir, "results.json"), io);
   writeFileSync(join(outDir, "score.json"), `${JSON.stringify(badgeFor(run), null, 2)}\n`);
   const md = renderSummary(run);
   writeFileSync(join(outDir, "summary.md"), md);
