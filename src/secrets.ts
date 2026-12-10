@@ -247,7 +247,16 @@ function looksLikeName(value: string): boolean {
  * "k-0123456789" and "dXNlcjpwYXNz" (base64) are credentials.
  */
 export function looksLikeCredential(value: string): boolean {
-  if (value.length < MIN_SECRET_LENGTH || NOT_IN_CREDENTIAL.test(value) || PLACEHOLDER.test(value)) return false;
+  return !NOT_IN_CREDENTIAL.test(value) && hasCredentialShape(value);
+}
+
+/**
+ * True when a value has a credential's shape, whatever characters it holds: MIN_SECRET_LENGTH or more characters,
+ * not a PLACEHOLDER, an ISO date or time, numbers joined by dots or a file path, and a digit or both small and capital
+ * letters in a pattern that is not a name in code. looksLikeCredential also asks for no space, bracket or backtick.
+ */
+function hasCredentialShape(value: string): boolean {
+  if (value.length < MIN_SECRET_LENGTH || PLACEHOLDER.test(value)) return false;
   if (ISO_DATE_OR_TIME.test(decodePercent(value)) || DOTTED_NUMBERS.test(value) || looksLikePath(value)) return false;
   if (/\d/.test(value)) return true;
   return /[a-z]/.test(value) && /[A-Z]/.test(value) && !looksLikeName(value);
@@ -393,6 +402,50 @@ function isParameterCredential(secret: string, before: string, after: string): b
   return isCredentialLiteral(secret, before, after);
 }
 
+/** The last character of an assignment's or config line's value (LINE_VALUE): not a ",", ";", "(", closing bracket or quote. */
+const LINE_VALUE_END = "[^\\s'\"`,;()\\]}>]";
+/** A ";" or "(" in a value that is not just before another NAME= or NAME: (LINE_VALUE). */
+const NOT_BEFORE_NAME = "[;(](?![A-Z][A-Z0-9_]*[=:])";
+/**
+ * The value of an assignment or config line (NAME=value, key: value). Without quotes it runs to the next space or
+ * backtick, or the end of the line, so a password with "&", "#", ";", ",", a quote, "<", ">" or a bracket in it is
+ * found whole. After an opening quote it also ends at a quote. A ",", ";", "(", closing bracket or quote at its end is
+ * left out, as prose and code put one there ("API_KEY=...; npm start", "(token: ...)"). So is a ";" or "(" just before
+ * another NAME= or NAME:, so each assignment in "A=1;API_KEY=..." is found.
+ */
+const LINE_VALUE =
+  `(?:(?<=['"])(?:[^\\s'"\`;(]|${NOT_BEFORE_NAME})*|(?<!['"])(?:[^\\s\`;(]|${NOT_BEFORE_NAME})*)${LINE_VALUE_END}`;
+
+/** A bracket of any kind, "<" or ">". */
+const BRACKET = /[(){}[\]<>]/;
+
+/** Identifiers joined by ".", "::", "?." or "!.": the name of a function or object in code (b64encode, hashlib.sha256). */
+const CODE_REFERENCE = /^[A-Za-z_]\w*(?:(?:[?!]?\.|::)[A-Za-z_]\w*)*$/;
+
+/**
+ * True when `head` and the `rest` of the line after it are a call or an index in code: `head` is a CODE_REFERENCE,
+ * `rest` starts with "(" or "[", and the bracket that closes it comes later on the line (sha256Hex(body),
+ * os.environ["KEY"]). A password such as Xy7kQ(9mVt2Lw has no closing bracket after it.
+ */
+function callsCode(head: string, rest: string): boolean {
+  const close = rest.startsWith("(") ? ")" : rest.startsWith("[") ? "]" : undefined;
+  return close !== undefined && CODE_REFERENCE.test(head) && (rest.split("\n")[0] as string).includes(close);
+}
+
+/**
+ * True when the value of an assignment or config line (LINE_VALUE) is a credential: it has a credential's shape
+ * (hasCredentialShape) and is not code. A value with no bracket, "<" or ">" in it must be a credential literal
+ * (isCredentialLiteral). One with a bracket, "<" or ">" in it must not start with one (<your-key>, {{ token }},
+ * [a, b]) or be a call or an index in code (callsCode). So `secret = base64.b64encode(os.urandom(32))` is kept, and
+ * `password: Xy7kQ(9mVt2Lw` is a credential.
+ */
+function isLineCredential(secret: string, before: string, after: string): boolean {
+  const bracket = secret.search(BRACKET);
+  if (bracket === -1) return isCredentialLiteral(secret, before, after);
+  if (bracket === 0 || callsCode(secret.slice(0, bracket), secret.slice(bracket) + after)) return false;
+  return hasCredentialShape(secret) && !isCodeExpression(secret, before, after);
+}
+
 /**
  * The name in a NAME=value or NAME: value assignment that ends `before` (group 1 of the assignment rule): capital
  * letters, digits and "_", then "=" or ":", with optional spaces and an opening quote.
@@ -401,21 +454,21 @@ const ASSIGNED_NAME = /([A-Z][A-Z0-9_]*)\s*[=:]\s*['"]?$/;
 
 /**
  * True when an assignment sets a variable whose whole value is a secret (redactsWholeValue: API_KEY, DB_PASSWORD,
- * not TOKEN_URL) to a credential literal (isCredentialLiteral).
+ * not TOKEN_URL) to a credential (isLineCredential).
  */
 function assignsCredential(secret: string, before: string, after: string): boolean {
   const name = ASSIGNED_NAME.exec(before)?.[1];
-  return name !== undefined && redactsWholeValue(name, secret) && isCredentialLiteral(secret, before, after);
+  return name !== undefined && redactsWholeValue(name, secret) && isLineCredential(secret, before, after);
 }
 
 /**
  * Keys of a config file line whose value is a secret: YAML (client_secret: ...), TOML and INI (aws_secret_access_key
- * = ..., as in ~/.aws/credentials), Rails (secret_key_base: ...) and key files (passphrase: ...). A fixed list, as for
- * JSON fields, because the name rules would also take in keys of code and config that are not credentials (key,
- * cache_key).
+ * = ... and aws_session_token = ..., as in ~/.aws/credentials), Rails (secret_key_base: ...) and key files
+ * (passphrase: ...). A fixed list, as for JSON fields, because the name rules would also take in keys of code and
+ * config that are not credentials (key, cache_key).
  */
 const CONFIG_SECRET_KEYS =
-  "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
+  "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|(?:aws_)?session_?token|token";
 /** CONFIG_SECRET_KEYS as a whole key, in any letter case. */
 const CONFIG_SECRET_KEY = new RegExp(`^(?:${CONFIG_SECRET_KEYS})$`, "i");
 
@@ -764,6 +817,18 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // CI. The user name must be 20 or more letters, digits or "_.~%-", with at least one digit, so an ordinary login
   // (git@host, deploy-user@host) is kept.
   { pattern: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi, accepts: always },
+  // A config file line whose key holds a secret (CONFIG_SECRET_KEYS, or a key that ends in a password word as
+  // PASSWORD_KEY says: db_password, dbPassword, admin_pwd), in any letter case: the key starts the line, after spaces
+  // and an optional "- ", then ":" or "=". The value (LINE_VALUE) must be a credential (isLineCredential), so
+  // `password = hashlib.sha256(raw.encode())` and `token = uuid.uuid4().hex` are kept. This rule comes before the
+  // parameter rule, so password=Tr0ub4dor&3xyz is not cut at the "&".
+  {
+    pattern: new RegExp(
+      `(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS}|\\w*?(?:password|passwd|passphrase)|(?:\\w*_)?pwd)[ \\t]*[:=][ \\t]*['"]?)(${LINE_VALUE})`,
+      "gim",
+    ),
+    accepts: isLineCredential,
+  },
   // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=..., and sig=
   // (the signature of an Azure shared access signature). The name must start the text or follow "?", "&", ";", ",",
   // a space, a quote or "(". Names match in lower case only, as query strings and form bodies write them, so the
@@ -907,22 +972,11 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A variable set in a shell, a .env file, a Docker Compose file or `env` output: NAME=value or NAME: value, with
   // NAME in capital letters (export API_KEY=..., PGPASSWORD=... psql, POSTGRES_PASSWORD: ...). The name must start
   // the text or follow a space, ";", a quote, a backtick or "(", and its whole value must be a secret
-  // (redactsWholeValue), so TOKEN_URL=https://... is kept. The value must be a credential literal
-  // (isCredentialLiteral), so API_KEY=$API_KEY, DB_PASSWORD=postgres and API_KEY = settings.API_KEY_V2 are kept.
+  // (redactsWholeValue), so TOKEN_URL=https://... is kept. The value (LINE_VALUE) must be a credential
+  // (isLineCredential), so API_KEY=$API_KEY, DB_PASSWORD=postgres and API_KEY = settings.API_KEY_V2 are kept.
   {
-    pattern: new RegExp(`((?:^|[\\s;'"\`(])[A-Z][A-Z0-9_]*\\s*[=:]\\s*['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    pattern: new RegExp(`((?:^|[\\s;'"\`(])[A-Z][A-Z0-9_]*\\s*[=:]\\s*['"]?)(${LINE_VALUE})`, "g"),
     accepts: assignsCredential,
-  },
-  // A config file line whose key holds a secret (CONFIG_SECRET_KEYS, or a key that ends in a password word as
-  // PASSWORD_KEY says: db_password, dbPassword, admin_pwd), in any letter case: the key starts the line, after spaces
-  // and an optional "- ", then ":" or "=". The value must be a credential literal (isCredentialLiteral), so
-  // `password = hashlib.sha256(raw.encode())` and `token = uuid.uuid4().hex` are kept.
-  {
-    pattern: new RegExp(
-      `(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS}|\\w*?(?:password|passwd|passphrase)|(?:\\w*_)?pwd)[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`,
-      "gim",
-    ),
-    accepts: isCredentialLiteral,
   },
   // A Slack or Discord webhook URL, whose path is the secret.
   {
