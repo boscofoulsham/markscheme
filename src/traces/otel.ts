@@ -1,4 +1,5 @@
-// OTel GenAI spans, from flat JSONL lines or OTLP/JSON resourceSpans envelopes, normalised to TraceSpan.
+// OTel GenAI spans, from flat JSONL lines, OTLP/JSON resourceSpans envelopes or the Python SDK's span.to_json(),
+// normalised to TraceSpan.
 // Spans are classified by gen_ai.operation.name (OTel GenAI semconv v0.1.0). The known names match in any letter
 // case, so "CHAT" is still an LLM call and "Execute_Tool" a tool call. When the operation name is missing, unknown
 // (such as "tool_call") or not text, a span with gen_ai.tool.name or a span name "execute_tool <name>" (the semconv
@@ -6,10 +7,15 @@
 // unknown operation name is not counted, with a problem too. Some emitters leave the name out or use their own, and
 // ignoring their spans would let tool-not-called and the budgets pass. A tool call whose name cannot be read counts as
 // a call to UNNAMED_TOOL, with a problem naming the span id.
+// A span with no gen_ai.operation.name and no gen_ai tool marks is classified by the Vercel AI SDK, OpenInference and
+// OpenLLMetry conventions (see conventions.ts). If none applies, it is not counted, and when it shows signs of a call
+// (token counts, a model, a tool name, a span name with the word "tool") that is a problem, so a ban or a budget
+// cannot pass on a call markscheme could not read. A load whose OTel spans hold no call at all is a problem too (see
+// noCallsProblem in index.ts).
 // Contradictions are problems too, so checks that need a call to be absent return an error: a known operation that
 // is not a tool call (it keeps its kind) on a span that also has gen_ai.tool.name or a tool span name, a
-// gen_ai.tool.name that is set but cannot be read (even when the span name gives a name), and a gen_ai.tool.name that
-// differs from the name in the span name.
+// gen_ai.tool.name that is set but cannot be read (even when the span name gives a name), a gen_ai.tool.name that
+// differs from the name in the span name, and conventions that disagree on whether a span is an LLM call or a tool call.
 // An OTLP attribute list that gives one key twice with different values is a contradiction too (the last value is used).
 // tool_call parts in gen_ai.input.messages and gen_ai.output.messages are not counted as calls, but each must match a
 // tool span by gen_ai.tool.call.id, or the load reports it (see links.ts).
@@ -17,12 +23,14 @@
 // gen_ai.usage.cache_creation.input_tokens are parts of it (kept as cacheReadTokens and cacheWriteTokens), never added.
 // The deprecated names gen_ai.usage.prompt_tokens and gen_ai.usage.completion_tokens (the semconv attribute registry says
 // to use gen_ai.usage.input_tokens and output_tokens instead) are read when the current name is missing, since many
-// instrumentations still send them. When both names are given with different counts, the current one is used, with a
-// problem.
+// instrumentations still send them, and after them the Vercel AI SDK's ai.usage.promptTokens and completionTokens and
+// OpenInference's llm.token_count.prompt and completion (with llm.token_count.prompt_details.cache_read and cache_write
+// as the cache parts). When two names give different counts, the first is used, with a problem.
 // Tool arguments that are text but not JSON count as not recorded (see readToolArgs in json.ts).
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { count, describeValue, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
+import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, unclassifiedEvidence, type ConventionMark, type ToolKeys } from "./conventions.ts";
+import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, parseJson, readToolArgs, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import type { MessageToolCall } from "./links.ts";
 
 /** A normalised span and the trace it belongs to. */
@@ -70,10 +78,11 @@ export function kindForOperation(operation: string | undefined): SpanKind {
 /** The semconv span name of a tool call, "execute_tool {gen_ai.tool.name}", in any letter case. Group 1 is the tool name. */
 const TOOL_SPAN_NAME = /^execute_tool(?:\s+(.*))?$/is;
 
-/** A span's kind and, for a tool span, the tool's name (UNNAMED_TOOL when it cannot be read). */
+/** A span's kind and, for a tool span, the tool's name (UNNAMED_TOOL when it cannot be read) and where its other fields are. */
 interface SpanClass {
   kind: SpanKind;
   toolName?: string;
+  toolKeys?: ToolKeys;
 }
 
 /**
@@ -86,10 +95,33 @@ interface SpanClass {
  * - with a missing, unknown or unreadable operation name, a span with gen_ai.tool.name or a span name
  *   "execute_tool <name>" is a tool call, with a problem naming the operation;
  * - any other span with an unknown or unreadable operation name is left out of the calls, with a problem;
+ * - any other span with no operation name is classified by the other conventions (see conventions.ts), and is left out
+ *   of the calls when none applies, with a problem if it shows signs of a call;
+ * - a convention that gives a span a different kind from the one it was counted as adds a problem;
  * - a tool call whose name neither source gives counts as a call to UNNAMED_TOOL, with a problem naming the span id,
  *   and a tool call whose two sources disagree, or whose gen_ai.tool.name is set but unreadable, gets a problem too.
  */
 function classifySpan(attrs: JsonRecord, spanName: string | undefined, spanId: string, problems: string[]): SpanClass {
+  const marks = conventionMarks(attrs, spanName);
+  const operationValue = attrs["gen_ai.operation.name"];
+  const toolValue = attrs["gen_ai.tool.name"];
+  const hasGenAiTool = (toolValue !== undefined && toolValue !== null) || (spanName !== undefined && TOOL_SPAN_NAME.test(spanName));
+  if (knownKind(nonEmptyString(operationValue)) === undefined && !hasGenAiTool) {
+    if (isPresent(operationValue)) {
+      problems.push(`span has ${operationText(operationValue)}, so it was not counted as an LLM or tool call`);
+      return { kind: "other" };
+    }
+    return classifyByConventions(marks, attrs, spanName, spanId, problems);
+  }
+  const genAi = classifyGenAi(attrs, spanName, spanId, problems);
+  for (const m of marks) {
+    if (callClass(m.kind) !== callClass(genAi.kind)) problems.push(`span is ${kindText(genAi.kind)} by its gen_ai attributes but ${m.by} marks ${kindText(m.kind)}, so the gen_ai attributes were used`);
+  }
+  return genAi;
+}
+
+/** classifySpan for a span with a known gen_ai.operation.name, a gen_ai.tool.name or a span name "execute_tool <name>". */
+function classifyGenAi(attrs: JsonRecord, spanName: string | undefined, spanId: string, problems: string[]): SpanClass {
   const operationValue = attrs["gen_ai.operation.name"];
   const known = knownKind(nonEmptyString(operationValue));
   const toolValue = attrs["gen_ai.tool.name"];
@@ -99,10 +131,6 @@ function classifySpan(attrs: JsonRecord, spanName: string | undefined, spanId: s
   if (known !== undefined && known !== "tool") {
     if (hasToolAttribute || toolSpanName !== undefined) problems.push(`span has gen_ai.operation.name ${quote(String(operationValue))} but ${toolMarks(toolValue, toolSpanName)} a tool call, so it was not counted as one`);
     return { kind: known };
-  }
-  if (known === undefined && !hasToolAttribute && toolSpanName === undefined) {
-    if (isPresent(operationValue)) problems.push(`span has ${operationText(operationValue)}, so it was not counted as an LLM or tool call`);
-    return { kind: "other" };
   }
   const fromAttribute = readToolName(toolValue);
   const fromSpanName = readToolName(spanNameMatch?.[1]);
@@ -114,7 +142,45 @@ function classifySpan(attrs: JsonRecord, spanName: string | undefined, spanId: s
   }
   const nameProblem = toolNameProblem(spanId, toolValue, fromAttribute, fromSpanName);
   if (nameProblem !== undefined) problems.push(nameProblem);
-  return { kind: "tool", toolName: toolName ?? UNNAMED_TOOL };
+  return { kind: "tool", toolName: toolName ?? UNNAMED_TOOL, toolKeys: GEN_AI_TOOL_KEYS };
+}
+
+/**
+ * classifySpan for a span with no gen_ai.operation.name and no gen_ai tool marks. The conventions' marks give the kind.
+ * When they disagree on whether it is an LLM call or a tool call, a tool mark wins over an LLM mark, which wins over the
+ * rest, with a problem. With no mark, the span is left out of the calls, with a problem if it shows signs of a call.
+ */
+function classifyByConventions(marks: readonly ConventionMark[], attrs: JsonRecord, spanName: string | undefined, spanId: string, problems: string[]): SpanClass {
+  const chosen = marks.find((m) => m.kind === "tool") ?? marks.find((m) => m.kind === "llm") ?? marks[0];
+  if (chosen === undefined) {
+    const signs = unclassifiedEvidence(attrs, spanName);
+    if (signs.length > 0) problems.push(`span ${quote(spanName ?? spanId)} has ${signs.join(", ")} but no gen_ai.operation.name or other span kind that markscheme reads, so it was not counted as an LLM or tool call`);
+    return { kind: "other" };
+  }
+  for (const m of marks) {
+    if (callClass(m.kind) !== callClass(chosen.kind)) problems.push(`${chosen.by} marks ${kindText(chosen.kind)} but ${m.by} marks ${kindText(m.kind)}, so it was counted as ${kindText(chosen.kind)}`);
+  }
+  if (chosen.kind !== "tool" || chosen.toolKeys === undefined) return { kind: chosen.kind };
+  return { kind: "tool", ...conventionToolName(marks, chosen.toolKeys, attrs, spanId, problems), toolKeys: chosen.toolKeys };
+}
+
+/**
+ * The name of a tool call that a convention marked, from the convention's name attribute: UNNAMED_TOOL with a problem
+ * when it cannot be read, and a problem when another convention's tool mark names a different tool.
+ */
+function conventionToolName(marks: readonly ConventionMark[], keys: ToolKeys, attrs: JsonRecord, spanId: string, problems: string[]): { toolName: string } {
+  const value = attrs[keys.name];
+  const name = readToolName(value);
+  if (name === undefined) {
+    const got = value === undefined || value === null ? "is missing" : `is ${describeValue(value)}`;
+    problems.push(`tool call ${quote(spanId)} has no readable tool name (${keys.name} ${got}), so it was counted as a call to an unnamed tool`);
+    return { toolName: UNNAMED_TOOL };
+  }
+  for (const m of marks) {
+    const other = m.toolKeys === undefined || m.toolKeys.name === keys.name ? undefined : readToolName(attrs[m.toolKeys.name]);
+    if (other !== undefined && other !== name) problems.push(`tool call ${quote(spanId)} has ${keys.name} ${quote(name)} but ${m.toolKeys?.name} ${quote(other)}, so it was counted as a call to ${quote(name)}`);
+  }
+  return { toolName: name };
 }
 
 /** The tool evidence on a span whose known operation is not a tool call, worded to lead into "... a tool call". */
@@ -177,9 +243,13 @@ export function isOtlpEnvelope(v: JsonRecord): boolean {
   return Array.isArray(v.resourceSpans);
 }
 
-/** True when a parsed JSON line looks like one flat span (snake_case or camelCase ids). */
+/**
+ * True when a parsed JSON line looks like one flat span: snake_case or camelCase ids, or the ids under `context` that
+ * the Python SDK's span.to_json() writes.
+ */
 export function isFlatSpan(v: JsonRecord): boolean {
-  return ["trace_id", "traceId", "span_id", "spanId"].some((key) => typeof v[key] === "string");
+  if (["trace_id", "traceId", "span_id", "spanId"].some((key) => typeof v[key] === "string")) return true;
+  return isRecord(v.context) && ["trace_id", "span_id"].some((key) => typeof (v.context as JsonRecord)[key] === "string");
 }
 
 /** Spans in an OTLP/JSON envelope: resourceSpans[].scopeSpans[].spans[]. Malformed parts become problems. */
@@ -213,46 +283,72 @@ export function spansFromEnvelope(doc: JsonRecord, fallbackTraceId: string): { s
   return { spans, problems };
 }
 
+/** Input token counts, by the name each convention gives them, in the order they are read (see usageCount). */
+const INPUT_TOKEN_KEYS = ["gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "ai.usage.promptTokens", "llm.token_count.prompt"];
+const OUTPUT_TOKEN_KEYS = ["gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "ai.usage.completionTokens", "llm.token_count.completion"];
+/** The deprecated OTel names, which a problem calls deprecated. */
+const DEPRECATED_TOKEN_KEYS = new Set(["gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens"]);
+/** Model and provider attributes, in the order they are read. gen_ai.system is the deprecated name of gen_ai.provider.name. */
+const MODEL_KEYS = ["gen_ai.request.model", "gen_ai.response.model", "llm.model_name", "ai.model.id", "ai.response.model"];
+const PROVIDER_KEYS = ["gen_ai.provider.name", "gen_ai.system", "llm.provider", "llm.system", "ai.model.provider"];
+
 /**
  * Normalises one span object. Accepts snake_case (trace_id, start_time_unix_nano) and camelCase
- * (traceId, startTimeUnixNano) keys, and attributes as a plain object or as OTLP [{key, value}] pairs.
+ * (traceId, startTimeUnixNano) keys, attributes as a plain object or as OTLP [{key, value}] pairs, and the shape of the
+ * Python SDK's span.to_json(): ids under context and parent_id, written as "0x" and hex (the prefix is dropped, so they
+ * match the OTLP form), ISO 8601 start_time and end_time, and status.status_code.
  * Input and output token counts that are not whole numbers from 0 to MAX_TOKEN_COUNT are left out, with a message in
  * `problems`.
  */
 export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbackSpanId: string, problems: string[] = []): ParsedSpan {
   const attrs = readAttributes(raw.attributes, 0, problems);
-  const sourceId = nonEmptyString(raw.span_id ?? raw.spanId);
+  const context = isRecord(raw.context) ? raw.context : {};
+  const sourceId = nonEmptyString(raw.span_id ?? raw.spanId) ?? hexId(context.span_id);
   const id = sourceId ?? fallbackSpanId;
   const spanName = nonEmptyString(raw.name);
-  const { kind, toolName } = classifySpan(attrs, spanName, id, problems);
+  const { kind, toolName, toolKeys } = classifySpan(attrs, spanName, id, problems);
   const name = spanName ?? nonEmptyString(attrs["gen_ai.operation.name"]) ?? "span";
   const span: TraceSpan = {
     id,
     kind,
     name,
-    startMs: nanosToMs(raw.start_time_unix_nano ?? raw.startTimeUnixNano),
-    endMs: nanosToMs(raw.end_time_unix_nano ?? raw.endTimeUnixNano),
+    startMs: nanosToMs(raw.start_time_unix_nano ?? raw.startTimeUnixNano) ?? isoToMs(raw.start_time),
+    endMs: nanosToMs(raw.end_time_unix_nano ?? raw.endTimeUnixNano) ?? isoToMs(raw.end_time),
   };
-  const parentId = nonEmptyString(raw.parent_span_id ?? raw.parentSpanId);
+  const parentId = nonEmptyString(raw.parent_span_id ?? raw.parentSpanId) ?? hexId(raw.parent_id);
   if (parentId !== undefined) span.parentId = parentId;
-  const model = nonEmptyString(attrs["gen_ai.request.model"]) ?? nonEmptyString(attrs["gen_ai.response.model"]);
+  const model = firstText(attrs, MODEL_KEYS);
   if (model !== undefined) span.model = model;
-  // gen_ai.system is the deprecated name of gen_ai.provider.name.
-  const provider = nonEmptyString(attrs["gen_ai.provider.name"]) ?? nonEmptyString(attrs["gen_ai.system"]);
+  const provider = firstText(attrs, PROVIDER_KEYS);
   if (provider !== undefined) span.provider = provider;
-  const inputTokens = usageCount(attrs, "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", problems);
+  const inputTokens = usageCount(attrs, INPUT_TOKEN_KEYS, problems);
   if (inputTokens !== undefined) setInputTokens(span, inputTokens, attrs);
-  const outputTokens = usageCount(attrs, "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", problems);
+  const outputTokens = usageCount(attrs, OUTPUT_TOKEN_KEYS, problems);
   if (outputTokens !== undefined) span.outputTokens = outputTokens;
-  const tool = toolName === undefined ? undefined : toolFromAttributes(attrs, toolName);
+  const tool = toolName === undefined ? undefined : toolFromAttributes(attrs, toolName, toolKeys ?? GEN_AI_TOOL_KEYS);
   if (tool !== undefined) span.tool = tool.tool;
   const error = errorFrom(attrs["error.type"], raw.status);
   if (error !== null) span.error = error;
-  const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
+  const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? hexId(context.trace_id) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
   if (tool?.unreadArgs !== undefined) parsed.unreadArgs = tool.unreadArgs;
   const calls = MESSAGE_ATTRIBUTES.flatMap((attribute) => messageToolCalls(attrs[attribute], attribute, problems));
   if (calls.length > 0) parsed.messageToolCalls = calls;
   return parsed;
+}
+
+/** An id as the Python SDK writes it ("0x" and hex) without the "0x", any other text as it is, else undefined. */
+function hexId(v: unknown): string | undefined {
+  const text = nonEmptyString(v);
+  return text !== undefined && /^0x[0-9a-f]+$/i.test(text) ? text.slice(2) : text;
+}
+
+/** The first of `keys` whose attribute is non-empty text. */
+function firstText(attrs: JsonRecord, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const text = nonEmptyString(attrs[key]);
+    if (text !== undefined) return text;
+  }
+  return undefined;
 }
 
 /**
@@ -292,44 +388,51 @@ function setInputTokens(span: TraceSpan, inputTokens: number, attrs: JsonRecord)
   span.inputTokens = inputTokens;
   // The cache counts are parts of the input, so dropping a bad one never lowers a token total; it only prices those
   // tokens at the full input rate. That errs high, so they are dropped without a problem.
-  const read = count(attrs["gen_ai.usage.cache_read.input_tokens"]);
-  const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"]);
+  const read = count(attrs["gen_ai.usage.cache_read.input_tokens"] ?? attrs["llm.token_count.prompt_details.cache_read"]);
+  const write = count(attrs["gen_ai.usage.cache_creation.input_tokens"] ?? attrs["llm.token_count.prompt_details.cache_write"]);
   if (read !== undefined) span.cacheReadTokens = Math.min(read, inputTokens);
   if (write !== undefined) span.cacheWriteTokens = Math.min(write, inputTokens - (span.cacheReadTokens ?? 0));
 }
 
 /**
- * A token count under its current name, or else under its deprecated name. Both are read as tokenCount reads them. When
- * both are given and differ, the current one is used and a problem says so.
+ * A token count under the first of `keys` that gives one (the current OTel name, the deprecated one, then the other
+ * conventions' names), each read as tokenCount reads it. A later name that gives a different count adds a problem.
  */
-function usageCount(attrs: JsonRecord, current: string, deprecated: string, problems: string[]): number | undefined {
-  const now = tokenCount(attrs[current], current, problems);
-  const old = tokenCount(attrs[deprecated], deprecated, problems);
-  if (now !== undefined && old !== undefined && now !== old) problems.push(`${current} is ${now} but the deprecated ${deprecated} is ${old}, so ${current} was used`);
-  return now ?? old;
+function usageCount(attrs: JsonRecord, keys: readonly string[], problems: string[]): number | undefined {
+  let used: { key: string; value: number } | undefined;
+  for (const key of keys) {
+    const value = tokenCount(attrs[key], key, problems);
+    if (value === undefined) continue;
+    if (used === undefined) used = { key, value };
+    else if (value !== used.value) problems.push(`${used.key} is ${used.value} but ${DEPRECATED_TOKEN_KEYS.has(key) ? "the deprecated " : ""}${key} is ${value}, so ${used.key} was used`);
+  }
+  return used?.value;
 }
 
-/** A tool span's tool, and why its arguments could not be read when they could not (they are then left out). */
-function toolFromAttributes(attrs: JsonRecord, name: string): { tool: NonNullable<TraceSpan["tool"]>; unreadArgs?: string } {
+/** A tool span's tool, read from `keys`, and why its arguments could not be read when they could not (they are then left out). */
+function toolFromAttributes(attrs: JsonRecord, name: string, keys: ToolKeys): { tool: NonNullable<TraceSpan["tool"]>; unreadArgs?: string } {
   const tool: NonNullable<TraceSpan["tool"]> = { name };
-  const callId = nonEmptyString(attrs["gen_ai.tool.call.id"]);
+  const callId = firstText(attrs, keys.ids);
   if (callId !== undefined) tool.callId = callId;
-  const result = attrs["gen_ai.tool.call.result"];
+  const result = keys.result === undefined ? undefined : attrs[keys.result];
   if (result !== undefined && result !== null) tool.result = resultText(result);
-  const raw = attrs["gen_ai.tool.call.arguments"];
+  const raw = keys.args === undefined ? undefined : attrs[keys.args];
   if (raw === undefined || raw === null) return { tool };
   const args = readToolArgs(raw);
-  if (!args.known) return { tool, unreadArgs: `gen_ai.tool.call.arguments ${args.reason}` };
+  if (!args.known) return { tool, unreadArgs: `${keys.args} ${args.reason}` };
   tool.args = args.value;
   return { tool };
 }
 
 const STATUS_ERROR = new Set<unknown>([2, "2", "ERROR", "STATUS_CODE_ERROR"]);
 
-/** error.type when set, else the span status message when the status code is ERROR (2), else null. */
+/**
+ * error.type when set, else the span status message when the status code is ERROR (2), else null. The status is
+ * {code, message} in OTLP and {status_code, description} in the Python SDK's span.to_json().
+ */
 function errorFrom(errorType: unknown, status: unknown): string | null {
   if (errorType !== undefined && errorType !== null && errorType !== "") return typeof errorType === "string" ? errorType : JSON.stringify(errorType);
-  if (isRecord(status) && STATUS_ERROR.has(status.code)) return nonEmptyString(status.message) ?? "error";
+  if (isRecord(status) && STATUS_ERROR.has(status.code ?? status.status_code)) return nonEmptyString(status.message) ?? nonEmptyString(status.description) ?? "error";
   return null;
 }
 

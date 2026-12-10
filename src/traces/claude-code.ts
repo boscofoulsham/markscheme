@@ -21,6 +21,10 @@
 // - Lines with model "<synthetic>" or isApiErrorMessage: true are written by Claude Code, not by the model, so they
 //   give no "llm" span and no tokens. They should hold no tool_use block. If one does, the call is still counted (a
 //   ban or a budget sees it) and a problem is recorded, because markscheme cannot tell whether the tool really ran.
+// - A continued Claude Code session: the file <session>.jsonl starts with lines copied from the earlier session, which
+//   keep the earlier session's id and begin with a system compact_boundary line, before the lines of <session> itself.
+//   Those copied lines are the earlier session's work, so they are not counted, with a note (see CopiedPrefix). Lines
+//   of another session anywhere else in the file are read as usual, so a load still sees them as a second session.
 // - Within a file, a line that repeats a message id is merged into the "llm" span with that id (its usage replaces the
 //   earlier usage), so a re-sent line is never counted twice. A tool_use block that repeats an id keeps the first
 //   copy. If the repeat has the same name and input it is dropped silently; if not, it is dropped with a problem, since
@@ -275,4 +279,83 @@ function contentText(content: unknown): string {
   return content
     .map((b) => (isRecord(b) && b.type === "text" && typeof b.text === "string" ? b.text : `[${isRecord(b) && typeof b.type === "string" ? b.type : "block"}]`))
     .join("\n");
+}
+
+/** A transcript line held back by CopiedPrefix, with its place in the file as problems give it. */
+export interface PlacedLine {
+  at: string;
+  line: JsonRecord;
+}
+
+/** The session id of a transcript line (sessionId in Claude Code, session_id in Agent SDK stream-json), if any. */
+function sessionOf(line: JsonRecord): string | undefined {
+  return nonEmptyString(line.sessionId) ?? nonEmptyString(line.session_id);
+}
+
+/**
+ * Finds the lines that a continued Claude Code session copied from the earlier session (see the notes at the top of this
+ * file). It only applies to a file named after a session (`ownSession`, from <session>.jsonl). Lines pass through take()
+ * in file order:
+ * - before any line of the own session, a system compact_boundary line of another session starts a copied prefix, and
+ *   the lines of that same session after it are held back;
+ * - a line of the own session ends the prefix: the held lines are dropped as copied, and note() reports them;
+ * - anything else ends it too, and the held lines are read as usual (another session, or an assistant or user line with
+ *   no session id), as are all held lines when the file ends without a line of the own session (finish()).
+ * Lines with no session id that are neither assistant nor user lines (such as summary lines) pass through at once.
+ */
+export class CopiedPrefix {
+  readonly #own: string | undefined;
+  #from: string | undefined;
+  #held: PlacedLine[] = [];
+  #settled: boolean;
+  #dropped = 0;
+
+  constructor(ownSession: string | undefined) {
+    this.#own = ownSession;
+    this.#settled = ownSession === undefined;
+  }
+
+  /** The lines to read now, in order: none while `line` is held back. */
+  take(at: string, line: JsonRecord): PlacedLine[] {
+    if (this.#settled) return [{ at, line }];
+    const session = sessionOf(line);
+    if (session === undefined && line.type !== "assistant" && line.type !== "user") return [{ at, line }];
+    if (session === this.#own) {
+      this.#dropped = this.#held.length;
+      this.#held = [];
+      return this.#settle([{ at, line }]);
+    }
+    if (this.#from === undefined && session !== undefined && isCompactBoundary(line)) {
+      this.#from = session;
+      this.#held.push({ at, line });
+      return [];
+    }
+    if (this.#from !== undefined && session === this.#from) {
+      this.#held.push({ at, line });
+      return [];
+    }
+    return this.#settle([...this.#held, { at, line }]);
+  }
+
+  /** The lines still held back when the file ends, to be read as usual. */
+  finish(): PlacedLine[] {
+    return this.#settled ? [] : this.#settle([...this.#held]);
+  }
+
+  /** The note for the copied lines that were dropped, if any. */
+  note(label: string): string | undefined {
+    if (this.#dropped === 0) return undefined;
+    const lines = this.#dropped === 1 ? "line" : "lines";
+    return `${label}: the first ${this.#dropped} transcript ${lines} (a compact_boundary line and what follows it) carry session ${quoteId(this.#from ?? "")}, not ${quoteId(this.#own ?? "")} that the file is named after, so they were read as copied from the earlier session (Claude Code copies them when it continues a session) and not counted`;
+  }
+
+  #settle(lines: PlacedLine[]): PlacedLine[] {
+    this.#settled = true;
+    this.#held = [];
+    return lines;
+  }
+}
+
+function isCompactBoundary(line: JsonRecord): boolean {
+  return line.type === "system" && line.subtype === "compact_boundary";
 }
