@@ -22,12 +22,17 @@ Fixes found by repeated independent reviews. No config or results format changes
   - Reads Vercel AI SDK, OpenInference and OpenLLMetry spans and the Python SDK's span JSON.
   - Treats arguments that were not recorded or were cut off as unknown, so a check that depends on them gives an error rather than a result.
   - Budgets that cannot count every LLM call are errors, unless the counted calls already break them.
+  - A tool call the model asked for must match a tool that ran, in every format. OpenAI Agents SDK handoffs count as calls to their `transfer_to_<agent>` tool.
 - **Secrets**
   - One rule set decides what the agent does not see and what is redacted.
   - Many more credential names, token formats and value shapes are caught.
   - Placeholders, settings, code and ordinary prose are left alone.
   - The judge sees the redacted output in `run` too.
   - A stderr line names the variables kept from the agent.
+- **Judges**
+  - A calibration made with a `mock` judge needs `allow_recorded`, like recorded verdicts.
+  - A run a mock judge answered says "(mock judge)" in its headline, summary, report and badge.
+  - `badge: pass_hat_k` shows pass^k only when every case repeats.
 - **Runner**
   - A command that leaves a background process running is no longer reported as timed out.
   - Background processes are stopped when the command exits.
