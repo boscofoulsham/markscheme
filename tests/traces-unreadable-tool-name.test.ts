@@ -174,7 +174,7 @@ describe("OTel: an unknown operation name with no sign of a tool", () => {
   it("is not counted as a call, with a problem naming the operation", () => {
     const r = parseTraceText(line, "t.jsonl");
     expect(r.traces[0]?.spans[0]?.kind).toBe("other");
-    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "tool_call", which is not a known operation, so it was not counted as an LLM or tool call']);
+    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "tool_call", which is not a known operation, so it was not counted as an LLM or tool call', "the 1 OTel span read is not an LLM call or a tool call that markscheme recognises, so it may come from an instrumentation whose attributes markscheme does not read (see the trace format in the README)"]);
   });
 
   it("makes tool-not-called, tool-called and step-budget an error, never a pass", async () => {
@@ -185,20 +185,20 @@ describe("OTel: an unknown operation name with no sign of a tool", () => {
 
   it("reports an operation name that is not text", () => {
     const r = parseTraceText(otelSpan("step", { "gen_ai.operation.name": { op: "chat" } }), "t.jsonl");
-    expect(r.errors).toEqual(["t.jsonl:1: span has a gen_ai.operation.name that is not text (got an object), so it was not counted as an LLM or tool call"]);
+    expect(r.errors).toEqual(["t.jsonl:1: span has a gen_ai.operation.name that is not text (got an object), so it was not counted as an LLM or tool call", "the 1 OTel span read is not an LLM call or a tool call that markscheme recognises, so it may come from an instrumentation whose attributes markscheme does not read (see the trace format in the README)"]);
   });
 
   it("quotes at most 100 characters of a long operation name", () => {
     const r = parseTraceText(otelSpan("step", { "gen_ai.operation.name": "o".repeat(5000) }), "t.jsonl");
-    expect(r.errors).toHaveLength(1);
+    expect(r.errors).toHaveLength(2);
     expect(r.errors[0]).not.toContain("o".repeat(101));
     expect(r.errors[0]?.length).toBeLessThan(300);
   });
 
-  it("stays silent for a span with no operation name and no tool name, such as an HTTP span", () => {
+  it("stays silent for a span with no operation name and no tool name, such as an HTTP span, beside an LLM call", () => {
     for (const operation of [undefined, "", null]) {
-      const r = parseTraceText(otelSpan("GET /orders", operation === undefined ? {} : { "gen_ai.operation.name": operation }), "t.jsonl");
-      expect(r.traces[0]?.spans[0]?.kind).toBe("other");
+      const r = parseTraceText(`${CHAT}\n${otelSpan("GET /orders", operation === undefined ? {} : { "gen_ai.operation.name": operation })}`, "t.jsonl");
+      expect(r.traces[0]?.spans.find((s) => s.name === "GET /orders")?.kind).toBe("other");
       expect(r.errors).toEqual([]);
     }
   });

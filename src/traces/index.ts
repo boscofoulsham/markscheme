@@ -1,5 +1,6 @@
-// Trace ingestion: OTel GenAI JSONL (flat lines or OTLP/JSON resourceSpans) and Claude Code / Agent SDK
-// transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
+// Trace ingestion: OTel GenAI JSONL (flat lines, OTLP/JSON resourceSpans or the Python SDK's span JSON) and Claude
+// Code / Agent SDK transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
+// A load whose OTel spans hold no LLM call and no tool call is a problem: see noCallsProblem.
 // A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts. Links that must hold across the
 // files of a load (a subagent's transcript and the parent call that ran it, the tool span of a tool_call in a message)
 // are checked in links.ts. A folder in `traces:` that holds more than one Claude Code session is refused: see loadTraces.
@@ -9,7 +10,7 @@ import type { Dirent } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import type { Trace, TraceSpan } from "../types.ts";
-import { TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
+import { CopiedPrefix, TranscriptCollector, isTranscriptLine } from "./claude-code.ts";
 import { SpanDeduper, type SpanCopy } from "./dedupe.ts";
 import { isRecord, parseJson, truncateText, type JsonRecord } from "./json.ts";
 import { TraceLinks } from "./links.ts";
@@ -92,18 +93,20 @@ interface JsonLine {
 
 /**
  * Parses one file's text, detecting the format per line. A file that is one JSON document spread over
- * several lines (for example a pretty-printed OTLP envelope) is read as a single record. Problems are
+ * several lines (for example a pretty-printed OTLP envelope) is read as a single record, and a file of such objects
+ * one after another (the Python SDK's ConsoleSpanExporter) as one record each. Problems are
  * reported as "<file>:<line>: <message>", at most MAX_ERRORS_PER_FILE of them plus a count of the rest, and
  * at most MAX_SPANS_PER_FILE spans are kept. A repeated span is kept once, with one note (identical copies) or one
  * problem (copies that differ) for the file. A tool call whose arguments are text but not JSON keeps no arguments, with
  * a note (see readToolArgs in json.ts). Links that do not hold within the text (a subagent whose lines are not in it,
  * subagent lines with no parent call, a tool_call part with no tool span: see links.ts) are problems too. This
- * function never throws for bad content.
+ * function never throws for bad content. The text is taken as a whole load, so OTel spans with no LLM or tool call
+ * among them are a problem too (see noCallsProblem).
  */
 export function parseTraceText(text: string, file?: string): ParsedTraceText {
   const links = new TraceLinks();
   const parsed = parseFileText(text, file, new SpanDeduper(), links);
-  const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...links.problems()] };
+  const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...links.problems(), ...noCallsProblem(parsed.traces)] };
   if (parsed.notes !== undefined) result.notes = parsed.notes;
   return result;
 }
@@ -119,6 +122,10 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   const argNotes = new ProblemList(label, "note");
   const items: SpanCopy[] = [];
   const transcripts = new TranscriptCollector(fallbackTraceId, label, links);
+  const copied = new CopiedPrefix(sessionNamed(file));
+  const readTranscript = (lines: Iterable<{ at: string; line: JsonRecord }>): void => {
+    for (const { at, line } of lines) for (const p of transcripts.add(line)) problems.add(`${at}: ${p}`);
+  };
   let dropped = 0;
   const keep = (parsed: ParsedSpan, format: SpanCopy["format"]): void => {
     const { messageToolCalls, unreadArgs, ...rest } = parsed;
@@ -144,11 +151,12 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
       keep(spanFromRecord(value, fallbackTraceId, `${fallbackTraceId}:${lineNo}`, found), "otel-genai");
       for (const p of found) problems.add(`${at}: ${p}`);
     } else if (isTranscriptLine(value)) {
-      for (const p of transcripts.add(value)) problems.add(`${at}: ${p}`);
+      readTranscript(copied.take(at, value));
     } else if (!isSubagentManifest(value)) {
       problems.add(`${at}: not an OTel span, an OTLP envelope or a Claude Code transcript line`);
     }
   }
+  readTranscript(copied.finish());
   for (const s of transcripts.spans()) keep(s, "claude-code");
   const duplicates = deduper.fileReport(label);
   if (duplicates.problem !== undefined) problems.add(duplicates.problem);
@@ -157,9 +165,17 @@ function parseFileText(text: string, file: string | undefined, deduper: SpanDedu
   const traces = groupTraces(items, file, grouped);
   for (const g of grouped) problems.add(`${label}: ${g}`);
   const parsed: ParsedFile = { traces, errors: problems.list(), mainSessions: transcripts.mainSessions() };
-  const notes = [...(duplicates.note === undefined ? [] : [duplicates.note]), ...argNotes.list()];
+  const copiedNote = copied.note(label);
+  const notes = [...(duplicates.note === undefined ? [] : [duplicates.note]), ...(copiedNote === undefined ? [] : [copiedNote]), ...argNotes.list()];
   if (notes.length > 0) parsed.notes = notes;
   return parsed;
+}
+
+/** The session a file is named after: <session>.jsonl gives <session>. Undefined for any other name or no file. */
+function sessionNamed(file: string | undefined): string | undefined {
+  if (file === undefined) return undefined;
+  const match = /^(.+)\.jsonl$/i.exec(basename(file));
+  return match?.[1];
 }
 
 /** The note for a tool call whose arguments could not be read (`why`), so they count as not recorded. */
@@ -207,6 +223,11 @@ function* jsonLines(text: string, label: string, problems: ProblemList): Generat
       yield { lineNo: first.lineNo, value: whole.value };
       return;
     }
+    const documents = jsonDocuments(text);
+    if (documents !== undefined) {
+      yield* documents;
+      return;
+    }
   }
   for (const { lineNo, line } of splitLines(text)) {
     if (line.trim() === "") continue;
@@ -219,6 +240,56 @@ function* jsonLines(text: string, label: string, problems: ProblemList): Generat
     if (parsed.ok) yield { lineNo, value: parsed.value };
     else problems.add(`${at}: not valid JSON (${truncateText(parsed.reason, 120)})`);
   }
+}
+
+/**
+ * The JSON objects of a text that holds several of them one after another, each spread over several lines, as the
+ * Python SDK's ConsoleSpanExporter writes them (span.to_json() with an indent of 4, then a line break). Each is given
+ * with the number of the line it starts on. Undefined unless the whole text is such objects with only white space
+ * between them, and each parses, so a broken file is still reported line by line.
+ */
+function jsonDocuments(text: string): JsonLine[] | undefined {
+  const found: JsonLine[] = [];
+  let lineNo = 1;
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\n") lineNo++;
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") {
+      i++;
+      continue;
+    }
+    if (c !== "{") return undefined;
+    const end = objectEnd(text, i);
+    if (end === undefined) return undefined;
+    const parsed = parseJson(text.slice(i, end));
+    if (!parsed.ok) return undefined;
+    found.push({ lineNo, value: parsed.value });
+    for (let j = i; j < end; j++) if (text.charCodeAt(j) === 10) lineNo++;
+    i = end;
+  }
+  return found.length > 1 ? found : undefined;
+}
+
+/** The index just past the JSON object that starts at `start`, found by matching braces outside strings, or undefined. */
+function objectEnd(text: string, start: number): number | undefined {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+    } else if (c === "{" || c === "[") {
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return undefined;
 }
 
 /** UTF-8 byte length over the line cap. A UTF-16 code unit takes at most 3 bytes, so short lines skip the count. */
@@ -267,7 +338,8 @@ export type TraceSource = string | { path: string; allSubfolders: true };
  * from an earlier file is not counted again (see parseTraceText).
  * A folder source whose files hold the own lines of more than one Claude Code session (a live project folder holds
  * every session run there) is refused: none of its files is read, and an error names the session files. Merged, the
- * sessions would make one trajectory, so a check could pass on another session's calls. Never throws: every problem,
+ * sessions would make one trajectory, so a check could pass on another session's calls. The lines a continued session
+ * copied from the earlier one are not counted, so they do not make a second session (see CopiedPrefix). Never throws: every problem,
  * including an unreadable folder, is reported in errors.
  */
 export async function loadTraces(paths: readonly TraceSource[], baseDir: string, show: TracePathDisplay = showConfigured): Promise<LoadedTraces> {
@@ -275,7 +347,20 @@ export async function loadTraces(paths: readonly TraceSource[], baseDir: string,
   const first = await readTraceFiles(files);
   const refused = foldersWithSeveralSessions(first.sessions);
   const loaded = refused.size === 0 ? first : await readTraceFiles(files.filter((f) => f.folder === undefined || !refused.has(f.folder.absolute)));
-  return { traces: loaded.traces, files: loaded.files, errors: [...problems, ...refused.values(), ...loaded.errors], notes: loaded.notes };
+  return { traces: loaded.traces, files: loaded.files, errors: [...problems, ...refused.values(), ...loaded.errors, ...noCallsProblem(loaded.traces)], notes: loaded.notes };
+}
+
+/**
+ * A problem when the OTel spans of a load hold no LLM call and no tool call while some span was read: the spans may
+ * come from an instrumentation whose attributes markscheme does not read, so a check that needs a call to be absent
+ * or within a budget must not pass on them. Empty when a call was recognised or no OTel span was read.
+ */
+export function noCallsProblem(traces: readonly Trace[]): string[] {
+  const otel = traces.filter((t) => t.format === "otel-genai").reduce((n, t) => n + t.spans.length, 0);
+  if (otel === 0 || traces.some((t) => t.spans.some((s) => s.kind === "llm" || s.kind === "tool"))) return [];
+  const subject = otel === 1 ? "the 1 OTel span read is not" : `none of the ${otel} OTel spans read is`;
+  const source = otel === 1 ? "it may come" : "they may come";
+  return [`${subject} an LLM call or a tool call that markscheme recognises, so ${source} from an instrumentation whose attributes markscheme does not read (see the trace format in the README)`];
 }
 
 /** The Claude Code sessions found in the files of one folder source: each session id with the first file that holds it. */

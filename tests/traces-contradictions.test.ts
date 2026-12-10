@@ -157,7 +157,10 @@ describe("OTel: a known operation that is not a tool call, with tool evidence", 
     const r = parseTraceText(line, "t.jsonl");
     expect(r.traces[0]?.spans[0]).toMatchObject({ kind: "agent" });
     expect(r.traces[0]?.spans[0]?.tool).toBeUndefined();
-    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "invoke_agent" but gen_ai.tool.name "cancel_order" and the span name "execute_tool cancel_order" mark a tool call, so it was not counted as one']);
+    expect(r.errors).toEqual([
+      't.jsonl:1: span has gen_ai.operation.name "invoke_agent" but gen_ai.tool.name "cancel_order" and the span name "execute_tool cancel_order" mark a tool call, so it was not counted as one',
+      "the 1 OTel span read is not an LLM call or a tool call that markscheme recognises, so it may come from an instrumentation whose attributes markscheme does not read (see the trace format in the README)",
+    ]);
     const v = await check(`${chat}\n${line}`, "tool-not-called", "cancel_order");
     expect(v.status).toBe("error");
     expect(v.message).toContain('"invoke_agent" but gen_ai.tool.name "cancel_order"');
