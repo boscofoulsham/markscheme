@@ -164,29 +164,29 @@ describe("3.3: secrets set in a shell, a .env file or a config file", () => {
 });
 
 describe("3.4: trace file names the agent chose", () => {
-  const secrets = secretValues({ DB_PASSWORD: "analytics" });
+  const secrets = secretValues({ DB_PASSWORD: "analytics42" });
 
   it("redacts what follows the per-attempt trace folder and keeps the folders", () => {
-    expect(redactTracePath(".markscheme/traces/analytics-setup-0123456789ab/1/analytics.jsonl", secrets)).toBe(
-      `.markscheme/traces/analytics-setup-0123456789ab/1/${REDACTED}.jsonl`,
+    expect(redactTracePath(".markscheme/traces/analytics42-setup-0123456789ab/1/analytics42.jsonl", secrets)).toBe(
+      `.markscheme/traces/analytics42-setup-0123456789ab/1/${REDACTED}.jsonl`,
     );
     expect(redactTracePath(`traces/c-0123456789ab/2/sub/${GHP}.jsonl`, [])).toBe(`traces/c-0123456789ab/2/sub/${REDACTED}.jsonl`);
-    expect(redactTracePath(".markscheme\\traces\\analytics-0123456789ab\\1\\analytics.jsonl", secrets)).toBe(
-      `.markscheme\\traces\\analytics-0123456789ab\\1\\${REDACTED}.jsonl`,
+    expect(redactTracePath(".markscheme\\traces\\analytics42-0123456789ab\\1\\analytics42.jsonl", secrets)).toBe(
+      `.markscheme\\traces\\analytics42-0123456789ab\\1\\${REDACTED}.jsonl`,
     );
   });
 
   it("keeps a path the suite gives and an agent file name with no secret in it", () => {
-    expect(redactTracePath("logs/analytics.jsonl", secrets)).toBe("logs/analytics.jsonl");
-    expect(redactTracePath("traces/analytics.jsonl", secrets)).toBe("traces/analytics.jsonl");
-    expect(redactTracePath(".markscheme/traces/analytics-setup-0123456789ab/1/agent.jsonl", secrets)).toBe(".markscheme/traces/analytics-setup-0123456789ab/1/agent.jsonl");
+    expect(redactTracePath("logs/analytics42.jsonl", secrets)).toBe("logs/analytics42.jsonl");
+    expect(redactTracePath("traces/analytics42.jsonl", secrets)).toBe("traces/analytics42.jsonl");
+    expect(redactTracePath(".markscheme/traces/analytics42-setup-0123456789ab/1/agent.jsonl", secrets)).toBe(".markscheme/traces/analytics42-setup-0123456789ab/1/agent.jsonl");
   });
 
   it("redactRun redacts agent file names in the case and in each attempt, and keeps the suite's", () => {
-    const suiteFile = "logs/analytics.jsonl";
-    const agentFile = ".markscheme/traces/analytics-setup-0123456789ab/1/analytics.jsonl";
+    const suiteFile = "logs/analytics42.jsonl";
+    const agentFile = ".markscheme/traces/analytics42-setup-0123456789ab/1/analytics42.jsonl";
     const c: CaseResult = {
-      caseId: "analytics-setup",
+      caseId: "analytics42-setup",
       output: "ok",
       exitCode: 0,
       durationMs: 1,
@@ -194,9 +194,9 @@ describe("3.4: trace file names the agent chose", () => {
       attempts: [{ attempt: 1, output: "ok", exitCode: 0, durationMs: 1, score: null, passed: true, traceFiles: [suiteFile, agentFile] }],
       traceFiles: [suiteFile, agentFile],
     };
-    const run = { suite: "analytics-helper", cases: [c] } as unknown as RunResult;
+    const run = { suite: "analytics42-helper", cases: [c] } as unknown as RunResult;
     const out = redactRun(run, secrets).cases[0] as CaseResult;
-    const stored = [suiteFile, `.markscheme/traces/analytics-setup-0123456789ab/1/${REDACTED}.jsonl`];
+    const stored = [suiteFile, `.markscheme/traces/analytics42-setup-0123456789ab/1/${REDACTED}.jsonl`];
     expect(out.traceFiles).toEqual(stored);
     expect(out.attempts?.[0]?.traceFiles).toEqual(stored);
   });
