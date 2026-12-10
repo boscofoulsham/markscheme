@@ -250,7 +250,8 @@ describe("3.2: a secret with spaces or a line break around it", () => {
   });
 
   it("adds no trimmed form shorter than 8 characters, and no duplicate", () => {
-    expect(secretValues({ DB_PASSWORD: "abc1234\n" })).toEqual(["abc1234\n"]);
+    // The escaped copies of the line break are 8 characters or more, so they count (eleventh round, review 3.1).
+    expect(secretValues({ DB_PASSWORD: "abc1234\n" })).toEqual(["abc1234%0A", "abc1234\\n", "abc1234\n"]);
     expect(secretValues({ DB_PASSWORD: "Zq9vLm2pXr7t" })).toEqual(["Zq9vLm2pXr7t"]);
   });
 
@@ -276,7 +277,7 @@ describe("3.3: kubeconfigs, wallet phrases and credential file paths", () => {
     expect(isSecretName(name)).toBe(true);
     expect(isHiddenFromAgent(name, PHRASE)).toBe(true);
     expect(agentEnvironment({ [name]: PHRASE, PATH: "/bin" })).toEqual({ PATH: "/bin" });
-    expect(secretValues({ [name]: PHRASE })).toEqual([PHRASE]);
+    expect(secretValues({ [name]: PHRASE })).toEqual([PHRASE.replaceAll(" ", "%20"), PHRASE, PHRASE.replaceAll(" ", "+")]);
   });
 
   it.each(STILL_VISIBLE)("leaves %s visible", (name) => {
@@ -314,7 +315,11 @@ describe("3.3: kubeconfigs, wallet phrases and credential file paths", () => {
   });
 
   it("other credential names still redact a path whole, as before", () => {
-    expect(secretValues({ DOCKER_CREDENTIALS: "/home/someone/creds.json" })).toEqual(["/home/someone/creds.json"]);
+    expect(secretValues({ DOCKER_CREDENTIALS: "/home/someone/creds.json" })).toEqual([
+      "%2Fhome%2Fsomeone%2Fcreds.json",
+      "\\/home\\/someone\\/creds.json",
+      "/home/someone/creds.json",
+    ]);
   });
 });
 

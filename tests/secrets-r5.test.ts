@@ -223,7 +223,7 @@ describe("Azure shared access signatures (review 3.2)", () => {
   const SAS = "sv=2022-11-02&ss=b&srt=co&sp=rl&se=2027-01-01&sig=AbCdEf0123456789xyzXYZ%3D";
 
   it("redacts sig= and collects it raw and percent-decoded, whatever the variable's name", () => {
-    expect(secretValues({ AZURE_STORAGE_SAS: SAS })).toEqual(["AbCdEf0123456789xyzXYZ%3D", "AbCdEf0123456789xyzXYZ="]);
+    expect(secretValues({ AZURE_STORAGE_SAS: SAS })).toEqual(["AbCdEf0123456789xyzXYZ%253D", "AbCdEf0123456789xyzXYZ%3D", "AbCdEf0123456789xyzXYZ="]);
     const url = `https://acct.blob.core.windows.net/c/file.txt?${SAS}`;
     expect(isHiddenFromAgent("BLOB_URL", url)).toBe(true);
     expect(redactText(url, [])).toBe(`https://acct.blob.core.windows.net/c/file.txt?sv=2022-11-02&ss=b&srt=co&sp=rl&se=2027-01-01&sig=${REDACTED}`);
