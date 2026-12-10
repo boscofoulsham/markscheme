@@ -86,7 +86,7 @@ Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 unscored, 
 markscheme: failing because of --fail-on-regression significant: significant regression, the paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100
 ```
 
-The exit code is 1, so a pull request fails. A candidate with small, noisy changes gets "no significant change" instead, and passes.
+The last line goes to stderr, and the exit code is 1, so a pull request fails. A candidate with small, noisy changes gets "no significant change" instead, and passes.
 
 ## Can I trust this score?
 
@@ -239,7 +239,7 @@ This is how the CI template keeps the key out of the job that runs the agent.
 node src/cli.ts run --config examples/flaky-agent/markscheme.yml --out .markscheme/flaky
 ```
 
-You should see the output shown in [What it looks like](#what-it-looks-like), followed by a "results written to" line: 81% on average, pass^10 of 20%. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
+You should see the output shown in [What it looks like](#what-it-looks-like), followed by a "results written to" line: 81% on average, pass^10 of 20%. As in step 3, stderr may also name the variables kept from the agent. Open `.markscheme/flaky/report.html` in a browser for the full report with per-case reliability. The numbers are the same on every machine, because the fake agent is reproducible.
 
 ### 6. Calibrate a judge on the bundled data
 
@@ -272,7 +272,7 @@ node src/cli.ts run --config examples/traces/bad.yml --out .markscheme/traces-ba
 
 ### 8. Score agent hand-offs (the weekly report)
 
-This copies a small fixture memory repo, then reports on one week of fake hand-offs:
+This copies a small fixture memory repo, then reports on one week of fake hand-offs (the commands are for macOS, Linux or WSL):
 
 ```sh
 rm -rf /tmp/memory-demo && cp -r tests/fixtures/handbacks/memory-clone /tmp/memory-demo
@@ -304,7 +304,7 @@ The key is read from the environment only. It is never written to results.
 - Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder, which is created when you save the first one. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does. For a worked example with a sources file, run `node src/cli.ts copy examples/copy/copy.md --sources examples/copy/sources.yml --config examples/copy/copy.yml --out .markscheme/copy-example`. With no key its 3 judged checks are skipped.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
-- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).
+- Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. To run it again, add `--force` or pick another `--out`. See [docs/synth.md](docs/synth.md).
 - Test a memory system for stale facts and leaked personal data: see [docs/memory-pack.md](docs/memory-pack.md).
 
 In the commands in this README, `markscheme` means `node src/cli.ts` run from your clone. Run `npm link` in the clone if you want a `markscheme` command. Installing it into another project's `node_modules` does not work, because Node does not strip TypeScript types inside `node_modules`.
