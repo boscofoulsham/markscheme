@@ -147,6 +147,9 @@ runs:
       run: |
         set -uo pipefail
         if [ "$MS_MODE" = "rejudge" ]; then
+          # The eval job's artefact may hold a comparison.md or comparison.json the agent wrote. Remove them, so the only
+          # comparison files this job uploads are the ones its own Compare step writes.
+          rm -f .markscheme/comparison.md .markscheme/comparison.json
           # Reads the suite file and results.json, calls the judge, and never runs the suite's command.
           args=(rejudge --results .markscheme/results.json --config "$MS_CONFIG" --out .markscheme)
           # rejudge refuses results from a run with a different repeat, so the attempts it judges are the ones asked for.
@@ -224,9 +227,13 @@ runs:
           tmp="$(mktemp -d)"
           auth="$(printf 'x-access-token:%s' "$MS_TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::$auth"
-          # The token goes to git through its environment (GIT_CONFIG_*), never on a command line, and git
-          # ignores global and system config, so nothing the agent wrote there can redirect or hook the fetch.
-          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          # The token goes to git through its environment (GIT_CONFIG_*), never on a command line. Every git call below
+          # uses a new empty repository named by GIT_DIR, so git looks for no other: it reads neither the checkout's
+          # .git/config nor one in a parent folder, nor global or system config. This does not make compare-to safe
+          # in mode run for an agent you do not trust: an agent that ran earlier in the job can change the environment
+          # and PATH of later steps (GITHUB_ENV, GITHUB_PATH), and so what git and node are and what they read.
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_DIR="$tmp/.git"
+          git init --quiet > /dev/null 2>&1
           remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           git_with_token() {
             GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git "$@"
@@ -239,11 +246,11 @@ runs:
             2) skip_comparison "The $MS_BADGE_BRANCH branch does not exist yet (expected until a push to the default branch publishes it)." ;;
             *) baseline_unreadable "The $MS_BADGE_BRANCH branch could not be read (a network or token problem)." ;;
           esac
-          # Fetch one commit into a throwaway repository and read one file from it.
-          if ! ( cd "$tmp" && git init --quiet && git_with_token fetch --quiet --depth 1 "$remote" "refs/heads/$MS_BADGE_BRANCH" ) > /dev/null 2>&1; then
+          # Fetch one commit into the throwaway repository and read one file from it.
+          if ! git_with_token fetch --quiet --depth 1 "$remote" "refs/heads/$MS_BADGE_BRANCH" > /dev/null 2>&1; then
             baseline_unreadable "The $MS_BADGE_BRANCH branch exists but could not be fetched."
           fi
-          if ! git -C "$tmp" show FETCH_HEAD:results.json > "$baseline" 2> /dev/null; then
+          if ! git show FETCH_HEAD:results.json > "$baseline" 2> /dev/null; then
             skip_comparison "No results.json on the $MS_BADGE_BRANCH branch (expected until the default branch sets publish-results: \"true\")."
           fi
         elif [ ! -f "$baseline" ]; then

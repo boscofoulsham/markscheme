@@ -13,8 +13,8 @@ import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.t
 import { isTrajectoryType } from "./assertions/trajectory.ts";
 import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
 import { loadTraces, type TraceSource } from "./traces/index.ts";
-import { formatScoreAndThreshold, summarise } from "./score.ts";
-import { agentEnvironment } from "./secrets.ts";
+import { formatScoreAndThreshold, noScoreReason, summarise } from "./score.ts";
+import { agentEnvironment, redactText, secretValues } from "./secrets.ts";
 import { mapLimit } from "./util/concurrency.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
@@ -264,7 +264,24 @@ export function prepareTraceDir(root: string, caseId: string, attempt: number): 
   return dir;
 }
 
-async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
+/** What every case of one run shares: the calibration gate (when the suite asks for one) and the secrets to redact. */
+interface SuiteContext {
+  gate: CalibrationGate | undefined;
+  /** secretValues of the run's environment, the same values writeResults redacts from what it stores. */
+  secrets: readonly string[];
+}
+
+/**
+ * The copy of an attempt's output that the judge gets. An output the command printed is redacted as writeResults
+ * redacts results.json (redactText with the same secret values), so the judge never receives a secret that redaction
+ * finds, and run and rejudge judge the same text. A fixed output comes from the suite file, and rejudge judges the
+ * suite's own copy of it, so it is sent as it is.
+ */
+export function judgeOutput(output: string, fixed: boolean, secrets: readonly string[]): string {
+  return fixed ? output : redactText(output, secrets);
+}
+
+async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, suite: SuiteContext): Promise<AttemptRun> {
   let output: string;
   let outputTruncated = false;
   let exitCode: number | null;
@@ -327,13 +344,15 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   }
 
   const checks: CheckResult[] = [];
+  const judged = judgeOutput(output, c.output !== undefined, suite.secrets);
   for (const [index, a] of c.assert.entries()) {
-    const ctx: AssertionContext = { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input };
+    // Only llm-rubric sends the output to the judge; every other check reads the output as the command printed it.
+    const ctx: AssertionContext = { caseId: c.id, index, output: a.type === "llm-rubric" ? judged : output, exitCode, judge: opts.judge, input: c.input };
     if (traces !== undefined) ctx.traces = traces;
     if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
     if (traceNotes !== undefined) ctx.traceNotes = traceNotes;
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
-    if (gate !== undefined) ctx.calibration = gate;
+    if (suite.gate !== undefined) ctx.calibration = suite.gate;
     if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
     checks.push(await evaluateAssertion(a, ctx));
   }
@@ -365,12 +384,12 @@ function maskLeaks(c: SuiteCase, run: AttemptRun): AttemptRun {
   return { ...run, ...maskLeakedAttempt(privacyValues, run.output, run.checks) };
 }
 
-async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {
+async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, suite: SuiteContext): Promise<CaseResult> {
   const repeat = c.repeat ?? config.repeat ?? 1;
   const runs: AttemptRun[] = [];
   // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
   for (let attempt = 1; attempt <= repeat; attempt++) {
-    const run = maskLeaks(c, await runAttempt(c, attempt, repeat, config, opts, gate));
+    const run = maskLeaks(c, await runAttempt(c, attempt, repeat, config, opts, suite));
     // Every check of a repeated case, including those of an attempt that failed before its checks ran, carries
     // its attempt: an "@<attempt>" id suffix and details.attempt, so ids stay unique across attempts.
     if (repeat > 1) for (const check of run.checks) markAttempt(check, attempt);
@@ -405,12 +424,15 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate
 export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<RunResult> {
   const now = opts.now ?? (() => new Date());
   const startedAt = now().toISOString();
-  const gate = config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined;
-  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, gate));
+  const suite: SuiteContext = {
+    gate: config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined,
+    secrets: secretValues(opts.env ?? process.env),
+  };
+  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, suite));
   const summary = summarise(cases.flatMap((c) => c.checks));
 
   const failureReasons: string[] = [];
-  if (summary.overall === null) failureReasons.push("no checks ran, so there is no score");
+  if (summary.overall === null) failureReasons.push(noScoreReason(summary));
   else if (summary.overall < config.threshold) {
     const [score, threshold] = formatScoreAndThreshold(summary.overall, config.threshold);
     failureReasons.push(`score ${score} is below the threshold of ${threshold}`);

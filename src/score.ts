@@ -26,6 +26,15 @@ export function summarise(checks: CheckResult[]): ScoreSummary {
   };
 }
 
+/**
+ * Why a run has no score (its overall is null): no check ran, or every check that ran has weight 0. Skipped checks
+ * have not run; a check that ended in error has.
+ */
+export function noScoreReason(summary: ScoreSummary): string {
+  const ran = summary.counts.pass + summary.counts.fail + summary.counts.error;
+  return ran === 0 ? "no checks ran, so there is no score" : "every check that ran has weight 0, so there is no score";
+}
+
 export function formatPercent(score: number | null): string {
   return score === null ? "n/a" : `${Math.round(score * 100)}%`;
 }
