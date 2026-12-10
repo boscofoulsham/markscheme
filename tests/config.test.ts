@@ -107,7 +107,7 @@ cases:
 `);
     expect(caseIssues).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/^cases\[0\]\.assert\[0\]\.type: expected one of: contains/),
+        expect.stringMatching(/^cases\[0\]\.assert\[0\]\.type: unknown type "contians"; did you mean "contains"\? expected one of: contains/),
         expect.stringMatching(/^cases\[0\]\.assert\[1\]\.value: "max-length" needs a whole number/),
         expect.stringMatching(/^cases\[0\]\.assert\[2\]\.value: invalid regular expression/),
         expect.stringMatching(/^cases\[1\]\.output: expected a string/),
@@ -166,5 +166,15 @@ describe("compileRegex", () => {
     expect(compileRegex("/hello/i").test("HELLO")).toBe(true);
     expect(compileRegex("hello").test("HELLO")).toBe(false);
     expect(compileRegex("a/b").test("a/b")).toBe(true);
+  });
+});
+
+describe("closestAssertionType", () => {
+  it("suggests the nearest type for a typo, and nothing for an unrelated word", async () => {
+    const { closestAssertionType } = await import("../src/config.ts");
+    expect(closestAssertionType("contians")).toBe("contains");
+    expect(closestAssertionType("tool-calld")).toBe("tool-called");
+    expect(closestAssertionType("Contains")).toBe("contains");
+    expect(closestAssertionType("banana-bread")).toBeNull();
   });
 });

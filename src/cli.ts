@@ -614,7 +614,7 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
     }
     const e = err as Error & { code?: string };
     if (err instanceof UsageError || (typeof e.code === "string" && e.code.startsWith("ERR_PARSE_ARGS"))) {
-      io.stderr(`markscheme: ${e.message}\nRun "markscheme --help" for usage.\n`);
+      io.stderr(`markscheme: ${e.message}\nRun "markscheme --help" (or "node src/cli.ts --help" from a clone) for usage.\n`);
       return EXIT_CONFIG;
     }
     io.stderr(`markscheme: ${e.message ?? String(err)}\n`);
