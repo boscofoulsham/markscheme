@@ -403,7 +403,8 @@ describe("3.1 and 3.2 end to end: the review's repros through run, then rejudge 
     expect(runOut).toMatch(new RegExp(`${name}: 100% .*(PASSED|DEFERRED)`));
     expect(stored.cases[0]?.output).toBe(output);
     expect(code).toBe(0);
-    expect(out).toContain(`${name}: 100% (threshold 100%) PASSED`);
+    // Only the pem suite has a judged check, and the mock judge answers it, so only its headline says so.
+    expect(out).toContain(`${name}: 100% ${name === "pem" ? "(mock judge) " : ""}(threshold 100%) PASSED`);
     expect(out).not.toContain("could not be confirmed");
     expect(run.summary.overall).toBe(1);
     expect(run.cases[0]?.checks.every((check) => check.status === "pass")).toBe(true);

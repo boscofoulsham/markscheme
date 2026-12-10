@@ -8,7 +8,7 @@ import { rubricSha256 } from "../src/calibrate/gate.ts";
 import { loadCalibrationGate } from "../src/assertions/rubric.ts";
 
 const RUBRIC = "Is accurate.";
-const JUDGE = "mock";
+const JUDGE = "anthropic:claude-haiku-5-5";
 
 function gateFor(test: Record<string, number | null>) {
   const metrics = { n: 40, tp: 18, fp: 2, tn: 18, fn: 2, unknown: 0, tpr: 0.9, tnr: 0.9, accuracy: 0.9, kappa: 0.8, ...test };

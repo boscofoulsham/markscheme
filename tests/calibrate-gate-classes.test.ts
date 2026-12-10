@@ -10,7 +10,7 @@ import { main } from "../src/cli.ts";
 import type { CalibrationReport, CalibrationRequirement, CheckResult, ClassifierMetrics, RunResult } from "../src/types.ts";
 
 const RUBRIC = "The answer is correct.";
-const JUDGE = "mock";
+const JUDGE = "anthropic:claude-haiku-5-5";
 const RELABEL = "Label at least 10 items of each class for the test split and re-run markscheme calibrate";
 
 function report(test: Pick<ClassifierMetrics, "tp" | "fn" | "tn" | "fp">, source: "live" | "verdicts-file" = "live"): CalibrationReport {
@@ -97,7 +97,7 @@ describe("reviewer repro end to end: calibrate on all-pass labels, then run the 
     const ids = Array.from({ length: 40 }, (_, i) => `item-${String(i + 1).padStart(2, "0")}`);
     const label = (id: string) => ({ schema: "markscheme.label/v1", id, input: `Question ${id}?`, output: `Answer ${id}.`, label: "pass", source: { kind: "manual" }, labeller: "test", ts: "2026-12-09T12:00:00.000Z" });
     writeFileSync(join(dir, "labels.jsonl"), `${ids.map((id) => JSON.stringify(label(id))).join("\n")}\n`);
-    writeFileSync(join(dir, "verdicts.jsonl"), `${ids.map((id) => JSON.stringify({ id, verdict: "pass", judge: JUDGE })).join("\n")}\n`);
+    writeFileSync(join(dir, "verdicts.jsonl"), `${ids.map((id) => JSON.stringify({ id, verdict: "pass", judge: "mock" })).join("\n")}\n`);
     writeFileSync(join(dir, "rubric.md"), `${RUBRIC}\n`);
     const quiet = { stdout: () => {}, stderr: () => {}, env: {}, cwd: dir };
     const calibrate = ["calibrate", "--labels", "labels.jsonl", "--rubric", "rubric.md", "--verdicts", "verdicts.jsonl", "--iterations", "200", "--out", "calibration.json"];

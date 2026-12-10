@@ -11,7 +11,7 @@ import { MAX_RESULTS_BYTES } from "./compare/load.ts";
 import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
 import { MAX_OUTPUT_BYTES, runSuite } from "./runner.ts";
-import { badgeFor, formatPercent, formatScoreAndThreshold, reliabilityLines } from "./score.ts";
+import { badgeFor, formatPercent, formatScoreAndThreshold, mockJudgeText, passHatKFallback, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
@@ -124,16 +124,23 @@ export function checkName(checkId: string, caseId: string): string {
   return checkId.startsWith(prefix) ? checkId.slice(prefix.length) : checkId;
 }
 
+/** What follows the score in a headline: "(no judge)" when a judged check was skipped, "(mock judge)" when a mock judge gave a verdict. */
+function scoreMarks(run: RunResult): string {
+  return `${run.summary.judgeSkipped > 0 ? " (no judge)" : ""}${mockJudgeText(run) === null ? "" : " (mock judge)"}`;
+}
+
 /** Markdown report: headline, scores, failure reasons, then one row per check. */
 export function renderSummary(run: RunResult): string {
   const s = run.summary;
   const lines: string[] = [];
   lines.push(`## markscheme: ${markdownCell(run.suite)}`, "");
   const verdict = run.passed ? "passed" : "failed";
+  const mock = mockJudgeText(run);
   lines.push(
-    `**${formatPercent(s.overall)}${s.judgeSkipped > 0 ? " (no judge)" : ""}** against a threshold of ${formatPercent(run.threshold)}: **${verdict}**`,
+    `**${formatPercent(s.overall)}${scoreMarks(run)}** against a threshold of ${formatPercent(run.threshold)}: **${verdict}**`,
     "",
   );
+  if (mock !== null) lines.push(`**Mock judge:** ${markdownCell(mock)}.`, "");
   lines.push("| Overall | Deterministic | Judged | Pass | Fail | Error | Skipped |", "|---|---|---|---|---|---|---|");
   lines.push(
     `| ${formatPercent(s.overall)} | ${formatPercent(s.deterministic)} | ${formatPercent(s.judged)} | ${s.counts.pass} | ${s.counts.fail} | ${s.counts.error} | ${s.counts.skipped} |`,
@@ -143,6 +150,8 @@ export function renderSummary(run: RunResult): string {
   lines.push(`Judge: ${markdownCell(judge)}. Harness ${run.harnessVersion}.`, "");
   const fromCache = cachedLine(run);
   if (fromCache) lines.push(`${fromCache.charAt(0).toUpperCase()}${fromCache.slice(1)}.`, "");
+  const badgeNote = passHatKFallback(run);
+  if (badgeNote !== null) lines.push(`${markdownCell(badgeNote.charAt(0).toUpperCase() + badgeNote.slice(1))}.`, "");
   if (run.retrieval) lines.push(`Retrieval: ${retrievalLine(run)}.`, "");
   for (const line of reliabilityLines(run)) lines.push(`${markdownCell(line.charAt(0).toUpperCase() + line.slice(1))}.`, "");
   if (run.failureReasons.length > 0) {
@@ -206,9 +215,11 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
   const verdict = opts.deferred && s.judgeSkipped > 0 ? "DEFERRED (not judged yet)" : run.passed ? "PASSED" : "FAILED";
   const [score, threshold] = formatScoreAndThreshold(s.overall, run.threshold);
   const parts = [
-    `markscheme: ${run.suite}: ${score}${s.judgeSkipped > 0 ? " (no judge)" : ""} (threshold ${threshold}) ${verdict}`,
+    `markscheme: ${run.suite}: ${score}${scoreMarks(run)} (threshold ${threshold}) ${verdict}`,
     `  deterministic ${formatPercent(s.deterministic)}, judged ${formatPercent(s.judged)}; ${s.counts.pass} pass, ${s.counts.fail} fail, ${s.counts.error} error, ${s.counts.skipped} skipped`,
   ];
+  const mock = mockJudgeText(run);
+  if (mock !== null) parts.push(`  mock judge: ${mock}`);
   const err = firstError(run);
   if (err !== null) parts.push(`  first error: ${err.length > 300 ? `${err.slice(0, 297)}...` : err}`);
   const fromCache = cachedLine(run);
@@ -246,6 +257,8 @@ export async function writeResults(raw: RunResult, outDir: string, io: CliIo): P
   writeFileSync(join(outDir, "results.json"), resultsJson);
   warnIfTooLargeToRead(Buffer.byteLength(resultsJson), join(outDir, "results.json"), io);
   writeFileSync(join(outDir, "score.json"), `${JSON.stringify(badgeFor(run), null, 2)}\n`);
+  const badgeNote = passHatKFallback(run);
+  if (badgeNote !== null) io.stderr(`markscheme: warning: ${badgeNote}\n`);
   const md = renderSummary(run);
   writeFileSync(join(outDir, "summary.md"), md);
   const { renderHtmlReport } = (await import("./report/index.ts")) as { renderHtmlReport: (r: RunResult) => string };

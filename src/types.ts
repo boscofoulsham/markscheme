@@ -208,7 +208,8 @@ export interface CalibrationRequirement {
   minTnr?: number;
   /**
    * v2 (require_calibration.allow_recorded): accept a calibration made from recorded verdicts (judge.source
-   * "verdicts-file"). Anyone can write such a file, so by default the gate accepts only live calibrations.
+   * "verdicts-file") or with a mock judge (source "mock", or a judge id "mock" or "mock:<fixture>"). Anyone can write
+   * such a file, so by default the gate accepts only live calibrations of a real judge.
    */
   allowRecorded?: boolean;
 }
@@ -574,7 +575,8 @@ export interface CalibrationReport {
   createdAt: string;
   harnessVersion: string;
   rubric: { id: string; sha256: string; file?: string };
-  judge: { id: string; source: "live" | "verdicts-file"; verdictsFile?: string };
+  /** source: "live" for a model judge run by calibrate, "mock" for a mock judge (answers from a fixture file), "verdicts-file" for --verdicts. */
+  judge: { id: string; source: "live" | "mock" | "verdicts-file"; verdictsFile?: string };
   labels: { file: string; sha256: string; labelled: number; unlabelled: number };
   split: { seed: number; fractions: { train: number; dev: number; test: number }; counts: { train: number; dev: number; test: number } };
   /** Train-split examples placed in the judge prompt. */

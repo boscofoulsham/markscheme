@@ -308,7 +308,8 @@ cases:
   it("puts back the suite's badge metric over the one in the results", async () => {
     const { run, score } = await rejudgeWithForgedMetric("badge: pass_hat_k\n");
     expect(run.badgeMetric).toBe("pass_hat_k");
-    expect(score.message).toBe("pass^2 100%");
+    // Only "good" repeats, so pass^2 would cover 1 of 2 cases: the badge shows the overall score instead.
+    expect(score.message).toBe("40%");
   });
 });
 

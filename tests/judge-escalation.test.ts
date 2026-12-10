@@ -4,6 +4,7 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { MOCK_NOTE } from "../src/calibrate/gate.ts";
 import { main } from "../src/cli.ts";
 import { ConfigError, parseSuite } from "../src/config.ts";
 import { createMockJudge, withEscalation } from "../src/judge/index.ts";
@@ -88,22 +89,22 @@ describe("judge.escalate_to in the suite file", () => {
 });
 
 /**
- * A calibrated suite whose base judge cannot decide. The calibration report is rewritten as a live calibration of that
- * judge, so the gate accepts it without allow_recorded and the messages carry no recorded-verdicts note.
+ * A calibrated suite whose base judge cannot decide. The calibration report is rewritten as a calibration of that mock
+ * judge. The gate trusts a mock judge's calibration only with allow_recorded, and the messages then carry MOCK_NOTE.
  */
 function calibratedProject(escalate: string | undefined): string {
   const dir = mkdtempSync(join(tmpdir(), "ms-escalate-"));
   copyFileSync(new URL("../examples/calibration/rubric.md", import.meta.url), join(dir, "rubric.md"));
   const base = `mock:${join(dir, "base.json")}`;
   const report = JSON.parse(readFileSync(new URL("../examples/calibration/calibration.json", import.meta.url), "utf8")) as { judge: { id: string; source: string; verdictsFile?: string } };
-  report.judge = { id: base, source: "live" };
+  report.judge = { id: base, source: "mock" };
   writeFileSync(join(dir, "calibration.json"), JSON.stringify(report));
   writeFileSync(join(dir, "base.json"), JSON.stringify({ default: { verdict: "unknown", reason: "cannot tell" } }));
   writeFileSync(join(dir, "strong.json"), JSON.stringify({ default: { verdict: "pass", reason: "clearly meets it" } }));
   const escalateLine = escalate === undefined ? "" : `\n  escalate_to: ${JSON.stringify(escalate.replace("DIR", dir))}`;
   writeFileSync(
     join(dir, "markscheme.yml"),
-    `name: escalation\nthreshold: 0.5\njudge:\n  spec: ${JSON.stringify(base)}\n  calibration: calibration.json\n  require_calibration: true${escalateLine}\n` +
+    `name: escalation\nthreshold: 0.5\njudge:\n  spec: ${JSON.stringify(base)}\n  calibration: calibration.json\n  require_calibration: { allow_recorded: true }${escalateLine}\n` +
       "cases:\n  - id: a\n    input: How long does the bin keep tasks?\n    output: Thirty days.\n    assert:\n      - type: llm-rubric\n        rubric_file: rubric.md\n",
   );
   return dir;
@@ -115,14 +116,14 @@ describe("escalation in run and rejudge", () => {
   it("run without escalation fails a check the judge could not decide", async () => {
     const dir = calibratedProject(undefined);
     expect(await main(["run", "--out", "out"], capture(dir).io)).toBe(1);
-    expect(rubricCheck(dir, "out")).toMatchObject({ status: "fail", message: "rubric: judge could not decide: cannot tell" });
+    expect(rubricCheck(dir, "out")).toMatchObject({ status: "fail", message: `rubric: judge could not decide: cannot tell (${MOCK_NOTE})` });
   });
 
   it("run with judge.escalate_to asks the second judge, under the base judge's calibration", async () => {
     const dir = calibratedProject("mock:DIR/strong.json");
     expect(await main(["run", "--out", "out"], capture(dir).io)).toBe(0);
     const check = rubricCheck(dir, "out");
-    expect(check).toMatchObject({ status: "pass", message: "rubric: rubric met: clearly meets it" });
+    expect(check).toMatchObject({ status: "pass", message: `rubric: rubric met: clearly meets it (${MOCK_NOTE})` });
     expect(check.details?.calibration).toMatchObject({ judge: `mock:${join(dir, "base.json")}` });
   });
 
@@ -142,7 +143,7 @@ describe("escalation in run and rejudge", () => {
     const dir = calibratedProject("mock:DIR/strong.json");
     await main(["run", "--defer-judge", "--out", "eval"], capture(dir).io);
     expect(await main(["rejudge", "--results", "eval/results.json", "--out", "judged"], capture(dir).io)).toBe(0);
-    expect(rubricCheck(dir, "judged")).toMatchObject({ status: "pass", message: "rubric: rubric met: clearly meets it" });
+    expect(rubricCheck(dir, "judged")).toMatchObject({ status: "pass", message: `rubric: rubric met: clearly meets it (${MOCK_NOTE})` });
   });
 });
 

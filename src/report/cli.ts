@@ -136,7 +136,7 @@ const calibrationSchema = z.looseObject({
   schema: z.literal("markscheme.calibration/v1"),
   createdAt: z.string(),
   rubric: z.looseObject({ id: z.string(), sha256: z.string() }),
-  judge: z.looseObject({ id: z.string(), source: z.enum(["live", "verdicts-file"]) }),
+  judge: z.looseObject({ id: z.string(), source: z.enum(["live", "mock", "verdicts-file"]) }),
   metrics: z.looseObject({ dev: metrics, test: metrics }),
   correctedPassRate: z
     .looseObject({ observed: unit, corrected: unit, lo: unit, hi: unit, n: z.number() })

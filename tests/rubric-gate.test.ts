@@ -115,13 +115,13 @@ describe("loadCalibrationGate", () => {
     const dir = dirWith({
       "cal/a-old.json": report({ createdAt: "2026-01-01T00:00:00.000Z" }, { tpr: 0.5 }),
       "cal/b-new.json": report({ createdAt: "2026-06-01T00:00:00.000Z" }),
-      "cal/c-other.json": report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") }, judge: { id: "mock", source: "live" } }),
+      "cal/c-other.json": report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") }, judge: { id: "openai-compatible:gpt-5-mini", source: "live" } }),
       "cal/notes.txt": "not json",
     });
     const gate = loadCalibrationGate({ path: "cal", minTpr: 0.8 }, dir);
     const answer = gate.check({ text: RUBRIC }, HAIKU);
     expect(answer.ok && answer.report.createdAt).toBe("2026-06-01T00:00:00.000Z");
-    expect(gate.check({ text: "Tone." }, "mock").ok).toBe(true);
+    expect(gate.check({ text: "Tone." }, "openai-compatible:gpt-5-mini").ok).toBe(true);
   });
 
   it("makes every gated check an error naming the file when a calibration file is bad", () => {
