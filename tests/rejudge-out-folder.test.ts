@@ -1,11 +1,11 @@
-// Round 6 review, 1.1/9.2 and 9.1.
+// Round 6 review, 1.1/9.2 and 9.1, and round 7 review, 2.2/6.1.
 // - The line rejudge prints about the checks it does not judge adds up: every such check is counted once, as checked
 //   again (with how many of those could not be confirmed), taken from results.json, not checked again, or kept
 //   because the agent's attempt failed.
-// - A mistyped rejudge leaves --out as it was. rejudge checks its arguments, and that the results cover the suite,
-//   before it removes the score, summary and report in --out. The one exception is a refused results file that is the
-//   results.json in --out itself: the files made from it are removed, so a results.json the agent's job broke or
-//   tampered with leaves no score behind that a later step could publish as judged.
+// - rejudge removes the score, summary and report in --out before anything else, so a rejudge that stops early for
+//   any reason (a mistyped argument, a bad suite file, judge spec or escalate_to, results that do not match) leaves
+//   none that the agent's job wrote. Round 6 removed them only after the arguments were checked, which left them in
+//   place when rejudge stopped on a bad suite file. A rejudge that runs writes its own.
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,31 +103,70 @@ async function rejudge(dir: string, args: string[]): Promise<{ code: number; err
 
 const derivedLeft = (dir: string, out = ".markscheme") => DERIVED.filter((name) => existsSync(join(dir, out, name)));
 
-describe("a rejudge that is refused leaves --out as it was", () => {
-  it("reviewer repro: a mistyped --results path", async () => {
+describe("a rejudge that stops early leaves no score, summary or report in --out", () => {
+  it("a mistyped --results path", async () => {
     const dir = await finishedRun();
     const { code, err } = await rejudge(dir, ["--results", ".markscheme/results.jsn"]);
     expect(code).toBe(2);
     expect(err).toContain("cannot read .markscheme/results.jsn");
-    expect(derivedLeft(dir)).toEqual(DERIVED);
+    expect(derivedLeft(dir)).toEqual([]);
+    expect(existsSync(join(dir, ".markscheme/results.json"))).toBe(true);
   });
 
-  it("reviewer repro: a missing suite file", async () => {
+  it("a missing suite file", async () => {
     const dir = await finishedRun();
     const { code, err } = await rejudge(dir, ["--results", ".markscheme/results.json", "--config", "nope.yml"]);
     expect(code).toBe(2);
     expect(err).toContain("nope.yml does not exist");
-    expect(derivedLeft(dir)).toEqual(DERIVED);
+    expect(derivedLeft(dir)).toEqual([]);
   });
 
-  it("a bad --repeat or --judge", async () => {
+  it("reviewer repro: a bad suite file, judge spec or escalate_to", async () => {
     const dir = await finishedRun();
-    expect((await rejudge(dir, ["--results", ".markscheme/results.json", "--repeat", "0"])).code).toBe(2);
-    expect((await rejudge(dir, ["--results", ".markscheme/results.json", "--judge", "nosuchprovider:x"])).code).toBe(2);
-    expect(derivedLeft(dir)).toEqual(DERIVED);
+    writeFileSync(join(dir, "bad.yml"), "name: out-folder\nthreshold: 2\ncases: []\n");
+    const badSuite = await rejudge(dir, ["--results", ".markscheme/results.json", "--config", "bad.yml"]);
+    expect([badSuite.code, badSuite.err]).toEqual([2, expect.stringContaining("threshold")]);
+    expect(derivedLeft(dir)).toEqual([]);
+
+    const judgeSpec = await finishedRun();
+    expect((await rejudge(judgeSpec, ["--results", ".markscheme/results.json", "--judge", "nosuchprovider:x"])).code).toBe(2);
+    expect(derivedLeft(judgeSpec)).toEqual([]);
+
+    const escalate = await finishedRun();
+    writeFileSync(join(escalate, "markscheme.yml"), `${SUITE}judge:\n  spec: mock\n  escalate_to: nosuchprovider:x\n`);
+    const escalated = await rejudge(escalate, ["--results", ".markscheme/results.json"]);
+    expect([escalated.code, escalated.err]).toEqual([2, expect.stringContaining('Unknown judge provider "nosuchprovider"')]);
+    expect(derivedLeft(escalate)).toEqual([]);
   });
 
-  it("results elsewhere that do not match the suite", async () => {
+  it("a bad --repeat, an unknown option, or no --results", async () => {
+    for (const args of [["--results", ".markscheme/results.json", "--repeat", "0"], ["--results", ".markscheme/results.json", "--nosuch"], []]) {
+      const dir = await finishedRun();
+      expect((await rejudge(dir, args)).code, args.join(" ")).toBe(2);
+      expect(derivedLeft(dir), args.join(" ")).toEqual([]);
+    }
+  });
+
+  it("uses the --out given, in any form, and leaves other folders alone", async () => {
+    const dir = await finishedRun();
+    writeFileSync(join(dir, "markscheme.yml"), SUITE);
+    expect(await main(["run", "--out", "other"], capture(dir).io)).toBe(0);
+    expect((await rejudge(dir, ["-o", "other", "--results", "missing.json"])).code).toBe(2);
+    expect(derivedLeft(dir, "other")).toEqual([]);
+    expect(derivedLeft(dir)).toEqual(DERIVED);
+    expect(await main(["run", "--out", "other"], capture(dir).io)).toBe(0);
+    expect((await rejudge(dir, ["--out=other", "--results", "missing.json"])).code).toBe(2);
+    expect(derivedLeft(dir, "other")).toEqual([]);
+  });
+
+  it("an --out that is a file is left as it is", async () => {
+    const dir = await finishedRun();
+    writeFileSync(join(dir, "afile"), "kept");
+    expect((await rejudge(dir, ["--out", "afile", "--results", "missing.json"])).code).toBe(2);
+    expect(readFileSync(join(dir, "afile"), "utf8")).toBe("kept");
+  });
+
+  it("results that do not match the suite, in --out or elsewhere", async () => {
     const dir = await finishedRun();
     const other = JSON.parse(readFileSync(join(dir, ".markscheme/results.json"), "utf8")) as RunResult;
     other.cases = [];
@@ -135,22 +174,15 @@ describe("a rejudge that is refused leaves --out as it was", () => {
     const { code, err } = await rejudge(dir, ["--results", "other.json"]);
     expect(code).toBe(2);
     expect(err).toContain(`case "a" of the suite file is missing from the results`);
-    expect(derivedLeft(dir)).toEqual(DERIVED);
-  });
-});
-
-describe("a refused results.json in --out takes the files made from it with it", () => {
-  it("when it does not match the suite", async () => {
-    const dir = await finishedRun();
-    const path = join(dir, ".markscheme/results.json");
-    const stored = JSON.parse(readFileSync(path, "utf8")) as RunResult;
-    stored.cases = [];
-    writeFileSync(path, JSON.stringify(stored));
-    expect((await rejudge(dir, ["--results", ".markscheme/results.json"])).code).toBe(2);
     expect(derivedLeft(dir)).toEqual([]);
+
+    const inOut = await finishedRun();
+    writeFileSync(join(inOut, ".markscheme/results.json"), JSON.stringify(other));
+    expect((await rejudge(inOut, ["--results", ".markscheme/results.json"])).code).toBe(2);
+    expect(derivedLeft(inOut)).toEqual([]);
   });
 
-  it("when it is not a results file, or is missing", async () => {
+  it("a results.json in --out that is not a results file, or is missing", async () => {
     const dir = await finishedRun();
     writeFileSync(join(dir, ".markscheme/results.json"), "{ not json");
     expect((await rejudge(dir, ["--results", ".markscheme/results.json"])).code).toBe(2);
@@ -161,8 +193,10 @@ describe("a refused results.json in --out takes the files made from it with it",
     expect((await rejudge(again, ["--results", ".markscheme/results.json"])).code).toBe(2);
     expect(derivedLeft(again)).toEqual([]);
   });
+});
 
-  it("but a rejudge that runs writes its own in their place", async () => {
+describe("a rejudge that runs", () => {
+  it("writes its own score, summary and report in place of the removed ones", async () => {
     const dir = await finishedRun();
     writeFileSync(join(dir, ".markscheme/score.json"), "forged");
     expect((await rejudge(dir, ["--results", ".markscheme/results.json"])).code).toBe(0);
