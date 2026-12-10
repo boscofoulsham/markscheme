@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { jsonSchemaProblems } from "./assertions/json-schema.ts";
 import { validatePrivacyLeakValue, validateStaleFactValue } from "./assertions/memory.ts";
 import { isTrajectoryType, TRAJECTORY_TYPES, validateTrajectoryValue } from "./assertions/trajectory.ts";
 import type { Assertion, AssertionType, CalibrationRequirement, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
@@ -205,6 +206,10 @@ const assertionSchema = z
     } else if (a.type === "json-schema") {
       if (typeof a.value !== "object" || a.value === null || Array.isArray(a.value)) {
         bad(`"json-schema" needs a JSON schema object as its value`);
+      } else {
+        // A schema with a keyword markscheme does not check is refused here, not at check time.
+        const problems = jsonSchemaProblems(a.value);
+        if (problems.length > 0) bad(`"json-schema" schema cannot be checked: ${problems.join("; ")}`);
       }
     } else if (a.type === "british-english") {
       const v = a.value;

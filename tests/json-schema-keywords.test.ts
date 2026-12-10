@@ -1289,3 +1289,16 @@ describe("README", () => {
     expect(row("tool-args")).toContain("same keywords as `json-schema`");
   });
 });
+
+describe("a json-schema check with a keyword markscheme does not check", () => {
+  it("is refused when the suite loads", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const { loadSuite } = await import("../src/config.ts");
+    const dir = mkdtempSync(join(tmpdir(), "ms-schema-load-"));
+    const path = join(dir, "markscheme.yml");
+    writeFileSync(path, `name: s\nthreshold: 1\ncases:\n  - id: a\n    output: '{"email":"x"}'\n    assert:\n      - type: json-schema\n        value: { type: object, properties: { email: { type: string, format: email } } }\n`);
+    await expect(loadSuite(path)).rejects.toThrow(/"json-schema" schema cannot be checked: .*format/);
+  });
+});

@@ -37,6 +37,12 @@ Fixes found by repeated independent reviews. No config or results format changes
   - A run a mock judge answered says "(mock judge)" in its headline, summary, report and badge.
   - `badge: pass_hat_k` shows pass^k, and the `pass-hat-k` output is set, only when every case repeats.
   - The calibration gate refuses a judge with no fixed model (`claude-cli` with none, an alias, or `-latest`).
+- **Checks**
+  - `json-schema` and `tool-args` check JSON Schema draft 2020-12 keywords in full; a schema with a keyword they do not check is refused when the suite loads.
+  - `compare` scores a case the same way in both runs when only one run used `repeat`.
+  - Rejudge refuses stored attempts on a case the suite runs once.
+  - Nested LLM spans that record one call (a framework and the provider SDK) count once.
+  - `no-error-unhandled` passes an error that the call around it recovered from.
 - **Runner**
   - A command that leaves a background process running is no longer reported as timed out.
   - Background processes are stopped when the command exits.
