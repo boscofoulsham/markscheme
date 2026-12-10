@@ -14,7 +14,8 @@ export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
 
 /**
  * The one rule set for secret names. A variable whose name matches any of these is kept from the agent, and its
- * value is redacted from everything markscheme writes. Names match in any letter case. The rules are tested on the
+ * whole value is redacted from everything markscheme writes, unless its last word says it holds a setting
+ * (isSecretNamedSetting). Names match in any letter case. The rules are tested on the
  * name after HARMLESS_WORDS are taken out of it.
  */
 const SECRET_NAME_RULES: readonly RegExp[] = [
@@ -188,14 +189,38 @@ function looksLikeName(value: string): boolean {
  * True when the value found after a credential's name (an Authorization or other credential header, a secret
  * parameter or a secret JSON field) looks like a credential rather than a placeholder, code or prose. It must have
  * MIN_SECRET_LENGTH or more characters, no space, bracket, "<", ">" or backtick, and not be a PLACEHOLDER. And it must
- * have a digit, or both small and capital letters in a pattern that is not a name in code. So "Bearer <token>",
- * "$TOKEN", "YOUR_API_KEY", "required", "at least 12 characters" and "authHeader" are kept, and "hunter2hunter2",
+ * have a digit, or both small and capital letters in a pattern that is not a name in code. It must not be an ISO
+ * date or time, or a file path (looksLikePath). So "Bearer <token>", "$TOKEN", "YOUR_API_KEY", "required", "at least
+ * 12 characters", "authHeader", "2026-12-10" and "/home/user/project1" are kept, and "hunter2hunter2",
  * "k-0123456789" and "dXNlcjpwYXNz" (base64) are credentials.
  */
 export function looksLikeCredential(value: string): boolean {
   if (value.length < MIN_SECRET_LENGTH || NOT_IN_CREDENTIAL.test(value) || PLACEHOLDER.test(value)) return false;
+  if (ISO_DATE_OR_TIME.test(decodePercent(value)) || looksLikePath(value)) return false;
   if (/\d/.test(value)) return true;
   return /[a-z]/.test(value) && /[A-Z]/.test(value) && !looksLikeName(value);
+}
+
+/**
+ * An ISO 8601 date, date and time, or time, with an optional fraction of a second and time zone: 2026-12-10,
+ * 2026-12-10T09:30:00Z, 09:30:00.5+01:00. A query string writes ":" as %3A, so the value is tested percent-decoded.
+ */
+const ISO_DATE_OR_TIME = /^(?:\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)?|\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)(?:Z|[+-]\d{2}(?::?\d{2})?)?$/i;
+
+/** The start of a file path: "/", "~/", "./", "../" or a Windows drive ("C:\" or "C:/"). Group 1 is the rest. */
+const PATH_START = /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])(.*)$/s;
+/** A part of a path in small letters, digits, ".", "_", "-", "@" and "~" (project1, .config, @types, node_modules). */
+const LOWER_PATH_PART = /^[a-z0-9._@~-]*$/;
+
+/**
+ * True when a value is a file path (/home/user/project1, ~/.config/app, C:\Users\Sam\Project2): it starts as a path
+ * does, and each part between "/" or "\" is in small letters and digits (LOWER_PATH_PART) or is written like a name
+ * in code, perhaps with digits at the end (Users, MyDocs, Project2). A credential in standard base64 can start with
+ * "/", but its parts mix small letters, capitals and digits at random, so it is not taken for a path.
+ */
+function looksLikePath(value: string): boolean {
+  const rest = PATH_START.exec(value)?.[1];
+  return rest !== undefined && rest.split(/[\\/]/).every((part) => LOWER_PATH_PART.test(part) || looksLikeName(part.replace(/\d+$/, "")));
 }
 
 /** True for any secret part a rule finds: its pattern alone says it is a secret. */
@@ -212,9 +237,32 @@ function notPlaceholder(secret: string): boolean {
 interface ValueRule {
   /** Global. Group 1 is the context before the secret, which is kept; group 2 is the secret. */
   pattern: RegExp;
-  /** True when group 2 of a match is a secret. A match it refuses is left as it is. */
-  accepts: (secret: string) => boolean;
+  /** True when group 2 of a match (`secret`, after `before`, group 1) is a secret. A match it refuses is left as it is. */
+  accepts: (secret: string, before: string) => boolean;
 }
+
+/**
+ * The name in a NAME=value or NAME: value assignment that ends `before` (group 1 of the assignment rule): capital
+ * letters, digits and "_", then "=" or ":", with optional spaces and an opening quote.
+ */
+const ASSIGNED_NAME = /([A-Z][A-Z0-9_]*)\s*[=:]\s*['"]?$/;
+
+/**
+ * True when an assignment sets a variable whose whole value is a secret (redactsWholeValue: API_KEY, DB_PASSWORD,
+ * not TOKEN_URL) to a value that looks like a credential (looksLikeCredential).
+ */
+function assignsCredential(secret: string, before: string): boolean {
+  const name = ASSIGNED_NAME.exec(before)?.[1];
+  return name !== undefined && redactsWholeValue(name) && looksLikeCredential(secret);
+}
+
+/**
+ * Keys of a config file line whose value is a secret: YAML (client_secret: ...), TOML and INI (aws_secret_access_key
+ * = ..., as in ~/.aws/credentials). A fixed list, as for JSON fields, because the name rules would also take in keys
+ * of code and config that are not credentials (key, cache_key).
+ */
+const CONFIG_SECRET_KEYS =
+  "password|passwd|secret|client_?secret|secret_?key|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
 
 /**
  * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
@@ -280,6 +328,21 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     pattern: /("(?:password|secret|client_?secret|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
     accepts: looksLikeCredential,
   },
+  // A variable set in a shell, a .env file, a Docker Compose file or `env` output: NAME=value or NAME: value, with
+  // NAME in capital letters (export API_KEY=..., PGPASSWORD=... psql, POSTGRES_PASSWORD: ...). The name must start
+  // the text or follow a space, ";", a quote, a backtick or "(", and its whole value must be a secret
+  // (redactsWholeValue), so TOKEN_URL=https://... is kept. The value must look like a credential
+  // (looksLikeCredential), so API_KEY=$API_KEY and DB_PASSWORD=postgres are kept.
+  {
+    pattern: new RegExp(`((?:^|[\\s;'"\`(])[A-Z][A-Z0-9_]*\\s*[=:]\\s*['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: assignsCredential,
+  },
+  // A config file line whose key holds a secret (CONFIG_SECRET_KEYS), in any letter case: the key starts the line,
+  // after spaces and an optional "- ", then ":" or "=". The value must look like a credential (looksLikeCredential).
+  {
+    pattern: new RegExp(`(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS})[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "gim"),
+    accepts: looksLikeCredential,
+  },
   // A Slack or Discord webhook URL, whose path is the secret.
   {
     pattern: /(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))([^\s"'<>]+)/gi,
@@ -338,15 +401,15 @@ export function hasUrlPassword(value: string): boolean {
 function* secretsFound(text: string, rule: ValueRule): Generator<string> {
   for (const match of text.matchAll(rule.pattern)) {
     const secret = match[2] as string;
-    if (rule.accepts(secret)) yield secret;
+    if (rule.accepts(secret, match[1] as string)) yield secret;
   }
 }
 
 /**
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
  * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a token in
- * a known format, a private key, a secret JSON field or a webhook URL. Placeholders and code are not secrets (see
- * looksLikeCredential).
+ * a known format, a private key, a secret JSON field, a secret assignment or config line, or a webhook URL.
+ * Placeholders and code are not secrets (see looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
   return SECRET_VALUE_RULES.some((rule) => secretsFound(value, rule).next().done === false);
@@ -358,10 +421,51 @@ function secretParts(text: string): string[] {
   return parts.flatMap((part) => [part, decodePercent(part)]);
 }
 
-/** True when a variable's name matches the secret name rules: it is hidden from the agent and its value redacted. */
+/**
+ * True when a variable's name matches the secret name rules: it is hidden from the agent, and its whole value is
+ * redacted unless the name says the value is a setting or public (isSecretNamedSetting).
+ */
 export function isSecretName(name: string): boolean {
   const rest = withoutHarmlessWords(name);
   return SECRET_NAME_RULES.some((rule) => rule.test(rest));
+}
+
+/**
+ * Last words that say a variable holds a setting about a secret, not the secret: where it is (TOKEN_URL,
+ * COOKIE_DOMAIN, PRIVATE_KEY_PATH, DB_SECRET_ARN), what it is called (CSRF_COOKIE_NAME, SIGNING_KEY_ID), who it
+ * belongs to (SERVICE_ACCOUNT_EMAIL) or how it behaves (PASSWORD_MIN_LENGTH, MAX_COOKIE_AGE, TOKEN_TYPE).
+ */
+const SETTING_WORDS =
+  /_(URL|URI|ENDPOINT|HOST|DOMAIN|PATH|FILE|DIR|ID|ARN|NAME|EMAIL|LENGTH|LEN|SIZE|TTL|AGE|EXPIRY|TIMEOUT|COUNT|MIN|MAX|ENABLED|MODE|TYPE|ALGORITHM|HEADER|PREFIX|REGION|VERSION)$/;
+/**
+ * Setting words that can hold the secret itself, after a word that says so: a Vault AppRole secret id
+ * (VAULT_SECRET_ID), a secret URL or path (TOKEN_SECRET_URL, WEBHOOK_SECRET_PATH), a webhook URL, whose path is the
+ * credential (SLACK_WEBHOOK_URL), and a whole Cookie or Authorization header (COOKIE_HEADER). These are redacted
+ * whole, like any other secret name.
+ */
+const SECRET_SETTING_WORDS = /(^|_)((SECRET|WEBHOOK)_(URL|URI|ENDPOINT|PATH|ID)|(COOKIE|AUTHORIZATION)_HEADER)$/;
+/**
+ * Public halves of key pairs and other public material: a public key (PUBLIC_KEY, JWT_PUBLIC_KEY), a publishable
+ * key that is meant for web pages (STRIPE_PUBLISHABLE_KEY), a certificate, a certificate authority and a key
+ * fingerprint (SIGNING_KEY_CERT, TOKEN_CA, SSH_KEY_FINGERPRINT).
+ */
+const PUBLIC_MATERIAL = /(^|_)(PUBLIC_?KEY|PUBLISHABLE_?KEY|CERT|CERTIFICATE|CA|FINGERPRINT)$/;
+
+/**
+ * True when a name matches the secret name rules, but its last word says that its value is a setting (SETTING_WORDS,
+ * except SECRET_SETTING_WORDS) or public material (PUBLIC_MATERIAL). Such a variable is hidden from the agent, as
+ * hiding a setting costs little, but its whole value is not redacted, so a URL, domain or number in it is not
+ * rewritten wherever it appears. A secret the value rules find in it (the password of a URL) is still redacted.
+ */
+export function isSecretNamedSetting(name: string): boolean {
+  if (!isSecretName(name)) return false;
+  const upper = name.toUpperCase();
+  return (SETTING_WORDS.test(upper) && !SECRET_SETTING_WORDS.test(upper)) || PUBLIC_MATERIAL.test(upper);
+}
+
+/** True when a variable's whole value is a secret: its name matches the secret name rules and is not a setting. */
+function redactsWholeValue(name: string): boolean {
+  return isSecretName(name) && !isSecretNamedSetting(name);
 }
 
 /** True for settings and key agent sockets that are hidden from the agent but whose values are not redacted. */
@@ -430,15 +534,16 @@ const PUBLIC_DEFAULT_PASSWORDS: ReadonlySet<string> = new Set(["postgres", "pass
 
 /**
  * Values to redact (each at least MIN_SECRET_LENGTH characters), longest first, without duplicates: the whole value
- * of every variable with a secret name (unless it is one of PUBLIC_DEFAULT_PASSWORDS), and the secret part of every
- * value rule match in any variable (also percent-decoded). These are the variables isHiddenFromAgent hides by name or
- * value, less the hidden settings, key agent sockets and file commands, whose values are not secrets.
+ * of every variable with a secret name (unless the name is a setting, isSecretNamedSetting, or the value is one of
+ * PUBLIC_DEFAULT_PASSWORDS), and the secret part of every value rule match in any variable (also percent-decoded).
+ * These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key agent sockets and
+ * file commands, and less the whole values of secret-named settings, none of which are secrets.
  */
 export function secretValues(env: Record<string, string | undefined>): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const whole = isSecretName(name) && !PUBLIC_DEFAULT_PASSWORDS.has(value);
+    const whole = redactsWholeValue(name) && !PUBLIC_DEFAULT_PASSWORDS.has(value);
     const found = whole ? [value, ...secretParts(value)] : secretParts(value);
     for (const v of found) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
   }
@@ -457,15 +562,15 @@ function decodePercent(text: string): string {
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
  * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
  * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
- * Basic credential, a token in a known format, the body of a private key, a secret JSON field and the path of a
- * webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too. A
+ * Basic credential, a token in a known format, the body of a private key, a secret JSON field, the value of a secret
+ * assignment or config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too. A
  * placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is kept.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
   for (const rule of SECRET_VALUE_RULES) {
-    out = out.replace(rule.pattern, (match: string, before: string, secret: string) => (rule.accepts(secret) ? `${before}${REDACTED}` : match));
+    out = out.replace(rule.pattern, (match: string, before: string, secret: string) => (rule.accepts(secret, before) ? `${before}${REDACTED}` : match));
   }
   return out;
 }
@@ -506,18 +611,43 @@ function redactKeys(keys: readonly string[], secrets: readonly string[]): string
 /**
  * A run as markscheme writes it (results.json, summaries, reports): every string redacted with redactDeep, except the
  * names that come from the suite file and the runner, not the agent. These are the suite name, case ids, check ids
- * and kinds, and trace file paths (the suite's `traces:` paths and the files in the per-case trace folder, which is
- * named after the case id). Redacting them would gain nothing and would break them: with DB_PASSWORD set to
+ * and kinds, and the trace paths the suite gives (its `traces:` paths) or the runner makes (the per-attempt trace
+ * folder, named after the case id). Redacting them would gain nothing and would break them: with DB_PASSWORD set to
  * "analytics", a suite named "analytics-helper" would be stored as "***-helper", which no longer matches its suite
  * file, so rejudge would refuse the run. Outputs, inputs, messages, details and every other string are redacted.
+ * So are the names of the files the agent wrote in its per-attempt trace folder (redactTracePath), since the agent
+ * chose them. If that changes a name, rejudge cannot find the file, and the attempt's trajectory checks become errors.
  */
 export function redactRun(run: RunResult, secrets: readonly string[]): RunResult {
   const redacted = redactDeep(run, secrets);
-  return { ...redacted, suite: run.suite, cases: redacted.cases.map((c, i) => withCaseNames(c, run.cases[i] as CaseResult)) };
+  return { ...redacted, suite: run.suite, cases: redacted.cases.map((c, i) => withCaseNames(c, run.cases[i] as CaseResult, secrets)) };
 }
 
-/** A redacted case with the case id, check ids, check kinds and trace paths of the case it was redacted from. */
-function withCaseNames(redacted: CaseResult, raw: CaseResult): CaseResult {
+/**
+ * The per-attempt trace folder the runner makes for the agent (prepareTraceDir in src/runner.ts), as a stored path
+ * has it: "traces", the case folder (a slug of the case id, "-" and 12 hex characters, traceDirName), then the attempt
+ * number, joined by "/" or "\". Everything after it in a stored path was named by the agent.
+ */
+const AGENT_TRACE_FOLDER = /(?:^|[\\/])traces[\\/][^\\/]*-[0-9a-f]{12}[\\/]\d+[\\/]/;
+
+/**
+ * A stored trace path with the part the agent named redacted: what follows the first per-attempt trace folder in
+ * it (AGENT_TRACE_FOLDER). The folders before it come from the suite or the runner and are kept. A path that is not
+ * in such a folder came from the suite's `traces:` and is kept whole.
+ */
+export function redactTracePath(stored: string, secrets: readonly string[]): string {
+  const folder = AGENT_TRACE_FOLDER.exec(stored);
+  if (folder === null) return stored;
+  const end = folder.index + folder[0].length;
+  return stored.slice(0, end) + redactText(stored.slice(end), secrets);
+}
+
+/**
+ * A redacted case with the case id, check ids and check kinds of the case it was redacted from, and its trace paths
+ * with only the part the agent named redacted (redactTracePath).
+ */
+function withCaseNames(redacted: CaseResult, raw: CaseResult, secrets: readonly string[]): CaseResult {
+  const tracePaths = (paths: readonly string[]) => paths.map((path) => redactTracePath(path, secrets));
   const out: CaseResult = {
     ...redacted,
     caseId: raw.caseId,
@@ -526,12 +656,12 @@ function withCaseNames(redacted: CaseResult, raw: CaseResult): CaseResult {
       return { ...check, id: original.id, kind: original.kind };
     }),
   };
-  if (raw.traceFiles !== undefined) out.traceFiles = raw.traceFiles;
+  if (raw.traceFiles !== undefined) out.traceFiles = tracePaths(raw.traceFiles);
   if (redacted.attempts !== undefined && raw.attempts !== undefined) {
     const attempts = raw.attempts;
     out.attempts = redacted.attempts.map((a, k) => {
       const traceFiles = (attempts[k] as AttemptResult).traceFiles;
-      return traceFiles === undefined ? a : { ...a, traceFiles };
+      return traceFiles === undefined ? a : { ...a, traceFiles: tracePaths(traceFiles) };
     });
   }
   return out;

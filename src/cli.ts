@@ -223,8 +223,9 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
  * Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available.
  * Secrets are replaced with "***" in the run first: the values of secret-looking environment variables and the
  * secrets the value rules find (see src/secrets.ts). The names the suite file and the runner give (suite name, case
- * ids, check ids and kinds, trace paths) are kept, so rejudge can match them to the suite file (redactRun). Returns
- * the redacted run, which callers print.
+ * ids, check ids and kinds, the trace paths the suite gives and the runner's trace folders) are kept, so rejudge can
+ * match them to the suite file; trace file names the agent chose are redacted (redactRun). Returns the redacted run,
+ * which callers print.
  */
 export async function writeResults(raw: RunResult, outDir: string, io: CliIo): Promise<RunResult> {
   const run = redactRun(raw, secretValues({ ...process.env, ...io.env }));
