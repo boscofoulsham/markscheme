@@ -224,10 +224,10 @@ describe("S1: a secret variable set to a published default password", () => {
     expect(redactText("Use the postgres image and connect to the postgres database.", secrets)).toBe("Use the postgres image and connect to the postgres database.");
   });
 
-  it("still redacts any other value of a secret name, ordinary word or not", () => {
-    expect(secretValues({ DB_PASSWORD: "analytics" })).toEqual(["analytics"]);
-    expect(secretValues({ POSTGRES_PASSWORD: "Postgres" })).toEqual(["Postgres"]);
-    expect(redactText("Use the analytics schema", secretValues({ DB_PASSWORD: "analytics" }))).toBe(`Use the ${REDACTED} schema`);
+  it("still redacts any other value of a secret name that is not one plain word (round 10 keeps plain words)", () => {
+    expect(secretValues({ DB_PASSWORD: "analytics42" })).toEqual(["analytics42"]);
+    expect(secretValues({ POSTGRES_PASSWORD: "Postgres-1" })).toEqual(["Postgres-1"]);
+    expect(redactText("Use the analytics42 schema", secretValues({ DB_PASSWORD: "analytics42" }))).toBe(`Use the ${REDACTED} schema`);
   });
 
   it("still redacts the password of a URL, whatever it is", () => {
@@ -235,55 +235,55 @@ describe("S1: a secret variable set to a published default password", () => {
   });
 });
 
-/** A run with one case of two attempts, whose names hold "analytics", the value of DB_PASSWORD below. */
+/** A run with one case of two attempts, whose names hold "analytics42", the value of DB_PASSWORD below. */
 function runWithNames(): RunResult {
   const check = (attempt: number, kind: string, index: number) => ({
-    id: `case:analytics-setup/${kind}#${index}@${attempt}`,
+    id: `case:analytics42-setup/${kind}#${index}@${attempt}`,
     kind,
     status: "pass" as const,
     score: 1,
     weight: 1,
     judged: false,
-    message: "found analytics in the output",
-    details: { attempt, seen: "analytics" },
+    message: "found analytics42 in the output",
+    details: { attempt, seen: "analytics42" },
   });
-  const trace = (attempt: number) => [`.markscheme/traces/analytics-setup-0123456789ab/${attempt}/analytics.jsonl`];
+  const trace = (attempt: number) => [`.markscheme/traces/analytics42-setup-0123456789ab/${attempt}/analytics42.jsonl`];
   const c: CaseResult = {
-    caseId: "analytics-setup",
-    input: "Which analytics database?",
-    output: "Connected to analytics.",
+    caseId: "analytics42-setup",
+    input: "Which analytics42 database?",
+    output: "Connected to analytics42.",
     exitCode: 0,
     durationMs: 5,
     checks: [check(1, "contains", 0), check(1, "tool-called", 1), check(2, "contains", 0), check(2, "tool-called", 1)],
-    attempts: [1, 2].map((attempt) => ({ attempt, output: "Connected to analytics.", exitCode: 0, durationMs: 5, score: 1, passed: true, traceFiles: trace(attempt) })),
+    attempts: [1, 2].map((attempt) => ({ attempt, output: "Connected to analytics42.", exitCode: 0, durationMs: 5, score: 1, passed: true, traceFiles: trace(attempt) })),
     traceFiles: [...trace(1), ...trace(2)],
   };
   return {
     schema: "markscheme.run/v1",
-    suite: "analytics-helper",
+    suite: "analytics42-helper",
     startedAt: "2026-12-10T00:00:00.000Z",
     finishedAt: "2026-12-10T00:00:01.000Z",
     harnessVersion: "test",
     judge: { id: null, available: false },
     threshold: 1,
     passed: true,
-    failureReasons: ["analytics-setup failed"],
+    failureReasons: ["analytics42-setup failed"],
     summary: { deterministic: 1, judged: null, overall: 1, counts: { pass: 4, fail: 0, skipped: 0, error: 0 }, judgeSkipped: 0 },
     cases: [c],
   };
 }
 
 describe("S2: redactRun keeps the names that come from the suite file and the runner", () => {
-  const secrets = secretValues({ DB_PASSWORD: "analytics" });
+  const secrets = secretValues({ DB_PASSWORD: "analytics42" });
 
   it("keeps the suite name, case id, check ids, check kinds and the trace folders, and redacts the file names the agent chose", () => {
     const raw = runWithNames();
     const run = redactRun(raw, secrets);
-    expect(run.suite).toBe("analytics-helper");
+    expect(run.suite).toBe("analytics42-helper");
     const c = run.cases[0] as CaseResult;
-    expect(c.caseId).toBe("analytics-setup");
+    expect(c.caseId).toBe("analytics42-setup");
     expect(c.checks.map((ch) => [ch.id, ch.kind])).toEqual(raw.cases[0]?.checks.map((ch) => [ch.id, ch.kind]));
-    const agentFile = (attempt: number) => `.markscheme/traces/analytics-setup-0123456789ab/${attempt}/${REDACTED}.jsonl`;
+    const agentFile = (attempt: number) => `.markscheme/traces/analytics42-setup-0123456789ab/${attempt}/${REDACTED}.jsonl`;
     expect(c.traceFiles).toEqual([agentFile(1), agentFile(2)]);
     expect(c.attempts?.map((a) => a.traceFiles)).toEqual([[agentFile(1)], [agentFile(2)]]);
   });
@@ -317,12 +317,12 @@ describe("S2: redactRun keeps the names that come from the suite file and the ru
 
 describe("S2: run --defer-judge with a secret that is part of the suite's names, then rejudge in a fresh folder", () => {
   const SUITE = `version: 2
-name: analytics-helper
+name: analytics42-helper
 threshold: 1
 run:
   command: node agent.mjs
 cases:
-  - id: analytics-setup
+  - id: analytics42-setup
     input: Which database?
     assert:
       - { type: contains, value: warehouse }
@@ -333,7 +333,7 @@ import { join } from "node:path";
 const span = { name: "execute_tool lookup_db", trace_id: "5d1e2f3a4b5c6d7e8f9a0b1c2d3e4f50", span_id: "0a1b2c3d4e5f6071",
   attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "lookup_db" } };
 writeFileSync(join(process.env.MARKSCHEME_TRACES_DIR, "agent.jsonl"), JSON.stringify(span) + "\\n");
-process.stdout.write("Connected to the analytics warehouse.\\n");
+process.stdout.write("Connected to the analytics42 warehouse.\\n");
 `;
 
   function capture(cwd: string, env: Record<string, string>) {
@@ -345,17 +345,17 @@ process.stdout.write("Connected to the analytics warehouse.\\n");
     const evalDir = mkdtempSync(join(tmpdir(), "ms-r6-eval-"));
     writeFileSync(join(evalDir, "agent.mjs"), AGENT);
     writeFileSync(join(evalDir, "markscheme.yml"), SUITE);
-    const ran = capture(evalDir, { DB_PASSWORD: "analytics" });
+    const ran = capture(evalDir, { DB_PASSWORD: "analytics42" });
     expect(await main(["run", "--defer-judge", "--out", ".markscheme"], ran.io)).toBe(0);
-    expect(ran.out()).toContain("markscheme: analytics-helper: 100%");
+    expect(ran.out()).toContain("markscheme: analytics42-helper: 100%");
 
     const stored = JSON.parse(readFileSync(join(evalDir, ".markscheme", "results.json"), "utf8")) as RunResult;
     const c = stored.cases[0] as CaseResult;
-    expect(stored.suite).toBe("analytics-helper");
-    expect(c.caseId).toBe("analytics-setup");
-    expect(c.checks.map((ch) => ch.id)).toEqual(["case:analytics-setup/contains#0", "case:analytics-setup/tool-called#1"]);
+    expect(stored.suite).toBe("analytics42-helper");
+    expect(c.caseId).toBe("analytics42-setup");
+    expect(c.checks.map((ch) => ch.id)).toEqual(["case:analytics42-setup/contains#0", "case:analytics42-setup/tool-called#1"]);
     expect(c.traceFiles).toHaveLength(1);
-    expect(c.traceFiles?.[0]).toMatch(/^\.markscheme\/traces\/analytics-setup-[0-9a-f]{12}\/1\/agent\.jsonl$/);
+    expect(c.traceFiles?.[0]).toMatch(/^\.markscheme\/traces\/analytics42-setup-[0-9a-f]{12}\/1\/agent\.jsonl$/);
     expect(c.output).toBe(`Connected to the ${REDACTED} warehouse.\n`);
 
     // The judge job gets the suite file and the eval job's .markscheme folder, and no DB_PASSWORD.
@@ -364,7 +364,7 @@ process.stdout.write("Connected to the analytics warehouse.\\n");
     cpSync(join(evalDir, ".markscheme"), join(judgeDir, ".markscheme"), { recursive: true });
     const judged = capture(judgeDir, {});
     const code = await main(["rejudge", "--results", ".markscheme/results.json", "--out", "judged", "--judge", "none"], judged.io);
-    expect(judged.out()).toContain("markscheme: analytics-helper: 100% (threshold 100%) PASSED");
+    expect(judged.out()).toContain("markscheme: analytics42-helper: 100% (threshold 100%) PASSED");
     expect(code).toBe(0);
     const rejudged = JSON.parse(readFileSync(join(judgeDir, "judged", "results.json"), "utf8")) as RunResult;
     expect(rejudged.cases[0]?.checks.map((ch) => ch.status)).toEqual(["pass", "pass"]);

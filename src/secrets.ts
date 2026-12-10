@@ -42,8 +42,6 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   /PASSWORD|PASSWD|APIKEY|SECRET|PASSPHRASE|PRIVATE_?KEY|COOKIE|CREDENTIAL|WEBHOOK|CONNECTION_?STRING|CONN_?STR|KEYFILE|SERVICE_?ACCOUNT|WRITE_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|ACCESS_?KEY|MASTERKEY|APPKEY|LICENSEKEY|AUTHORIZATION/i,
   // A service account file in a variable (GCP_SA_JSON). SA must start the name or follow an underscore.
   /(^|_)SA_JSON/i,
-  // A value of git config set through the environment, which can carry an authorisation header.
-  /^GIT_CONFIG_VALUE_\d+$/i,
   // Password managers and login tools that read a secret from one fixed name: sshpass -e (SSHPASS), the Bitwarden
   // CLI session key (BW_SESSION) and the 1Password CLI session token (OP_SESSION_<account>).
   /^(SSHPASS|BW_SESSION)$/i,
@@ -88,7 +86,8 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
  * MAX_THINKING_TOKENS, CLAUDE_CODE_MAX_OUTPUT_TOKENS, MAX_NEW_TOKENS) or TOKEN or TOKENS before one (TOKEN_LIMIT,
  * TOKENS_PER_MINUTE). TIKTOKEN (a tokeniser and its cache) and TOKENIZER. And keys of a sorted or partitioned table
  * (SORT_KEY, PARTITION_KEY, RANGE_KEY, FOREIGN_KEY), which are column names, not credentials. So MAX_TOKENS_API_KEY
- * still matches, through API_KEY.
+ * still matches, through API_KEY. And GIT_CONFIG_KEY_<n>, which holds the name of a git config setting
+ * (url.https://github.com/.insteadOf, user.email), not a key.
  * Ambiguous names stay hidden: S3_KEY and PRIMARY_KEY are often access keys (Azure calls its keys primary and
  * secondary), CACHE_KEY can be the key of a hosted cache, and HASH_KEY can be an HMAC key.
  */
@@ -98,6 +97,7 @@ const HARMLESS_WORDS: readonly RegExp[] = [
   /TIKTOKEN|TOKENIZER/gi,
   /(^|_)(SORT|PARTITION|RANGE|FOREIGN)_KEY(?=_|$)/gi,
   /(^|_)DISTRUSTED_KEYS(?=_|$)/gi,
+  /^GIT_CONFIG_KEY(?=_\d+$)/gi,
 ];
 
 /** The name with HARMLESS_WORDS replaced by "_", upper case. */
@@ -110,6 +110,10 @@ function withoutHarmlessWords(name: string): string {
  * (MARKSCHEME_JUDGE*), the GitHub Actions runtime (ACTIONS_*), cloud provider settings (AWS_*, AZURE_*) and git
  * config set through the environment (GIT_CONFIG_*). They say where to find keys or how to use them (AWS_REGION,
  * AZURE_TENANT_ID). A secret among them, such as AWS_SECRET_ACCESS_KEY, matches a secret name rule as well.
+ * GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> are among them. Their values are most often ordinary text, such as
+ * "git@github.com:" for url.<base>.insteadOf, and redacting that whole would rewrite every git remote in the output.
+ * The credentials git config carries are found by the value rules: the credential of an "AUTHORIZATION: basic ..."
+ * extraheader, and the password or token user name of a URL.
  */
 const HIDDEN_SETTING_PREFIXES: readonly string[] = ["MARKSCHEME_JUDGE", "ACTIONS_", "AWS_", "AZURE_", "GIT_CONFIG_"];
 /**
@@ -495,6 +499,21 @@ function setsSecretOption(secret: string, before: string, after: string): boolea
 }
 
 /**
+ * Command line arguments between a command's name and a password option: 20 words or fewer, each after spaces or
+ * tabs, none of which runs past a ";", "|" or line break into the next command. The limit keeps the work for each
+ * command name small, so the rules that use it stay linear.
+ */
+const COMMAND_ARGS = "(?:[ \\t]+[^\\s;|]+){0,20}?";
+/** The MySQL and MariaDB clients and tools, all of which read a password from -p<password> and --password=<password>. */
+const MYSQL_COMMANDS = "mysql|mysqladmin|mysqldump|mysqlimport|mysqlshow|mysqlcheck|mysqlpump|mysqlbinlog|mariadb|mariadb-admin|mariadb-dump";
+/**
+ * The options sshpass takes before the command it runs: -v, and -P (the prompt) or -d (a file descriptor) with their
+ * value. Only these are passed over, so the -p of the command it runs (ssh -p 2222, scp -p) is never read as the
+ * password.
+ */
+const SSHPASS_OPTIONS = "(?:[ \\t]+(?:-v|-[Pd][ \\t]*[^\\s-]\\S*)){0,4}";
+
+/**
  * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
  * whatever its name. In every value and every string markscheme writes, each secret found (group 2) becomes "***" and
  * the context before it (group 1) is kept.
@@ -558,6 +577,34 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   {
     pattern: new RegExp(`((?:^|\\s)--(?:from-literal|set-string|set|build-arg)[= ]['"]?[\\w.-]+=)(${CREDENTIAL_CHARS})`, "g"),
     accepts: setsSecretOption,
+  },
+  // A password given on the command line of a tool that takes one, after the tool's name (COMMAND_ARGS): curl's -u,
+  // -U, --user and --proxy-user user:password (only the password is redacted), the MySQL and MariaDB tools' -p<password>
+  // and --password=<password> (MYSQL_COMMANDS; "-p password" with a space asks for the password, and -P is the port),
+  // docker, podman, buildah and skopeo login's -p and --password, and sshpass -p. The password must be a credential
+  // literal (isCredentialLiteral), so `curl -u "$USER:$PASS"` and `mysql -p` are kept. The -p of other tools (mkdir -p,
+  // cp -p, docker run -p 8080:80, ssh -p 2222) is never read, since each rule starts at its own command's name.
+  {
+    pattern: new RegExp(
+      `((?<![\\w.-])curl${COMMAND_ARGS}[ \\t]+(?:-[uU][ \\t]*|--(?:proxy-)?user(?:[ \\t]+|=))['"]?[^\\s:'"]+:)(${CREDENTIAL_CHARS})`,
+      "g",
+    ),
+    accepts: isCredentialLiteral,
+  },
+  {
+    pattern: new RegExp(`((?<![\\w.-])(?:${MYSQL_COMMANDS})${COMMAND_ARGS}[ \\t]+(?:-p|--password=)['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
+  {
+    pattern: new RegExp(
+      `((?<![\\w.-])(?:docker|podman|buildah|skopeo)[ \\t]+login${COMMAND_ARGS}[ \\t]+(?:-p[ \\t]*|--password(?:[ \\t]+|=))['"]?)(${CREDENTIAL_CHARS})`,
+      "g",
+    ),
+    accepts: isCredentialLiteral,
+  },
+  {
+    pattern: new RegExp(`((?<![\\w.-])sshpass${SSHPASS_OPTIONS}[ \\t]+-p[ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
   },
   // A token in a known format (TOKEN_SHAPES). It must start a run of letters, digits, "_" and "-". The whole token
   // is the secret, unless it is a PLACEHOLDER such as a GitHub prefix followed by x's.
@@ -698,8 +745,9 @@ function redactMatches(text: string, rule: ValueRule): string {
 /**
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
  * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a secret
- * connection string part or command line option, a token in a known format, a private key, a secret JSON field, a
- * secret assignment or config line, or a webhook URL.
+ * connection string part or command line option, a password given to curl, a MySQL tool, a registry login or
+ * sshpass, a token in a known format, a private key, a secret JSON field, a secret assignment or config line, or a
+ * webhook URL.
  * Placeholders and code are not secrets (see looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
@@ -792,14 +840,33 @@ function holdsKeyFingerprints(name: string, value: string): boolean {
   return KEY_FINGERPRINT_NAMES.test(name) && FINGERPRINTS.test(value.trim());
 }
 
+/** The most letters a plain word has (isPlainWord). Few words are longer; a longer run of letters is more likely a passphrase. */
+const MAX_WORD_LENGTH = 20;
+/** Letters only, with nothing around them. */
+const LETTERS_ONLY = /^[A-Za-z]+$/;
+
+/**
+ * True when a value is one plain word: MAX_WORD_LENGTH letters or fewer, and no digit or mix of small and capital
+ * letters that looksLikeCredential would take for a credential. So development, production, localhost, postgres,
+ * mysecretpassword, Analytics and PRODUCTION are plain words, and Dev2026, hunter2hunter2 and xKq.. are not. A secret
+ * variable set to one is a test or default value, or a setting in the wrong place (SESSION_SECRET=development in test
+ * CI), and redacting it would rewrite that word in ordinary text everywhere ("in development mode"). Generated
+ * secrets have digits or mixed case, so they are still redacted.
+ */
+function isPlainWord(value: string): boolean {
+  return value.length <= MAX_WORD_LENGTH && LETTERS_ONLY.test(value) && !looksLikeCredential(value);
+}
+
 /**
  * True when a variable's whole value is a secret: its name matches the secret name rules and is not a setting, and
- * (when the value is given) it is not the path in a credential file variable (holdsCredentialFilePath) or a list of
- * public key fingerprints (holdsKeyFingerprints).
+ * (when the value is given) it is not the path in a credential file variable (holdsCredentialFilePath), a list of
+ * public key fingerprints (holdsKeyFingerprints) or one plain word (isPlainWord, after the spaces around it are
+ * taken off). Such a variable is still hidden from the agent.
  */
 function redactsWholeValue(name: string, value?: string): boolean {
   if (!isSecretName(name) || isSecretNamedSetting(name)) return false;
-  return value === undefined || !(holdsCredentialFilePath(name, value) || holdsKeyFingerprints(name, value));
+  if (value === undefined) return true;
+  return !(holdsCredentialFilePath(name, value) || holdsKeyFingerprints(name, value) || isPlainWord(value.trim()));
 }
 
 /** True for settings and key agent sockets that are hidden from the agent but whose values are not redacted. */
@@ -859,29 +926,19 @@ export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly 
 }
 
 /**
- * Published default passwords that are also ordinary words, so redacting them would rewrite ordinary text ("Use the
- * postgres image" would become "Use the *** image"). GitHub's docs set POSTGRES_PASSWORD to "postgres" for a service
- * container, and the postgres image's docs use "mysecretpassword". A variable set to one is still hidden from the
- * agent, but its whole value is not redacted, as it is public.
- */
-const PUBLIC_DEFAULT_PASSWORDS: ReadonlySet<string> = new Set(["postgres", "password", "changeme", "mysecretpassword"]);
-
-/**
  * Values to redact (each at least MIN_SECRET_LENGTH characters), longest first, without duplicates: the whole value
  * of every variable with a secret name, and that value without the spaces and line breaks around it, as an agent
  * that reads a secret with a trailing newline prints it trimmed. Not when the name is a setting
- * (isSecretNamedSetting), the value is the path in a credential file variable (holdsCredentialFilePath) or the value
- * is one of PUBLIC_DEFAULT_PASSWORDS. And the secret part of every value rule match in any variable (also
- * percent-decoded). These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key
+ * (isSecretNamedSetting), the value is the path in a credential file variable (holdsCredentialFilePath), a list of
+ * key fingerprints (holdsKeyFingerprints) or one plain word (isPlainWord: "postgres" in "Use the postgres image").
+ * And the secret part of every value rule match in any variable (also percent-decoded). These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key
  * agent sockets and file commands, and less the whole values of secret-named settings, none of which are secrets.
  */
 export function secretValues(env: Record<string, string | undefined>): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const trimmed = value.trim();
-    const whole = redactsWholeValue(name, value) && !PUBLIC_DEFAULT_PASSWORDS.has(trimmed);
-    const found = whole ? [value, trimmed, ...secretParts(value)] : secretParts(value);
+    const found = redactsWholeValue(name, value) ? [value, value.trim(), ...secretParts(value)] : secretParts(value);
     for (const v of found) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
   }
   return [...values].sort((a, b) => b.length - a.length);
@@ -899,10 +956,11 @@ function decodePercent(text: string): string {
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
  * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
  * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
- * Basic credential, the value of a secret connection string part or command line option, a token in a known format,
- * the body of a private key, a secret JSON field, the value of a secret
- * assignment or config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too. A
- * placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is kept.
+ * Basic credential, the value of a secret connection string part or command line option, a password on a command
+ * line, a token in a known format, the body of a private key, a secret JSON field, the value of a secret assignment or
+ * config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the
+ * environment, is hidden too. A placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is
+ * kept.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
@@ -949,8 +1007,8 @@ function redactKeys(keys: readonly string[], secrets: readonly string[]): string
  * names that come from the suite file and the runner, not the agent. These are the suite name, case ids, check ids
  * and kinds, and the trace paths the suite gives (its `traces:` paths) or the runner makes (the per-attempt trace
  * folder, named after the case id). Redacting them would gain nothing and would break them: with DB_PASSWORD set to
- * "analytics", a suite named "analytics-helper" would be stored as "***-helper", which no longer matches its suite
- * file, so rejudge would refuse the run. Outputs, inputs, messages, details and every other string are redacted.
+ * "analytics42", a suite named "analytics42-helper" would be stored as "***-helper", which no longer matches its
+ * suite file, so rejudge would refuse the run. Outputs, inputs, messages, details and every other string are redacted.
  * So are the names of the files the agent wrote in its per-attempt trace folder (redactTracePath), since the agent
  * chose them. If that changes a name, rejudge cannot find the file, and the attempt's trajectory checks become errors.
  */
