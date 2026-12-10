@@ -7,7 +7,7 @@
 import { summariseRetrieval } from "../assertions/retrieval.ts";
 import { addUsage, caseReliability, suiteReliability } from "../reliability/index.ts";
 import { attemptScore } from "../runner.ts";
-import { formatScoreAndThreshold, summarise } from "../score.ts";
+import { formatScoreAndThreshold, noScoreReason, summarise } from "../score.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, ScoreSummary, Usage } from "../types.ts";
 
 /** What decides whether a run passes. */
@@ -19,7 +19,7 @@ export interface Gates {
 /** Why a run fails, worded as runSuite words it. Empty when it passes. */
 export function failureReasonsFor(summary: ScoreSummary, gates: Gates, judge: Judge | undefined): string[] {
   const reasons: string[] = [];
-  if (summary.overall === null) reasons.push("no checks ran, so there is no score");
+  if (summary.overall === null) reasons.push(noScoreReason(summary));
   else if (summary.overall < gates.threshold) {
     const [score, threshold] = formatScoreAndThreshold(summary.overall, gates.threshold);
     reasons.push(`score ${score} is below the threshold of ${threshold}`);

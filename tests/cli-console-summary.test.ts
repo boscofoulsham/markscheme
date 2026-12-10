@@ -82,3 +82,13 @@ describe("rejudge with no rubric checks", () => {
     expect(t.out()).not.toContain("0 rubric checks");
   });
 });
+
+describe("a suite whose checks all have weight 0", () => {
+  it("says so in run and in rejudge, not that no checks ran", async () => {
+    const t = setup(`name: w0\nthreshold: 0.5\nrun:\n  command: echo hi\ncases:\n  - id: c1\n    assert:\n      - { type: contains, value: hi, weight: 0 }\n`);
+    await main(["run", "--defer-judge", "--out", "eval"], t.io);
+    await main(["rejudge", "--results", "eval/results.json", "--out", "judged"], t.io);
+    expect(t.out().match(/every check that ran has weight 0, so there is no score/g)?.length).toBe(2);
+    expect(t.out()).not.toContain("no checks ran");
+  });
+});
