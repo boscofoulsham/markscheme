@@ -156,7 +156,7 @@ describe("fully skipped cases", () => {
     const cand = honest([...ids(4).map((id) => theCase(`d${id}`, [contains()])), theCase("j", [rubric("skipped")])]);
     const r = comparison(base, cand);
     expect(r.counts).toMatchObject({ unscored: 1, same: 4 });
-    expect(r.warnings).toContain("1 case was not scored in the candidate (all checks skipped, for example no judge key); it is left out of every test");
+    expect(r.warnings).toContain("1 case was not scored in the candidate (all its checks were skipped); it is left out of every test");
     expect(r.skippedJudged).toEqual({ candidate: { cases: ["j"], checks: 1 }, baseline: { cases: [], checks: 0 }, leftOut: 1 });
     expect(gate("significant", r).failed).toBe(true);
     expect(gate("significant", r, { allowMissing: false, allowSkipped: true }).failed).toBe(false);

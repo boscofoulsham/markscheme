@@ -17,8 +17,8 @@ export const ATTEMPT_PASS_RATE = 0.5;
 export const MIN_CHANGED_CASES = 5;
 
 /**
- * "unscored": in both runs, but with no score over the checks compared in at least one of them (no check ran, or a
- * judging gap left no check that is not judged), so the case is left out of every test.
+ * "unscored": in both runs, but with no score over the checks compared in at least one of them (see NoScoreCause), so
+ * the case is left out of every test.
  */
 export type Change = "fixed" | "regressed" | "improved" | "worsened" | "same" | "unscored" | "added" | "removed";
 export type Verdict = "regression" | "improvement" | "no significant change";
@@ -32,6 +32,13 @@ export interface CaseOutcome {
   fromAttempts: boolean;
 }
 
+/**
+ * Why a case has no score in a run, over the checks compared: it has no checks, all its checks were skipped, or its
+ * checks ran but have weight 0 ("ran with weight 0" when the rest were skipped). With attempts, only the first two
+ * apply, as an attempt pass rate does not read weights.
+ */
+export type NoScoreCause = "no checks" | "all skipped" | "weight 0" | "ran with weight 0";
+
 export interface CaseComparison {
   caseId: string;
   /** With a judging gap, the outcomes are those of the case's checks that are not judged, in both runs. */
@@ -40,6 +47,8 @@ export interface CaseComparison {
   change: Change;
   /** Judged checks that one run skipped and the other judged (see skipped.ts), or null when there are none. */
   judgingGap: JudgingGap | null;
+  /** Why the outcome on each side has no score, or null when it has one or the case is not in that run. */
+  noScore: { baseline: NoScoreCause | null; candidate: NoScoreCause | null };
 }
 
 /** The shared cases in which one run skipped judged checks that the other run judged. */
@@ -147,6 +156,53 @@ export function caseOutcome(c: RunCase, judgedLeftOut = false): CaseOutcome {
   return { score, passed: passed === true, fromAttempts: false };
 }
 
+/**
+ * Why the case has no score over the checks compared (see caseOutcome), or null when it has one. With judgedLeftOut,
+ * only its checks that are not judged count, and those are never skipped.
+ */
+export function noScoreCause(c: RunCase, judgedLeftOut = false): NoScoreCause | null {
+  if (caseOutcome(c, judgedLeftOut).score !== null) return null;
+  const checks = judgedLeftOut ? deterministicChecks(c.checks) : c.checks;
+  const ran = checks.filter((k) => k.status !== "skipped").length;
+  if (checks.length === 0) return "no checks";
+  if (ran === 0) return "all skipped";
+  return ran === checks.length ? "weight 0" : "ran with weight 0";
+}
+
+/**
+ * The cause as a clause about one case ("it has no checks") or several ("they have no checks"). With
+ * deterministicOnly, it is about the checks that are not judged, as for a case with a judging gap.
+ */
+export function noScoreClause(cause: NoScoreCause, many: boolean, deterministicOnly = false): string {
+  const checks = deterministicOnly ? "deterministic checks" : "checks";
+  const [it, its, has] = many ? ["they", "their", "have"] : ["it", "its", "has"];
+  const clauses: Record<NoScoreCause, string> = {
+    "no checks": `${it} ${has} no ${checks}`,
+    "all skipped": `all ${its} ${checks} were skipped`,
+    "weight 0": `${its} ${checks} have weight 0`,
+    "ran with weight 0": `${its} ${checks} that ran have weight 0 and the rest were skipped`,
+  };
+  return clauses[cause];
+}
+
+/**
+ * The causes of a group of unscored cases: one clause when they share it ("their checks have weight 0"), otherwise a
+ * count for each ("6 because their checks have weight 0, 2 because they have no checks"), in order of first use.
+ */
+export function noScoreBreakdown(causes: ReadonlyArray<{ cause: NoScoreCause; deterministicOnly: boolean }>): string {
+  const groups = new Map<string, { cause: NoScoreCause; deterministicOnly: boolean; count: number }>();
+  for (const c of causes) {
+    const key = `${c.cause}/${c.deterministicOnly}`;
+    const group = groups.get(key) ?? { ...c, count: 0 };
+    group.count += 1;
+    groups.set(key, group);
+  }
+  const list = [...groups.values()];
+  const [only] = list;
+  if (list.length === 1 && only !== undefined) return noScoreClause(only.cause, causes.length > 1, only.deterministicOnly);
+  return list.map((g) => `${g.count} because ${noScoreClause(g.cause, g.count > 1, g.deterministicOnly)}`).join(", ");
+}
+
 export function classify(baseline: CaseOutcome | null, candidate: CaseOutcome | null): Change {
   if (baseline === null) return "added";
   if (candidate === null) return "removed";
@@ -173,7 +229,8 @@ function matchCases(base: ComparableRun, cand: ComparableRun): CaseComparison[] 
     const gap = b === undefined || c === undefined ? null : judgingGap(b.checks, c.checks);
     const baseline = b === undefined ? null : caseOutcome(b, gap !== null);
     const candidate = c === undefined ? null : caseOutcome(c, gap !== null);
-    return { caseId, baseline, candidate, change: classify(baseline, candidate), judgingGap: gap };
+    const noScore = { baseline: b === undefined ? null : noScoreCause(b, gap !== null), candidate: c === undefined ? null : noScoreCause(c, gap !== null) };
+    return { caseId, baseline, candidate, change: classify(baseline, candidate), judgingGap: gap, noScore };
   });
 }
 
@@ -272,12 +329,19 @@ function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
 }
 
-/** Shared cases in which no check ran in the run on `side`; a judging gap does not change this count. */
+/**
+ * Shared cases with no score over all their checks in the run on `side`, with why; a judging gap does not change
+ * this count.
+ */
 function unscoredWarning(run: ComparableRun, both: readonly CaseComparison[], side: "baseline" | "candidate"): string[] {
   const shared = new Set(both.map((c) => c.caseId));
-  const count = run.cases.filter((c) => shared.has(c.caseId) && caseOutcome(c).score === null).length;
+  const causes = run.cases.flatMap((c) => {
+    const cause = shared.has(c.caseId) ? noScoreCause(c) : null;
+    return cause === null ? [] : [{ cause, deterministicOnly: false }];
+  });
+  const count = causes.length;
   if (count === 0) return [];
-  return [`${count} ${count === 1 ? "case was" : "cases were"} not scored in the ${side} (all checks skipped, for example no judge key); ${count === 1 ? "it is" : "they are"} left out of every test`];
+  return [`${count} ${count === 1 ? "case was" : "cases were"} not scored in the ${side} (${noScoreBreakdown(causes)}); ${count === 1 ? "it is" : "they are"} left out of every test`];
 }
 
 /**
@@ -350,7 +414,10 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
 }
 
 export interface GateOptions {
-  /** When true, baseline cases missing from the candidate do not fail the gate (they still get a warning). */
+  /**
+   * When true, baseline cases missing from the candidate, and shared cases the baseline scored and the candidate did
+   * not, do not fail the gate (they still get a warning).
+   */
   allowMissing: boolean;
   /**
    * When true, judged checks the candidate skipped where the baseline judged them do not fail the gate. Those cases
@@ -407,6 +474,21 @@ function missingReason(result: Comparison): string | null {
 }
 
 /**
+ * Why shared cases that have a score in the baseline and none in the candidate fail the gate, or null when there are
+ * none. Setting a regressed case's checks to weight 0, or removing them, takes it out of every test as surely as
+ * deleting it, so such cases fail the gate as missing ones do. The outcomes are those compared, so a case with a
+ * judging gap counts here only when its deterministic checks lost their score; a gap alone has its own rule
+ * (skippedReason). A case unscored in the baseline and scored in the candidate never counts.
+ */
+function unscoredReason(result: Comparison): string | null {
+  const lost = result.cases.filter((c) => c.noScore.baseline === null && c.baseline !== null && c.noScore.candidate !== null);
+  if (lost.length === 0) return null;
+  const one = lost.length === 1;
+  const causes = lost.map((c) => ({ cause: c.noScore.candidate as NoScoreCause, deterministicOnly: c.judgingGap !== null }));
+  return `${lost.length} ${one ? "case has" : "cases have"} a score in the baseline and none in the candidate (${listedIds(lost.map((c) => c.caseId))}; ${noScoreBreakdown(causes)}), and a case with no score could hide a regression; use --allow-missing if that was on purpose`;
+}
+
+/**
  * Why judged checks the candidate skipped fail the gate, or null when it skipped none that the baseline judged. A
  * judged regression in those cases cannot be seen, so a passing verdict would claim more than compare knows.
  */
@@ -420,7 +502,7 @@ function skippedReason(result: Comparison): string | null {
 /**
  * Whether the policy fails the build, and why. Under significant or any, it also fails when the candidate skipped
  * judged checks that the baseline judged, unless options.allowSkipped is set, and when baseline cases are missing from
- * the candidate, unless options.allowMissing is set. The policy none never fails.
+ * the candidate or have no score in it, unless options.allowMissing is set. The policy none never fails.
  */
 export function gate(policy: FailPolicy, result: Comparison, options: GateOptions = { allowMissing: false }): { failed: boolean; reason: string } {
   if (policy === "none") return { failed: false, reason: "" };
@@ -428,6 +510,7 @@ export function gate(policy: FailPolicy, result: Comparison, options: GateOption
     regressionReason(policy, result),
     options.allowSkipped === true ? null : skippedReason(result),
     options.allowMissing ? null : missingReason(result),
+    options.allowMissing ? null : unscoredReason(result),
   ].filter((r) => r !== null);
   return { failed: reasons.length > 0, reason: reasons.join("; ") };
 }
