@@ -6,7 +6,9 @@
 // span name of a tool call) still counts as a tool call, with a problem naming the operation. Any other span with an
 // unknown operation name is not counted, with a problem too. Some emitters leave the name out or use their own, and
 // ignoring their spans would let tool-not-called and the budgets pass. A tool call whose name cannot be read counts as
-// a call to UNNAMED_TOOL, with a problem naming the span id.
+// a call to UNNAMED_TOOL, with a problem naming the span id. An openai-agents handoff (an OpenInference TOOL span with
+// no tool name) is named by the SDK's default tool name instead, which a model request must confirm (see
+// openAiAgentsHandoff in conventions.ts, and links.ts).
 // A span with no gen_ai.operation.name and no gen_ai tool marks is classified by the Vercel AI SDK, OpenInference and
 // OpenLLMetry conventions (see conventions.ts). So is a span with no gen_ai.operation.name that one of them marks as a
 // tool call, even with gen_ai.tool.name (the traceloop-sdk @tool decorator sets both), with a problem when the two
@@ -34,7 +36,7 @@
 // JSON count as not recorded (see readToolArgs in json.ts).
 
 import type { SpanKind, TraceSpan } from "../types.ts";
-import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, readArgsFrom, unclassifiedEvidence, type ConventionMark, type ToolKeys } from "./conventions.ts";
+import { callClass, conventionMarks, GEN_AI_TOOL_KEYS, kindText, OPENINFERENCE_TOOL_KEYS, openAiAgentsHandoff, readArgsFrom, unclassifiedEvidence, type ConventionMark, type Handoff, type ToolKeys } from "./conventions.ts";
 import { count, describeValue, isoToMs, isRecord, jsonFingerprint, MAX_JSON_DEPTH, nanosToMs, nonEmptyString, readToolName, resultText, tokenCount, TOO_DEEP_MARKER, truncateText, UNNAMED_TOOL, type JsonRecord } from "./json.ts";
 import { requestedToolCalls, type RequestedCall } from "./requests.ts";
 
@@ -48,6 +50,8 @@ export interface ParsedSpan {
   requestedCalls?: RequestedCall[];
   /** Why the tool call's recorded arguments could not be read, so they count as not recorded (see readToolArgs). */
   unreadArgs?: string;
+  /** For an openai-agents handoff, the agent it moved to. Its tool name must be confirmed by a model request (see links.ts). */
+  handoffTo?: string;
 }
 
 /** Longest operation or tool name quoted in a problem. */
@@ -85,6 +89,8 @@ interface SpanClass {
   kind: SpanKind;
   toolName?: string;
   toolKeys?: ToolKeys;
+  /** Set when the tool call is an openai-agents handoff, named by the SDK's default tool name (see conventions.ts). */
+  handoff?: Handoff;
 }
 
 /**
@@ -166,7 +172,20 @@ function classifyByConventions(marks: readonly ConventionMark[], attrs: JsonReco
     if (callClass(m.kind) !== callClass(chosen.kind)) problems.push(`${chosen.by} marks ${kindText(chosen.kind)} but ${m.by} marks ${kindText(m.kind)}, so it was counted as ${kindText(chosen.kind)}`);
   }
   if (chosen.kind !== "tool" || chosen.toolKeys === undefined) return { kind: chosen.kind };
+  const handoff = handoffSpan(marks, attrs, spanName);
+  if (handoff !== undefined) return { kind: "tool", toolName: handoff.toolName, toolKeys: chosen.toolKeys, handoff };
   return { kind: "tool", ...conventionToolName(marks, chosen.toolKeys, attrs, spanId, problems), toolKeys: chosen.toolKeys };
+}
+
+/**
+ * The openai-agents handoff a span records (see openAiAgentsHandoff), when OpenInference is the only convention that
+ * marks it as a tool call and it has no tool name of its own (no tool.name and no gen_ai.tool.name). Else undefined.
+ */
+function handoffSpan(marks: readonly ConventionMark[], attrs: JsonRecord, spanName: string | undefined): Handoff | undefined {
+  const tools = marks.filter((m) => m.kind === "tool");
+  if (tools.length !== 1 || tools[0]?.toolKeys !== OPENINFERENCE_TOOL_KEYS) return undefined;
+  if (isPresent(attrs[OPENINFERENCE_TOOL_KEYS.name]) || isPresent(attrs["gen_ai.tool.name"])) return undefined;
+  return openAiAgentsHandoff(attrs, spanName);
 }
 
 /**
@@ -320,7 +339,7 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   const sourceId = nonEmptyString(raw.span_id ?? raw.spanId) ?? hexId(context.span_id);
   const id = sourceId ?? fallbackSpanId;
   const spanName = nonEmptyString(raw.name);
-  const { kind, toolName, toolKeys } = classifySpan(attrs, spanName, id, problems);
+  const { kind, toolName, toolKeys, handoff } = classifySpan(attrs, spanName, id, problems);
   const name = spanName ?? nonEmptyString(attrs["gen_ai.operation.name"]) ?? "span";
   const span: TraceSpan = {
     id,
@@ -345,6 +364,7 @@ export function spanFromRecord(raw: JsonRecord, fallbackTraceId: string, fallbac
   if (error !== null) span.error = error;
   const parsed: ParsedSpan = { traceId: nonEmptyString(raw.trace_id ?? raw.traceId) ?? hexId(context.trace_id) ?? fallbackTraceId, span, idFromSource: sourceId !== undefined };
   if (tool?.unreadArgs !== undefined) parsed.unreadArgs = tool.unreadArgs;
+  if (handoff !== undefined) parsed.handoffTo = handoff.toAgent;
   const calls = requestedToolCalls(attrs, problems);
   if (calls.length > 0) parsed.requestedCalls = calls;
   return parsed;

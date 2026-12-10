@@ -195,11 +195,11 @@ describe("matching by name and order", () => {
     expect((await check(lines)).errors).toEqual([]);
   });
 
-  it("keeps matching calls from earlier turns by id only", async () => {
+  it("does not match a call with no id from an earlier turn to a tool span when no earlier response asked for it", async () => {
     const history = span("s3", "chat", { "gen_ai.operation.name": "chat", "gen_ai.input.messages": JSON.stringify([{ role: "assistant", parts: [{ type: "tool_call", name: "cancel_order" }] }]) }, 2);
     const { errors } = await check([GEN_AI_TOOL("s2", 1), history]);
     expect(errors).toEqual([
-      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with no id, which no tool span can match, since a call from an earlier turn is matched by id only, so it was not counted as a tool call',
+      't.jsonl: span "s3" repeats a call to "cancel_order" in gen_ai.input.messages with no id, but no model response asks for "cancel_order" in other spans of the same trace that started no later, so it matches no call that was read',
     ]);
   });
 
@@ -212,7 +212,7 @@ describe("matching by name and order", () => {
   });
 
   it(`lists at most ${MAX_LINK_PROBLEMS} unmatched calls from earlier turns, then counts the rest`, () => {
-    const parts = Array.from({ length: MAX_LINK_PROBLEMS + 3 }, () => ({ type: "tool_call", name: "lookup" }));
+    const parts = Array.from({ length: MAX_LINK_PROBLEMS + 3 }, (_, i) => ({ type: "tool_call", name: `lookup_${i}` }));
     const line = span("s1", "chat", { "gen_ai.operation.name": "chat", "gen_ai.input.messages": JSON.stringify([{ role: "assistant", parts }]) });
     const { errors } = parseTraceText(line, "t.jsonl");
     expect(errors).toHaveLength(MAX_LINK_PROBLEMS + 1);
