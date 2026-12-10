@@ -169,7 +169,7 @@ cd markscheme
 npm ci
 ```
 
-`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step. Run every command below from this folder.
+`npm ci` installs the two runtime dependencies (`yaml` and `zod`) and the development tools. There is no build step. Run every command below from this folder. To check the install, run `node src/cli.ts --version`: it prints the version number.
 
 ### 3. Score an example agent
 
@@ -193,7 +193,7 @@ markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
 node src/cli.ts run --config examples/agent-suite/markscheme.yml --judge anthropic:claude-haiku-5-5 --require-judge --out .markscheme/require-judge
 ```
 
-With no API key this prints `FAILED` and exits with code 1. It writes to its own folder, so step 3's files stay as they were:
+With no API key this prints `FAILED` and exits with code 1. It writes to its own folder, so step 3's files stay as they were. Stderr also says why: `judge anthropic:claude-haiku-5-5 is not available (ANTHROPIC_API_KEY is not set)`. Stdout shows:
 
 ```text
 markscheme: tickly-assistant: 100% (no judge) (threshold 80%) FAILED
@@ -247,7 +247,7 @@ You should see the output shown in [What it looks like](#what-it-looks-like), fo
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 ```
 
-This prints the table shown above, plus a few more lines: a note on the verdicts it ignored first, which items became few-shot examples, and all four warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
+This prints the table shown above, plus a few more lines: a note on stderr about the verdicts it ignored, which items became few-shot examples, and all four warnings (the example above shows some of them). It writes `.markscheme/calibration.json`. Read [About the example calibration numbers](#about-the-example-calibration-numbers) before you quote it.
 
 ### 7. Compare two runs, and check a trace
 
@@ -301,7 +301,7 @@ The key is read from the environment only. It is never written to results.
 ### Next steps
 
 - Put it in CI for your own agent repo: see [Use it in your own repo](#use-it-in-your-own-repo).
-- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
+- Label your own agent's failures: `node src/cli.ts review .markscheme/results.json` (this needs step 3's results; add `--no-open` on a machine with no browser). It starts a local page and keeps running: open the address it prints, and press Ctrl+C when you are done (a second `review` needs the first stopped, or another `--port`). Your labels are saved to `labels.jsonl` in the current folder, which is created when you save the first one. To look through traces instead, give it a folder of trace files: `node src/cli.ts review examples/traces/otel --no-open`. Then see the [CLI reference](#cli-reference).
 - Check your writing for em dashes, American spellings and unsupported claims: see [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c). Claim checks need a `sources.yml` you write and a judge, and fail without a sources file. To try the style checks alone, run `node src/cli.ts copy README.md --config docs/copy.yml --out .markscheme/copy`, which switches claims off, as this repository's own CI does. For a worked example with a sources file, run `node src/cli.ts copy examples/copy/copy.md --sources examples/copy/sources.yml --config examples/copy/copy.yml --out .markscheme/copy-example`. With no key its 3 judged checks are skipped.
 - Run it on real agent hand-offs: see [docs/loops.md](docs/loops.md).
 - Write test inputs for combinations you have not covered: `node src/cli.ts synth --dimensions examples/synth/dimensions.yml --judge mock:examples/synth/fixture.json --out .markscheme/synth-review.yml` (no key needed with the mock). It writes candidates for you to review, never into your suite: `--force` will not replace a suite or a file of cases. See [docs/synth.md](docs/synth.md).
@@ -581,7 +581,7 @@ Outcome kinds: `accepted`, `bug` (low 0.1, medium 0.25, high 0.5 penalty), `rewo
 markscheme weekly --dir ../my-memory-clone --write-lessons
 ```
 
-By default it reports on the last complete ISO week (Monday to Sunday, UTC); pass `--week 2026-W49` for another week. Lines that are not valid JSON or do not match the schema are listed in the report, not dropped silently. It writes `evals/reports/<week>.md` and, when a pattern appears at least twice and in at least 25% of an agent's handbacks that week, appends a lesson to `topics/agent-lessons.md`. A weekly workflow for a private memory repo is in [`examples/workflows/weekly-report.yml`](examples/workflows/weekly-report.yml).
+By default it reports on the last complete ISO week (Monday to Sunday, UTC); pass `--week 2026-W49` for another week. The fixture in step 8 is dated in 2026-W49, so it needs `--week 2026-W49`. Lines that are not valid JSON or do not match the schema are listed in the report, not dropped silently. It writes `evals/reports/<week>.md` and, when a pattern appears at least twice and in at least 25% of an agent's handbacks that week, appends a lesson to `topics/agent-lessons.md`. A weekly workflow for a private memory repo is in [`examples/workflows/weekly-report.yml`](examples/workflows/weekly-report.yml).
 
 ### Copy and claims (loop c)
 
