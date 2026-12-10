@@ -423,18 +423,35 @@ const CONFIG_SECRET_KEY = new RegExp(`^(?:${CONFIG_SECRET_KEYS})$`, "i");
 const QUOTED_NAME = /([A-Za-z_]\w*)['"]?\s*[=:]\s*['"]$/;
 
 /**
+ * Last words of settings that list things, as Django names them: AUTH_PASSWORD_VALIDATORS, PASSWORD_HASHERS and
+ * SECRET_KEY_FALLBACKS. A quoted string such a name sets is often a class name or a note, so it must look like a
+ * credential (looksLikeCredential) to be a secret. An old key in SECRET_KEY_FALLBACKS has digits, so it still is one.
+ */
+const LIST_SETTING_WORDS = /_(VALIDATORS|HASHERS|FALLBACKS|BACKENDS|CLASSES)$/;
+
+/**
+ * A key in any letter case whose last word is password, passwd or passphrase (db_password, dbPassword,
+ * userpassword), or pwd as the whole key or after "_" (admin_pwd).
+ */
+const PASSWORD_KEY = /(?:password|passwd|passphrase|(?:^|_)pwd)$/i;
+
+/**
  * True when a whole quoted string that a name sets (SECRET_KEY = '...', password: "...", {'token': '...'}) is a
  * secret. A name in capitals whose whole value is a secret (redactsWholeValue: SECRET_KEY, DB_PASSWORD, not TOKEN_URL)
- * makes it one whatever its shape (isQuotedSecret). A key in any other case must be in CONFIG_SECRET_KEYS (password,
- * secret_key) and the string must look like a credential (looksLikeCredential), so a doc example such as
- * password="alice-secret" in a Kafka JAAS line is kept. Either way the secret is the whole string, so a "#" in it does
- * not end it.
+ * makes it one whatever its shape (isQuotedSecret), unless the name ends in a LIST_SETTING_WORDS word. A key in any
+ * other case must be in CONFIG_SECRET_KEYS (password, secret_key) or end in a password word (PASSWORD_KEY:
+ * db_password, dbPassword). Then, as for a list setting, the string must look like a credential (looksLikeCredential),
+ * so a doc example such as password="alice-secret" in a Kafka JAAS line is kept. Either way the secret is the whole
+ * string, so a "#" in it does not end it.
  */
 function isQuotedSecretLiteral(secret: string, before: string): boolean {
   const name = QUOTED_NAME.exec(before)?.[1];
   if (name === undefined) return false;
-  if (CAPITALS_NAME.test(name)) return redactsWholeValue(name, secret) && isQuotedSecret(secret);
-  return CONFIG_SECRET_KEY.test(name) && looksLikeCredential(secret);
+  if (CAPITALS_NAME.test(name)) {
+    if (!redactsWholeValue(name, secret)) return false;
+    return LIST_SETTING_WORDS.test(name) ? looksLikeCredential(secret) : isQuotedSecret(secret);
+  }
+  return (CONFIG_SECRET_KEY.test(name) || PASSWORD_KEY.test(name)) && looksLikeCredential(secret);
 }
 
 /** A value rule for a whole string in `quote` that a name sets (isQuotedSecretLiteral). The string ends at the same quote, on the same line. */
@@ -446,20 +463,67 @@ function quotedLiteralRule(quote: "'" | '"'): ValueRule {
 }
 
 /**
+ * Keys of a JSON field that can name something other than a secret: a bare token (a page cursor such as
+ * "next_page_cursor"), secret ("is-the-sauce") or auth (the name of a login flow such as "oauth2-pkce"). The string
+ * of any other secret field is a secret whatever its shape.
+ */
+const AMBIGUOUS_JSON_KEY = /^(?:token|secret|auth)$/i;
+/** The key of the JSON field that `before` ends with: the key in quotes, ":" and the opening quote. */
+const JSON_KEY = /"(\w+)"\s*:\s*"$/;
+
+/**
+ * True when a value is two or more words joined by "/", "+", ".", "_", "~" or "-" (writtenAsWords), each with a
+ * letter in it: next_page_cursor, is-the-sauce, oauth2-pkce, abc-def-ghi-jkl. A random credential seldom splits into
+ * such words, and "k-0123456789" does not, as "0123456789" has no letter.
+ */
+function isJoinedWords(value: string): boolean {
+  const pieces = value.split(/[/+._~-]/);
+  return pieces.length >= 2 && writtenAsWords(value) && pieces.every((piece) => /[A-Za-z]/.test(piece));
+}
+
+/**
+ * True when the text that an ambiguous name labels (a JSON token, secret or auth field, or an XML <token> or <apiKey>)
+ * is a secret: it would be one under any name (isQuotedSecret), and it is not words joined by "-", "_" or the like
+ * (isJoinedWords). So "abc#def!ghi" and a run of 26 small letters count, and "next_page_cursor" does not.
+ */
+function isLabelledSecret(value: string): boolean {
+  return isQuotedSecret(value) && !isJoinedWords(value);
+}
+
+/**
+ * True when the string of a JSON secret field is a secret: for an AMBIGUOUS_JSON_KEY when isLabelledSecret says so,
+ * and for any other key whatever its shape (isQuotedSecret).
+ */
+function isJsonSecret(secret: string, before: string): boolean {
+  const key = JSON_KEY.exec(before)?.[1] ?? "";
+  return AMBIGUOUS_JSON_KEY.test(key) ? isLabelledSecret(secret) : isQuotedSecret(secret);
+}
+
+/**
  * Elements whose text is a secret, in any letter case and with or without "_" (as the JSON field rule names them):
  * <password> and <passphrase> in Maven's settings.xml, and <secret>, <token>, <apiKey> and the like in other XML
  * config files.
  */
 const XML_SECRET_ELEMENTS = "password|passwd|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|auth_?|id_?)?token|api_?key";
+/**
+ * Elements whose whole text is a secret whatever its shape. The text of the other XML_SECRET_ELEMENTS must pass
+ * isLabelledSecret, since <token> and <apiKey> also hold ordinary text, such as the words of a CoreNLP document.
+ */
+const XML_PASSWORD_ELEMENT = /^(?:password|passwd|passphrase)$/i;
 /** The name of the opening tag that ends `before`, with an optional namespace prefix (<password>, <m:password id="x">). */
-const OPENING_TAG = /<([\w:-]+)[^<>]*>$/;
-/** The name of the closing tag that starts `after` (</password>). */
-const CLOSING_TAG = /^<\/([\w:-]+)\s*>/;
+const OPENING_TAG = /<([\w:-]+)[^<>]*>\s*$/;
+/** The name of the closing tag that starts `after`, perhaps after spaces and line breaks (</password>). */
+const CLOSING_TAG = /^\s*<\/([\w:-]+)\s*>/;
 
-/** True when the text of a secret element is closed by the same element (</password>) and is a secret (isQuotedSecret). */
+/**
+ * True when the text of a secret element is closed by the same element (</password>) and is a secret: whatever its
+ * shape for a password element (XML_PASSWORD_ELEMENT, isQuotedSecret), and when isLabelledSecret says so for any
+ * other. The rule's pattern leaves the spaces and line breaks around the text out of it.
+ */
 function isXmlSecret(secret: string, before: string, after: string): boolean {
   const name = OPENING_TAG.exec(before)?.[1];
-  return name !== undefined && name === CLOSING_TAG.exec(after)?.[1] && isQuotedSecret(secret);
+  if (name === undefined || name !== CLOSING_TAG.exec(after)?.[1]) return false;
+  return XML_PASSWORD_ELEMENT.test(name.replace(/^.*:/, "")) ? isQuotedSecret(secret) : isLabelledSecret(secret);
 }
 
 /**
@@ -671,13 +735,14 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
   // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
   // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
-  // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The whole string is the secret, whatever its shape
-  // (isQuotedSecret), so {"password": "correct-horse-battery-staple"} is redacted, and {"password": "at least 12
-  // characters"}, {"auth": "required"} and {"token": "<your token>"} are kept.
+  // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The whole string is the secret (isJsonSecret).
+  // It counts whatever its shape (isQuotedSecret), so {"password": "correct-horse-battery-staple"} is redacted, and
+  // {"password": "at least 12 characters"} and {"api_key": "<your key>"} are kept. For a bare token, secret or auth
+  // (AMBIGUOUS_JSON_KEY) it must not be joined words (isLabelledSecret), so {"token": "next_page_cursor"} is kept.
   {
     pattern:
       /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
-    accepts: isQuotedSecret,
+    accepts: isJsonSecret,
   },
   // A whole quoted string that a secret name sets, closed by the same quote on the same line (isQuotedSecretLiteral):
   // SECRET_KEY = 'django-insecure-...' in Django settings, export DB_PASSWORD="...", password: '...' and
@@ -685,9 +750,13 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   quotedLiteralRule("'"),
   quotedLiteralRule('"'),
   // The text of an XML element that holds a secret (XML_SECRET_ELEMENTS), up to the closing tag of the same element:
-  // <password>...</password> in Maven's settings.xml. The whole text is the secret, whatever its shape
-  // (isQuotedSecret), so <password>${env.MVN_PASSWORD}</password> is kept.
-  { pattern: new RegExp(`(<(?:[\\w-]+:)?(?:${XML_SECRET_ELEMENTS})(?:\\s[^<>]*)?>)([^<]+)(?=</)`, "gi"), accepts: isXmlSecret },
+  // <password>...</password> in Maven's settings.xml (isXmlSecret). The spaces and line breaks around the text are
+  // kept, and the rest of it is the secret. The text of a password element counts whatever its shape, so
+  // <password>${env.MVN_PASSWORD}</password> is kept and <password>hunter2hunter2</password> is not.
+  {
+    pattern: new RegExp(`(<(?:[\\w-]+:)?(?:${XML_SECRET_ELEMENTS})(?:\\s[^<>]*)?>\\s*)([^<\\s](?:[^<]*[^<\\s])?)(?=\\s*</)`, "gi"),
+    accepts: isXmlSecret,
+  },
   // A URL with a password: scheme://user:password@host. The password stops at the "@" that starts the host (an "@"
   // inside a password must be percent-encoded). The lookbehind makes the match start where the scheme starts.
   { pattern: URL_WITH_PASSWORD, accepts: always },
@@ -844,11 +913,15 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     pattern: new RegExp(`((?:^|[\\s;'"\`(])[A-Z][A-Z0-9_]*\\s*[=:]\\s*['"]?)(${CREDENTIAL_CHARS})`, "g"),
     accepts: assignsCredential,
   },
-  // A config file line whose key holds a secret (CONFIG_SECRET_KEYS), in any letter case: the key starts the line,
-  // after spaces and an optional "- ", then ":" or "=". The value must be a credential literal (isCredentialLiteral),
-  // so `password = hashlib.sha256(raw.encode())` and `token = uuid.uuid4().hex` are kept.
+  // A config file line whose key holds a secret (CONFIG_SECRET_KEYS, or a key that ends in a password word as
+  // PASSWORD_KEY says: db_password, dbPassword, admin_pwd), in any letter case: the key starts the line, after spaces
+  // and an optional "- ", then ":" or "=". The value must be a credential literal (isCredentialLiteral), so
+  // `password = hashlib.sha256(raw.encode())` and `token = uuid.uuid4().hex` are kept.
   {
-    pattern: new RegExp(`(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS})[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "gim"),
+    pattern: new RegExp(
+      `(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS}|\\w*?(?:password|passwd|passphrase)|(?:\\w*_)?pwd)[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`,
+      "gim",
+    ),
     accepts: isCredentialLiteral,
   },
   // A Slack or Discord webhook URL, whose path is the secret.
