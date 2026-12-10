@@ -8,6 +8,7 @@ import type { RubricVerdict } from "../assertions/rubric.ts";
 import { UsageError } from "../errors.ts";
 import { createJudge } from "../judge/index.ts";
 import type { CalibrationReport, CliIo, Judge, LabelRecord, VerdictRecord } from "../types.ts";
+import { isMockJudgeId } from "../score.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { formatReport } from "./format.ts";
 import { readLabelsFile, readRubricFile, readVerdictsFile, type RubricFile } from "./inputs.ts";
@@ -28,7 +29,7 @@ const HELP = `Usage: markscheme calibrate --labels <labels.jsonl> --rubric <rubr
 Measures a judge against human pass/fail labels and writes calibration.json.
 
   --labels <file>       markscheme.label/v1 lines; label null marks an unlabelled item
-  --rubric <file>       one criterion; its trimmed text is hashed so CI can spot changes
+  --rubric <file>       one criterion; its text is hashed (trimmed, with LF line endings) so CI can spot changes
   --judge <spec>        judge the dev, test and unlabelled items live (anthropic:<model>, ...)
   --verdicts <file>     use verdicts recorded elsewhere: {id, verdict: pass | fail | unknown, reason?, judge?}
   --out <file>          where to write the report (default ${DEFAULT_OUT})
@@ -185,17 +186,27 @@ function buildJudge(spec: string, io: CliIo): Judge {
   }
   if (!judge.available()) {
     throw new UsageError(
-      `judge ${judge.id} is not available (check its API key). Calibration needs a judge or recorded verdicts: fix the judge, or pass --verdicts <verdicts.jsonl>`,
+      `judge ${judge.id} is not available (${judgeSetupHint(judge.id)}). Calibration needs a judge or recorded verdicts: fix the judge, or pass --verdicts <verdicts.jsonl>`,
     );
   }
   return judge;
+}
+
+/** What to set up for a judge that is not available, named by its provider. */
+function judgeSetupHint(id: string): string {
+  if (id.startsWith("anthropic:")) return "set ANTHROPIC_API_KEY";
+  if (id.startsWith("openai-compatible:")) return "set OPENAI_API_KEY";
+  if (id.startsWith("claude-cli")) return "install the claude CLI and sign in";
+  return "check its API key";
 }
 
 async function fromLiveJudge(spec: string, io: CliIo, rubric: RubricFile, plan: CalibrationPlan): Promise<Judged | { failed: string }> {
   const judge = buildJudge(spec, io);
   const result = await judgeItems(judge, { id: rubric.id, text: rubric.text, fewShot: plan.fewShot }, itemsToJudge(plan));
   if (!result.ok) return { failed: result.message };
-  return { verdicts: result.verdicts, judge: { id: judge.id, source: "live" }, notes: [] };
+  // A mock judge answers from a fixture file, which can hold the labels themselves, so its report says so.
+  const source = isMockJudgeId(judge.id) ? "mock" : "live";
+  return { verdicts: result.verdicts, judge: { id: judge.id, source }, notes: [] };
 }
 
 export async function cmdCalibrate(args: string[], io: CliIo): Promise<number> {

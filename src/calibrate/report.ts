@@ -200,6 +200,9 @@ export function buildReport(plan: CalibrationPlan, verdicts: Verdicts, meta: Rep
   if (meta.judge.source === "verdicts-file") {
     warnings.push("verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends");
   }
+  if (meta.judge.source === "mock") {
+    warnings.push("the judge is a mock: its verdicts come from a fixture file, not a model, so this report measures the fixture, and the CI gate refuses it unless allow_recorded is set");
+  }
   return {
     schema: CALIBRATION_SCHEMA,
     createdAt: meta.createdAt,

@@ -92,10 +92,10 @@ describe("action.yml modes", () => {
     expect(stdout).toContain("::warning::judge and require-judge are ignored with defer-judge");
   });
 
-  it("mode rejudge calls markscheme rejudge on .markscheme/results.json, never run, and ignores repeat and defer-judge", () => {
+  it("mode rejudge calls markscheme rejudge on .markscheme/results.json, never run, passes repeat on and ignores defer-judge", () => {
     const { args, stdout } = runStep({ MS_MODE: "rejudge", MS_JUDGE: "anthropic:claude-haiku-5-5", MS_REQUIRE_JUDGE: "true", MS_REPEAT: "3", MS_DEFER_JUDGE: "true" });
-    expect(args).toBe("rejudge --results .markscheme/results.json --config markscheme.yml --out .markscheme --judge anthropic:claude-haiku-5-5 --require-judge");
-    expect(stdout).toContain("::warning::repeat is ignored in mode rejudge");
+    expect(args).toBe("rejudge --results .markscheme/results.json --config markscheme.yml --out .markscheme --repeat 3 --judge anthropic:claude-haiku-5-5 --require-judge");
+    expect(stdout).not.toContain("::warning::");
   });
 
   it("publishes in mode publish, or with publish-badge, and only on a push to the default branch", () => {
@@ -106,6 +106,12 @@ describe("action.yml modes", () => {
     expect(publish.if).toContain("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
     expect(publish.run).toContain('bash "$GITHUB_ACTION_PATH/scripts/publish-badge.sh"');
     expect(publish.run).not.toContain("git ");
+  });
+
+  it("in mode rejudge, does not publish when rejudge refused its arguments or results (exit code 2)", () => {
+    const publish = step("Publish badge");
+    expect(publish.if).toContain("inputs.mode == 'rejudge' && inputs.publish-badge == 'true' && steps.run.outputs.exit-code != '2'");
+    expect(step("Run suite").id).toBe("run");
   });
 
   /** Runs the "Publish badge" script with a stand-in publish-badge.sh that prints the files it was given. */
@@ -304,5 +310,36 @@ describe("shell in the action and workflows", () => {
       }
     }
     expect(blocks).toBeGreaterThan(10);
+  });
+});
+
+describe("action.yml third-party actions", () => {
+  it("are pinned by commit, and the results upload overwrites an artefact of the same name", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync("action.yml", "utf8");
+    const uses = [...text.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const u of uses) expect(u).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+    expect(text).toMatch(/upload-artifact@[0-9a-f]{40}\n\s+with:\n\s+name: \$\{\{ inputs\.artifact-name \}\}\n\s+overwrite: true/);
+  });
+});
+
+describe("workflows and templates pin third-party actions by commit", () => {
+  it("every uses: line names a 40-hex commit, except the action itself", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const files = [
+      ...readdirSync(".github/workflows").map((f) => `.github/workflows/${f}`),
+      ...readdirSync("examples/workflows").map((f) => `examples/workflows/${f}`),
+      "docs/private-repo-copy-check.md",
+    ].filter((f) => /\.(ya?ml|md)$/.test(f));
+    const loose: string[] = [];
+    for (const f of files) {
+      for (const m of readFileSync(f, "utf8").matchAll(/uses:\s*(\S+)/g)) {
+        const ref = m[1]!;
+        if (ref.startsWith("./") || ref.startsWith("boscofoulsham/markscheme@")) continue;
+        if (!/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/.test(ref)) loose.push(`${f}: ${ref}`);
+      }
+    }
+    expect(loose).toEqual([]);
   });
 });

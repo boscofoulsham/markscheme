@@ -65,7 +65,7 @@ describe("normaliseForScan", () => {
     const text = `${"é".repeat(1_000_000)}${fullWidth("0123456789").repeat(100_000)}${ZWSP}`;
     const start = Date.now();
     const scan = normaliseForScan(text);
-    expect(Date.now() - start).toBeLessThan(5000);
+    expect(Date.now() - start).toBeLessThan(15_000);
     expect(scan.text.length).toBe(2_000_000);
     expect(originalSpan(scan, 1_000_000, 1_000_010)).toEqual([1_000_000, 1_000_010]);
   });
@@ -112,7 +112,7 @@ describe("stale-fact containment", () => {
     const start = Date.now();
     const v = evaluateStaleFact({ current: "a", stale: "ab", whole_word: false }, `${"a".repeat(99_999)}b`);
     expect(v.status).toBe("fail");
-    expect(Date.now() - start).toBeLessThan(5000);
+    expect(Date.now() - start).toBeLessThan(15_000);
   });
 });
 

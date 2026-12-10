@@ -206,10 +206,11 @@ describe("rejudge accepts results that cover the suite", () => {
     const dir = project(REPEATED);
     await deferredRun(dir, ["--repeat", "2"]);
     expect(readRun(dir).repeatOverride).toBe(2);
-    const { code, out } = await rejudge(dir);
+    const { code, out } = await rejudge(dir, ["--repeat", "2"]);
     expect(code).toBe(0);
     expect(out).toContain("judged 4 rubric checks again");
     expect(readRun(dir, "judged/results.json").cases.map((c) => c.attempts?.length)).toEqual([2, 2]);
+    expect(readRun(dir, "judged/results.json").repeatOverride).toBe(2);
   });
 
   it("the same number of attempts deleted from every case is refused", async () => {
@@ -226,21 +227,21 @@ describe("rejudge accepts results that cover the suite", () => {
     expect(err).toContain("has 2 attempts in the results, but the suite file runs it 3 times");
   });
 
-  it("a forged repeatOverride must still match every case's attempts", async () => {
+  it("a forged repeatOverride that does not match rejudge's --repeat is refused", async () => {
     const dir = project(REPEATED);
     await deferredRun(dir, ["--repeat", "2"]);
     tamper(dir, (run) => {
       run.repeatOverride = 7;
     });
-    const { code, err } = await rejudge(dir);
+    const { code, err } = await rejudge(dir, ["--repeat", "2"]);
     expect(code).toBe(2);
-    expect(err).toContain("but the run's --repeat 7 runs it 7 times");
+    expect(err).toContain("results.json says the run used --repeat 7, but rejudge was given --repeat 2");
   });
 
   it("a run with --repeat 1 on a repeated suite", async () => {
     const dir = project(REPEATED);
     await deferredRun(dir, ["--repeat", "1"]);
-    const { code, out } = await rejudge(dir);
+    const { code, out } = await rejudge(dir, ["--repeat", "1"]);
     expect(code).toBe(0);
     expect(out).toContain("judged 2 rubric checks again");
   });

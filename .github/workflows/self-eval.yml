@@ -15,11 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # "true" once markscheme has written the results (judge-skipped is set only then), even when the suite then
+    # fails. "false" if it stopped early, for example on a config error, so there is nothing to publish.
+    outputs:
+      results-written: ${{ steps.eval.outputs.judge-skipped != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./
+      - id: eval
+        uses: ./
         with:
           working-directory: evals/self
           publish-badge: "false"
@@ -27,16 +32,17 @@ jobs:
 
   publish:
     needs: eval
-    # Publish a failing score too, so the badge never shows a stale pass.
-    if: ${{ !cancelled() }}
+    # Publish a failing score too, so the badge never shows a stale pass. Never when the eval job stopped before
+    # markscheme wrote its results: then there is nothing to publish, and the badge keeps its last value.
+    if: ${{ !cancelled() && needs.eval.outputs.results-written == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-self-eval
           path: .markscheme
@@ -44,6 +50,7 @@ jobs:
         with:
           mode: publish
           badge-branch: badges
-          # markscheme's own report, served by GitHub Pages from the badges branch. Safe: the suite runs only
+          # markscheme's own report, pushed to the badges branch as index.html so GitHub Pages can serve it once
+          # Pages is switched on for that branch in the repository settings. Safe: the suite runs only
           # markscheme's own examples, so the report holds no private data.
           publish-report: "true"

@@ -8,7 +8,7 @@ Thanks for taking an interest. markscheme is deliberately small, so the bar for 
 git clone https://github.com/boscofoulsham/markscheme.git
 cd markscheme
 npm ci
-npm run check   # typecheck, lint and tests
+npm run check   # typecheck, lint and tests (about 2 minutes)
 ```
 
 You need Node 22.18 or newer. The CLI is TypeScript run directly with Node's native type stripping, so there is no build step. That means only erasable syntax: no `enum`, no parameter properties, no `namespace`, and imports use the `.ts` extension.

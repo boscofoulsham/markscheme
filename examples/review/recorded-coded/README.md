@@ -1,6 +1,6 @@
 # Recorded axial coding on hand-coded notes
 
-`labels-coded.jsonl` holds 20 fictional failure notes for the Tickly to-do app, each with a failure mode set by hand by the author (not by independent reviewers). The notes are written so that matching words is not enough: they paraphrase, mix the critique and notes fields, and two of the modes share words such as "menu" and "settings".
+`labels-coded.jsonl` holds 24 fictional labels for the Tickly to-do app, 20 of them failure notes, each with a failure mode set by hand by the author (not by independent reviewers). The notes are written so that matching words is not enough: they paraphrase, mix the critique and notes fields, and two of the modes share words such as "menu" and "settings".
 
 The answer in `answer.json` came from Claude Haiku 5.5 on 9 December 2026, in a fresh agent session. The session was told to read `prompt.txt` and answer it as the model it addresses would. It saved only the JSON answer, and saw no other file. The prompt holds the notes only, never the hand-set modes.
 

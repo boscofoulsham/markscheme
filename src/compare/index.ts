@@ -1,5 +1,8 @@
 // markscheme compare <baseline.json> <candidate.json>: per-case diff, a sign-flip test on case scores for the verdict,
-// McNemar on pass or fail and a bootstrap interval for information, and an optional gate.
+// McNemar on pass or fail and a bootstrap interval for information, and an optional gate. Under the gate, baseline
+// cases missing from the candidate, and shared cases with a score in the baseline and none in the candidate, fail it
+// unless --allow-missing is given. Judged checks the candidate skipped where the baseline judged them fail it unless
+// --allow-skipped is given.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -8,7 +11,7 @@ import type { CliIo } from "../types.ts";
 import { compareRuns, gate } from "./analyse.ts";
 import type { FailPolicy } from "./analyse.ts";
 import { loadRun } from "./load.ts";
-import { renderMarkdown, toJson } from "./render.ts";
+import { renderMarkdown, skippedWarnings, toJson } from "./render.ts";
 
 const POLICIES: readonly FailPolicy[] = ["none", "significant", "any"];
 const MAX_ITERATIONS = 200_000;
@@ -35,6 +38,8 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
       json: { type: "boolean", default: false },
       iterations: { type: "string", default: "5000" },
       seed: { type: "string", default: "1" },
+      "allow-missing": { type: "boolean", default: false },
+      "allow-skipped": { type: "boolean", default: false },
     },
     strict: true,
     allowPositionals: true,
@@ -50,7 +55,9 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
   const candidate = loadRun(resolve(io.cwd, candidateFile), "candidate");
   const options = { alpha, iterations, seed };
   const result = compareRuns(baseline, candidate, options);
-  const verdictGate = gate(policy, result);
+  const allowMissing = values["allow-missing"];
+  const allowSkipped = values["allow-skipped"];
+  const verdictGate = gate(policy, result, { allowMissing, allowSkipped });
 
   const markdown = renderMarkdown(result, baseline.cases.length, candidate.cases.length);
   if (values.markdown !== undefined) {
@@ -62,11 +69,12 @@ export async function cmdCompare(args: string[], io: CliIo): Promise<number> {
   if (stepSummary) appendFileSync(stepSummary, `${markdown}\n`);
 
   if (values.json) {
-    const json = toJson(result, { baselineFile, candidateFile, baselineTotal: baseline.cases.length, candidateTotal: candidate.cases.length, options, policy, gate: verdictGate });
+    const json = toJson(result, { baselineFile, candidateFile, baselineTotal: baseline.cases.length, candidateTotal: candidate.cases.length, options, policy, allowMissing, allowSkipped, gate: verdictGate });
     io.stdout(`${JSON.stringify(json, null, 2)}\n`);
   } else {
     io.stdout(markdown);
   }
+  for (const line of skippedWarnings(result, policy !== "none" && !allowSkipped)) io.stderr(`markscheme: warning: ${line}\n`);
   if (verdictGate.failed) {
     io.stderr(`markscheme: failing because of --fail-on-regression ${policy}: ${verdictGate.reason}\n`);
     return 1;

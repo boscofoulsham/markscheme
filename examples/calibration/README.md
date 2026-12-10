@@ -35,7 +35,7 @@ About 45% of the items have a defect. Some defects are obvious and some are smal
 | `verdicts-partial.jsonl` | Judge verdicts recorded with `rubric-partial.md`. 45 pass, 115 fail. |
 | `calibration-partial.json` | The report for `rubric-partial.md` and `verdicts-partial.jsonl`. |
 | `recording/` | The prompt each judge session received and the list of item ids in each batch. |
-| `gated.yml` | A suite that shows the CI gate refusing both reports. |
+| `gated.yml` | A suite that shows the CI gate refusing a calibration made with a different judge, and a rubric with no calibration. To see the gate refuse a report on its numbers, run `node scripts/gate-check.ts` on `calibration-ungrounded.json` (no better than chance) or on `calibration-partial.json` with `--min-tpr 0.8` (TPR 0.50 is under the minimum). |
 
 ## Where the verdicts came from
 
@@ -72,13 +72,20 @@ It does not show how well a live API judge would do. A perfect score on 40 items
 ## See the gate refuse a judge
 
 ```sh
-node src/cli.ts run --config examples/calibration/gated.yml
+node src/cli.ts run --config examples/calibration/gated.yml --out .markscheme/gated
 ```
 
 Exit code 1 is expected. The suite has two cases with a judged check each, and `judge.require_calibration` asks for a TPR and TNR of at least 0.8:
 
-- `bin-retention` uses `rubric.md`. Its report is stale for this run, because it was made with a different judge than the `mock` judge in the suite. The check is an error that says so. Run the suite with the judge whose id `calibration.json` records and the check runs, with the calibrated prompt.
-- `export-format` uses `rubric-ungrounded.md`, which has no report in the `calibration.json` the suite points at, so the check is an error that says "no calibration for this rubric". Its own report is `calibration-ungrounded.json`. Point `judge.calibration` at a directory that holds both reports, and run the suite with the judge whose id that report records, and the check is refused with "calibration below threshold: test TPR 0.00 is under 0.80".
+- `bin-retention` uses `rubric.md`. Its report is stale for this run, because it was made with a different judge than the `mock` judge in the suite. The check is an error that says so. With the judge whose id `calibration.json` records, the check would run with the calibrated prompt. That judge was an agent session, so you cannot re-run it here.
+- `export-format` uses `rubric-ungrounded.md`, which has no report in the `calibration.json` the suite points at, so the check is an error that says "no calibration for this rubric". Its own report is `calibration-ungrounded.json`. With a directory that holds both reports and the judge that report records, the gate would refuse it as no better than chance. You can see both refusals on the numbers without that judge:
+
+```sh
+node scripts/gate-check.ts examples/calibration/calibration-ungrounded.json examples/calibration/rubric-ungrounded.md
+node scripts/gate-check.ts examples/calibration/calibration-partial.json examples/calibration/rubric-partial.md --min-tpr 0.8
+```
+
+Each prints `refused:` and the reason, and exits with code 1.
 
 The deterministic checks pass, which shows that the judged errors are what fail the run.
 
@@ -89,21 +96,24 @@ From the repository root, with the recorded verdicts:
 ```sh
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out .markscheme/calibration.json
 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out .markscheme/calibration-ungrounded.json
+node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out .markscheme/calibration-partial.json
 ```
 
-To regenerate the committed files byte for byte, as the `reproducible-examples` job in `.github/workflows/ci.yml` does, run these from the repository root. `SOURCE_DATE_EPOCH` fixes the `createdAt` time in the reports (1796817600 is 2026-12-09 12:00:00 UTC):
+The third is the run that tests the correction: the judge passes 0.32, corrected to 0.63 (0.37 to 1.00).
+
+To regenerate the committed files byte for byte, as the `reproducible-examples` job in `.github/workflows/ci.yml` does, run these from the repository root. `SOURCE_DATE_EPOCH`, set for each command only, fixes the `createdAt` time in the reports (1796817600 is 2026-12-09 12:00:00 UTC):
 
 ```sh
 node examples/calibration/generate.mjs
-export SOURCE_DATE_EPOCH=1796817600
-node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
-node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric.md --verdicts examples/calibration/verdicts.jsonl --out examples/calibration/calibration.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-ungrounded.md --verdicts examples/calibration/verdicts-ungrounded.jsonl --out examples/calibration/calibration-ungrounded.json
+SOURCE_DATE_EPOCH=1796817600 node src/cli.ts calibrate --labels examples/calibration/labels.jsonl --rubric examples/calibration/rubric-partial.md --verdicts examples/calibration/verdicts-partial.jsonl --out examples/calibration/calibration-partial.json
 git diff --exit-code -- examples/
 ```
 
 ## Re-run with a live judge
 
-With an API key:
+With no key, use the recorded runs above. With an API key:
 
 ```sh
 export ANTHROPIC_API_KEY=YOUR-API-KEY

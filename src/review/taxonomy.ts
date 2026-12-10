@@ -204,7 +204,8 @@ export function renderTaxonomy(t: Taxonomy): string {
   lines.push(`Failure modes from ${t.failures} failed item${t.failures === 1 ? "" : "s"}.`);
   lines.push("This is a keyword grouping to speed up axial coding. It is not a substitute for reading the traces:", "check each group before you trust its name.", "");
   const row = (name: string, count: number, share: number, examples: TaxonomyExample[], tag: string): void => {
-    lines.push(`${name}${tag}: ${count} (${(share * 100).toFixed(0)}%)`);
+    const shown = examples.length < count ? `, ${examples.length} shown` : "";
+    lines.push(`${name}${tag}: ${count} (${(share * 100).toFixed(0)}%${shown})`);
     for (const e of examples) lines.push(`    ${e.id}: ${e.excerpt}`);
   };
   for (const m of t.modes) row(m.name, m.count, m.share, m.examples, m.source === "hand" ? " [assigned by hand]" : "");

@@ -116,7 +116,7 @@ describe("item 4: results.json never holds an absolute trace path", () => {
     expect(JSON.stringify(run)).not.toContain(outDir);
   });
 
-  it("stores a configured trace outside both folders by file name only, in results and in error messages", async () => {
+  it("stores a configured trace outside both folders as its traces: entry and file name, in results and in error messages", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ms-tp-suite-"));
     const outDir = mkdtempSync(join(tmpdir(), "ms-tp-out-"));
     const elsewhere = mkdtempSync(join(tmpdir(), "ms-tp-elsewhere-"));
@@ -129,8 +129,8 @@ describe("item 4: results.json never holds an absolute trace path", () => {
       ],
     });
     const run = await runSuite(config, { cwd, outDir });
-    expect(run.cases[0]?.traceFiles).toEqual([`kept.jsonl ${OUTSIDE_FOLDERS_NOTE}`]);
-    expect(run.cases[1]?.checks[0]?.message).toContain(`missing.jsonl ${OUTSIDE_FOLDERS_NOTE}: trace path not found`);
+    expect(run.cases[0]?.traceFiles).toEqual(["[suite traces: entry 1] kept.jsonl"]);
+    expect(run.cases[1]?.checks[0]?.message).toContain("[suite traces: entry 1] missing.jsonl: trace path not found");
     expect(JSON.stringify(run)).not.toContain(elsewhere);
   });
 
@@ -212,10 +212,10 @@ describe("item 6: compare explains the attempt rule and shows pass^k", () => {
       schema: "markscheme.run/v1",
       suite: "s",
       judge: { id: null },
-      summary: { overall: 0.8, judgeSkipped: 0 },
+      summary: { overall: passes.reduce((sum, p) => sum + p, 0) / (3 * passes.length), judgeSkipped: 0 },
       cases: passes.map((p, i) => ({
         caseId: `c${i}`,
-        checks: [{ status: "pass", score: 1, weight: 1 }],
+        checks: [1, 2, 3].map((n) => ({ status: n <= p ? "pass" : "fail", score: n <= p ? 1 : 0, weight: 1, details: { attempt: n } })),
         attempts: [1, 2, 3].map((n) => ({ passed: n <= p })),
       })),
       ...(reliability === undefined ? {} : { reliability }),

@@ -4,7 +4,8 @@
 # Three jobs, so that no secret is ever in a job that runs agent code. The agent runs as the same user as
 # markscheme, so it can read any secret in its job, even one markscheme hides from its environment.
 #   eval     runs the agent, every case 3 times, with a read-only token and no judge key. With defer-judge,
-#            markscheme builds no judge, so judged checks wait for the next job. It uploads results.json.
+#            markscheme builds no judge, so judged checks wait for the next job. It uploads results.json and the
+#            trace files the agent wrote to .markscheme/traces/.
 #   judge    holds the judge key and runs no agent code. It checks out the repository only to read markscheme.yml
 #            and the rubric files, downloads the eval results and judges the stored outputs (mode rejudge never
 #            runs the suite's command). Then it applies the gates: the threshold, require-judge on main and, on
@@ -18,7 +19,8 @@
 # The first run has no baseline, so the comparison is skipped with a warning.
 #
 # What the split does not do: results.json comes from the job that ran the agent, so a hostile agent can still
-# change its own outputs and deterministic results there, and so what is published on the badges branch: the score,
+# change its own outputs and trace files there. Rejudge checks every non-rubric check again on those outputs, with
+# weights from the suite file, but forged outputs still change what is published on the badges branch: the score,
 # results.json and the report. The split keeps your secrets and the token that can push out of its reach, and the
 # report is rendered again from results.json, so the agent's own report.html is never published. It does not make
 # the score of an agent you do not trust a score you can trust.
@@ -41,7 +43,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: boscofoulsham/markscheme@v2
@@ -55,7 +57,8 @@ jobs:
           artifact-name: markscheme-eval
 
   # Judges and gates. Holds the judge key, so it must never run agent code: no command from the repository runs
-  # here. Fork pull requests get no secrets, so there the judged checks are skipped and reported as skipped.
+  # here. Fork pull requests get no secrets, so there the judged checks are skipped. The comparison then fails
+  # under "significant", because a judged regression would not show; set allow-skipped: "true" to accept that.
   judge:
     needs: eval
     runs-on: ubuntu-latest
@@ -66,10 +69,13 @@ jobs:
     outputs:
       results-written: ${{ steps.rejudge.outputs.judge-skipped != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      # Download to .markscheme in the same folder as in the eval job (the action's working-directory), so rejudge
+      # finds results.json and reads the trace files again where results.json says they are. The trace files were
+      # written by the agent: rejudge reads only those inside the suite folder or .markscheme.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-eval
           path: .markscheme
@@ -79,6 +85,8 @@ jobs:
           mode: rejudge
           config: markscheme.yml
           judge: anthropic:claude-haiku-5-5
+          # The same repeat as the eval job: rejudge refuses results from a run with a different one.
+          repeat: "3"
           # Fail main if the judge could not run, so a skipped judge is never mistaken for a pass.
           require-judge: ${{ github.event_name == 'push' }}
           # Pull requests: read results.json from the badges branch (a read-only fetch) and compare with it.
@@ -100,7 +108,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: markscheme-results
           path: .markscheme

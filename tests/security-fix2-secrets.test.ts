@@ -81,9 +81,11 @@ describe("item 1a: the agent no longer sees the variables the reviewer found", (
 describe("item 1b: redaction covers the same names and every URL password", () => {
   it("collects the reviewer's values, and the password (raw and decoded) of a URL in any variable", () => {
     const secrets = secretValues({ ...REVIEWER_ENV, MIRROR_URL: "https://me:p%40ssw0rd-long@mirror.example/x", AWS_REGION: "eu-west-2a", PATH: "/usr/local/bin" });
-    for (const name of ["AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "GOOGLE_APPLICATION_CREDENTIALS", "NPM_AUTH", "GH_PAT"] as const) {
+    for (const name of ["AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "NPM_AUTH", "GH_PAT"] as const) {
       expect(secrets, name).toContain(REVIEWER_ENV[name]);
     }
+    // GOOGLE_APPLICATION_CREDENTIALS is hidden from the agent, but it holds a path, which is a setting, not a secret.
+    expect(secrets).not.toContain(REVIEWER_ENV.GOOGLE_APPLICATION_CREDENTIALS);
     expect(secrets).toContain("Sup3r-Secret-Pw");
     expect(secrets).toContain("p%40ssw0rd-long");
     expect(secrets).toContain("p@ssw0rd-long");

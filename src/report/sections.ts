@@ -3,6 +3,7 @@
 
 import type { AttemptResult, CalibrationReport, CaseReliability, CaseResult, CheckResult, ClassifierMetrics, RunResult, Status, SuiteReliability, Usage } from "../types.ts";
 import { FEW_CASES, passRateInterval, scoredSuite } from "../reliability/index.ts";
+import { mockJudgeText, passHatKFallback } from "../score.ts";
 import { costEstimate, duration, fixed, integer, interval, num, percent } from "./format.ts";
 import { definitionList, escapeHtml, preBlock, slug, table } from "./html.ts";
 
@@ -26,10 +27,17 @@ function caseFailed(c: CaseResult): boolean {
 
 // 1. Header
 
+/** A note as a sentence: first letter upper case, full stop at the end. */
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${text.endsWith(".") ? "" : "."}`;
+}
+
 export function renderHeader(run: RunResult): string {
   const score = run.summary.overall;
   const verdict = run.passed ? "pass" : "fail";
   const judge = run.judge.id === null ? "none" : `${run.judge.id} (${run.judge.available ? "available" : "not available"})`;
+  const mock = mockJudgeText(run);
+  const badgeNote = passHatKFallback(run);
   const reasons =
     run.failureReasons.length === 0
       ? ""
@@ -37,8 +45,8 @@ export function renderHeader(run: RunResult): string {
   return `<header>
 <p class="muted">markscheme report</p>
 <h1>${escapeHtml(run.suite)}</h1>
-<p><span class="verdict ${verdict}">${run.passed ? "PASSED" : "FAILED"}</span> overall score ${escapeHtml(percent(score))} against a threshold of ${escapeHtml(percent(run.threshold))}</p>
-${definitionList([
+<p><span class="verdict ${verdict}">${run.passed ? "PASSED" : "FAILED"}</span> overall score ${escapeHtml(percent(score))}${mock === null ? "" : " (mock judge)"} against a threshold of ${escapeHtml(percent(run.threshold))}</p>
+${mock === null ? "" : `<p class="note"><strong>Mock judge.</strong> ${escapeHtml(sentence(mock))}</p>\n`}${badgeNote === null ? "" : `<p class="note">${escapeHtml(sentence(badgeNote))}</p>\n`}${definitionList([
   ["Judge", escapeHtml(judge)],
   ["Harness version", escapeHtml(run.harnessVersion)],
   ["Started", escapeHtml(run.startedAt)],

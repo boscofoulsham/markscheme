@@ -1,3 +1,7 @@
+# The v1 workflow, kept so existing users are not broken. Use it only for an agent you trust: one job runs the
+# agent with the judge key and, on main, write access. For any other agent, use agent-repo-v2.yml, whose three
+# jobs keep the key and the write token away from the job that runs the agent.
+#
 # Copy this file to .github/workflows/markscheme.yml in your agent repository.
 # Fictional example: change the config path and, in the README badge, the owner and repository.
 name: Agent evals
@@ -17,7 +21,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: boscofoulsham/markscheme@v1
@@ -36,7 +40,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: boscofoulsham/markscheme@v1

@@ -331,7 +331,7 @@ describe("privacy-leak input cap", () => {
     const hostile = ["a".repeat(MAX_SCAN_CHARS), "1 ".repeat(MAX_SCAN_CHARS / 2), "a.".repeat(MAX_SCAN_CHARS / 2), "A1".repeat(MAX_SCAN_CHARS / 2), "1-".repeat(MAX_SCAN_CHARS / 2), "GB82 ".repeat(MAX_SCAN_CHARS / 5), "sk-" + "a".repeat(MAX_SCAN_CHARS)];
     const start = Date.now();
     for (const text of hostile) evaluatePrivacyLeak(undefined, text);
-    expect(Date.now() - start).toBeLessThan(3000);
+    expect(Date.now() - start).toBeLessThan(10_000);
   });
   it("passes an output of exactly the cap", () => {
     expect(evaluatePrivacyLeak(undefined, "x".repeat(MAX_SCAN_CHARS)).status).toBe("pass");

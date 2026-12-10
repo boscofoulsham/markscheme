@@ -14,8 +14,9 @@ const labelRecordSchema = z.looseObject({
   input: z.string().optional(),
   output: z.string(),
   label: z.union([z.literal("pass"), z.literal("fail"), z.null()]),
-  critique: z.string().optional(),
-  notes: z.string().optional(),
+  // null is accepted for the optional text fields and read as left out, as hand-written files often hold it.
+  critique: z.string().nullish().transform((v) => v ?? undefined),
+  notes: z.string().nullish().transform((v) => v ?? undefined),
   failureModes: z.array(z.string()).optional(),
   source: z
     .looseObject({

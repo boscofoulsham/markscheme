@@ -37,7 +37,7 @@ export const calibrationReportSchema = z.object({
   createdAt: z.string(),
   harnessVersion: z.string(),
   rubric: z.object({ id: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/), file: z.string().optional() }),
-  judge: z.object({ id: z.string().min(1), source: z.enum(["live", "verdicts-file"]), verdictsFile: z.string().optional() }),
+  judge: z.object({ id: z.string().min(1), source: z.enum(["live", "mock", "verdicts-file"]), verdictsFile: z.string().optional() }),
   labels: z.object({ file: z.string(), sha256: z.string(), labelled: count, unlabelled: count }),
   split: z.object({ seed: z.number().int(), fractions: splitSizes, counts: splitSizes }),
   fewShot: z.array(fewShotSchema),

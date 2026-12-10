@@ -1,5 +1,7 @@
 // JSON helpers for trace ingestion. Trace files are untrusted data: they are parsed, never executed.
 
+import { createHash } from "node:crypto";
+
 export type JsonRecord = Record<string, unknown>;
 
 export function isRecord(v: unknown): v is JsonRecord {
@@ -28,29 +30,35 @@ function keepNanoDigits(key: string, value: unknown, context?: { source?: string
   return value;
 }
 
-const NANOS_PER_MS = 1_000_000n;
+const NANOS_PER_MICRO = 1_000n;
 
 /**
- * Converts an OTel nanosecond timestamp (decimal string or number) to Unix milliseconds, rounding
- * down. Zero, negative or unreadable values give null (OTLP uses 0 for "not set").
+ * Converts an OTel nanosecond timestamp (decimal string or number) to Unix milliseconds, kept to within a microsecond so
+ * that the order of spans less than a millisecond apart is not lost (a mocked or replayed model call can be that
+ * short). Zero, negative or unreadable values give null (OTLP uses 0 for "not set").
  */
 export function nanosToMs(v: unknown): number | null {
   if (typeof v === "string" && /^\d{1,30}$/.test(v)) {
-    const ms = Number(BigInt(v) / NANOS_PER_MS);
-    return ms > 0 ? ms : null;
+    const ms = Number(BigInt(v) / NANOS_PER_MICRO) / 1000;
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
   }
   if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-    const ms = Math.floor(v / 1e6);
+    const ms = Math.floor(v / 1e3) / 1000;
     return ms > 0 ? ms : null;
   }
   return null;
 }
 
-/** Parses an ISO 8601 timestamp to Unix milliseconds, or null. */
+/**
+ * Converts an ISO 8601 time to Unix milliseconds. Digits of the seconds past the third (the Python SDK writes
+ * microseconds) are kept to the microsecond, as in nanosToMs.
+ */
 export function isoToMs(v: unknown): number | null {
   if (typeof v !== "string") return null;
   const ms = Date.parse(v);
-  return Number.isFinite(ms) ? ms : null;
+  if (!Number.isFinite(ms)) return null;
+  const fraction = /[T ]\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(v);
+  return fraction === null ? ms : ms + Number((fraction[1] ?? "").padEnd(3, "0")) / 1000;
 }
 
 /** Tool results are kept to this many characters (UTF-16 code units). */
@@ -66,13 +74,31 @@ export function truncateText(text: string, max = TOOL_RESULT_MAX_CHARS): string 
   return text.slice(0, cut) + TRUNCATION_MARK;
 }
 
-/** Tool arguments: parsed when the string is JSON, otherwise kept as the raw string. */
-export function parseToolArgs(v: unknown): unknown {
-  if (typeof v !== "string") return v;
+/** A tool call's recorded arguments: their value, or unknown with the reason, worded to follow the field that held them. */
+export type ToolArgs = { known: true; value: unknown } | { known: false; reason: string };
+
+/**
+ * Reads a tool call's recorded arguments. A value that is not a string (an object from OTLP kvlistValue or a Claude
+ * Code tool_use input) is kept as it is. A string must hold JSON. When the JSON is itself a string (arguments encoded
+ * twice), that string is parsed once more, and it must give a value that is not a string. Anything else is unknown:
+ * text that is not JSON (often cut off by an attribute length limit) is not the arguments the tool was given, so it
+ * must not be compared as if it were.
+ */
+export function readToolArgs(v: unknown): ToolArgs {
+  if (typeof v !== "string") return { known: true, value: v };
+  const once = parseArgsText(v);
+  if (once === undefined) return { known: false, reason: "is not valid JSON (it may have been cut off)" };
+  if (typeof once.value !== "string") return { known: true, value: once.value };
+  const twice = parseArgsText(once.value);
+  if (twice === undefined || typeof twice.value === "string") return { known: false, reason: "is a JSON string that does not hold JSON" };
+  return { known: true, value: twice.value };
+}
+
+function parseArgsText(text: string): { value: unknown } | undefined {
   try {
-    return JSON.parse(v);
+    return { value: JSON.parse(text) as unknown };
   } catch {
-    return v;
+    return undefined;
   }
 }
 
@@ -118,6 +144,15 @@ function sortKeys(v: unknown, depth: number): unknown {
   return out;
 }
 
+/**
+ * A SHA-256 digest of canonicalJson(v), so equal digests mean equal values. A value nested more than MAX_JSON_DEPTH
+ * levels deep gives null, because canonicalJson cannot tell such values apart: callers treat null as matching nothing.
+ */
+export function jsonFingerprint(v: unknown): string | null {
+  if (nestedTooDeep(v)) return null;
+  return createHash("sha256").update(canonicalJson(v)).digest("base64");
+}
+
 /** Largest token count kept, so counts and their sums stay finite, exact whole numbers. */
 export const MAX_TOKEN_COUNT = Number.MAX_SAFE_INTEGER;
 
@@ -146,7 +181,7 @@ export function addTokens(a: number, b: number): number {
 }
 
 /** A short, safe description of an untrusted value for a problem message. */
-function describeValue(v: unknown): string {
+export function describeValue(v: unknown): string {
   if (typeof v === "string") return JSON.stringify(truncateText(v, 40));
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v;
@@ -154,4 +189,12 @@ function describeValue(v: unknown): string {
 
 export function nonEmptyString(v: unknown): string | undefined {
   return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+/** Stands in for the name of a tool call whose name cannot be read. The brackets and space keep it apart from real tool names. */
+export const UNNAMED_TOOL = "(unnamed tool)";
+
+/** A tool name with surrounding white space removed, or undefined when `v` is not a string or is blank. */
+export function readToolName(v: unknown): string | undefined {
+  return typeof v === "string" ? nonEmptyString(v.trim()) : undefined;
 }

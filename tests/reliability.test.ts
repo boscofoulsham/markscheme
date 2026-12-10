@@ -47,8 +47,9 @@ describe("usageFromTraces", () => {
     expect(u.llmCalls).toBe(1);
   });
 
-  it("has zero cost for traces with tool spans only", () => {
-    expect(usageFromTraces([trace(tool())], 5)).toMatchObject({ llmCalls: 0, toolCalls: 1, costUsd: 0 });
+  it("gives null cost for traces with tool spans only, since the agent may call models it does not trace", () => {
+    expect(usageFromTraces([trace(tool())], 5)).toMatchObject({ llmCalls: 0, toolCalls: 1, costUsd: null });
+    expect(usageFromTraces([trace()], 5).costUsd).toBeNull();
   });
 
   it("reports unknown cost and the command duration when there are no traces", () => {

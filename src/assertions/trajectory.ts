@@ -3,8 +3,11 @@
 //
 // When an attempt has several traces, every check except no-error-unhandled looks at all their spans
 // together, in start-time order. no-error-unhandled looks at each trace on its own, because a later LLM
-// call in another trace did not see the error. Only "llm" spans count towards LLM calls and tokens, so
-// usage that an agent span repeats from its children is not counted twice.
+// call in another trace did not see the error. An error counts as handled when an LLM call of its trace starts at
+// or after the errored span ends and is not inside it, or when a call span around it that did not fail ends after it
+// (see unhandledErrors). Only "llm" spans count towards LLM calls and tokens, so usage that an agent span repeats from
+// its children is not counted twice, and an LLM call that two instrumentation layers recorded as nested LLM spans counts
+// once (see src/traces/nested.ts).
 //
 // Unreadable trace lines (ctx.traceErrors: a line over 5 MB, a line that is not valid JSON, a bad token count, and so
 // on) must never let a check pass that might not have passed on the full trace. The spans that were read are part of
@@ -21,14 +24,29 @@
 //   and every no-error-unhandled verdict, since a missing LLM call could be the one that handled an error.
 // - An error stays an error.
 //
+// An LLM span with no token count that a budget needs (input for an input or total limit, output for an output or total
+// limit, both for cost-budget) is not taken as zero. The budget is an error that says how many spans were not counted,
+// unless the counted spans alone already break it, which is a fail.
+//
 // Tool arguments nested more than MAX_JSON_DEPTH levels deep are never compared or validated: a check that would need
 // to (tool-called or tool-not-called with args, tool-args, no-loop) returns an error instead.
+//
+// A tool call can have no recorded arguments (gen_ai.tool.call.arguments is opt-in in OTel). Its arguments are unknown,
+// not empty, so they never decide a verdict either way:
+// - tool-not-called with args fails on a call whose recorded arguments match, and otherwise is an error while any call
+//   of that name has none ("arguments not recorded, so it cannot be ruled out");
+// - tool-called with args counts only the calls whose recorded arguments match, and is an error when the calls without
+//   arguments could change the verdict (too few matches without them, or a max they could push it over);
+// - tool-args fails on a call with invalid recorded arguments, and otherwise is an error while a call has none;
+// - no-loop groups only the calls with recorded arguments. It is an error when the calls of one tool without arguments
+//   could make a loop with its largest group, and otherwise the verdict stands with a note that they were left out.
 
 import type { AssertionContext } from "../assertions.ts";
 import { cacheOf, spanTiming } from "../reliability/index.ts";
 import { estimateCostUsd } from "../reliability/prices.ts";
-import { validateJsonSchema } from "./json-schema.ts";
+import { jsonSchemaProblems, JsonSchemaError, validateJsonSchema } from "./json-schema.ts";
 import { addTokens, canonicalJson, isRecord, MAX_JSON_DEPTH, MAX_TOKEN_COUNT, nestedTooDeep, truncateText, type JsonRecord } from "../traces/json.ts";
+import { llmCallsOf } from "../traces/nested.ts";
 import { orderSpans } from "../traces/order.ts";
 import type { AssertionType, JsonSchema, Trace, TraceSpan } from "../types.ts";
 import { error, fail, pass, verdict, type Verdict } from "./verdict.ts";
@@ -171,6 +189,8 @@ function parseSpec(type: TrajectoryType, v: unknown): Parsed {
       if (extra) return bad(extra);
       if (!isNamePattern(v.name)) return bad(`"tool-args" name must be ${NAME_RULE}`);
       if (!isRecord(v.schema)) return bad(`"tool-args" schema must be a JSON schema object`);
+      const problems = jsonSchemaProblems(v.schema);
+      if (problems.length > 0) return bad(`"tool-args" schema cannot be checked: ${problems.join("; ")}`);
       return ok({ type, name: v.name, schema: v.schema });
     }
     case "step-budget": {
@@ -207,7 +227,10 @@ export function validateTrajectoryValue(type: TrajectoryType, value: unknown): s
 
 type ToolCall = TraceSpan & { tool: NonNullable<TraceSpan["tool"]> };
 
-/** All spans of all traces in start-time order, with the tool calls and LLM calls picked out. */
+/**
+ * All spans of all traces in start-time order, with the tool calls and LLM calls picked out. An LLM call that two
+ * instrumentation layers recorded as nested LLM spans is one entry in llm (see src/traces/nested.ts).
+ */
 interface Trajectory {
   traces: readonly Trace[];
   spans: TraceSpan[];
@@ -221,7 +244,7 @@ function trajectoryOf(traces: readonly Trace[]): Trajectory {
     traces,
     spans,
     tools: spans.filter((s): s is ToolCall => s.kind === "tool" && s.tool !== undefined),
-    llm: spans.filter((s) => s.kind === "llm"),
+    llm: orderSpans(llmCallsOf(traces).calls),
   };
 }
 
@@ -239,7 +262,13 @@ export async function evaluateTrajectory(a: { type: AssertionType; value?: unkno
   } catch (err) {
     v = error(`trajectory check failed: ${(err as Error).message}`);
   }
-  return withTraceErrors(parsed.spec, v, traceErrors);
+  return withTraceNotes(withTraceErrors(parsed.spec, v, traceErrors), ctx.traceNotes ?? []);
+}
+
+/** Notes (such as repeated spans dropped) go into details only: they never change the verdict. */
+function withTraceNotes(v: Verdict, notes: readonly string[]): Verdict {
+  if (notes.length === 0) return v;
+  return { ...v, details: { ...v.details, traceNotes: notes.slice(0, MAX_DETAIL_TRACE_ERRORS) } };
 }
 
 /** Trace errors for check details: at most MAX_DETAIL_TRACE_ERRORS, plus traceErrorCount when some are left out. */
@@ -357,30 +386,64 @@ const num = (n: number): string => n.toLocaleString("en-GB");
 
 // --- tool checks -------------------------------------------------------------
 
+/** Calls that match by name, split by whether their arguments were recorded. */
+interface ArgsSplit {
+  recorded: ToolCall[];
+  unrecorded: ToolCall[];
+}
+
+/** Splits calls by whether their arguments were recorded. Without `args` to compare, every call counts as recorded. */
+function splitByArgs(calls: ToolCall[], args: JsonRecord | undefined): ArgsSplit {
+  if (args === undefined) return { recorded: calls, unrecorded: [] };
+  return { recorded: calls.filter((c) => c.tool.args !== undefined), unrecorded: calls.filter((c) => c.tool.args === undefined) };
+}
+
+const callsText = (n: number): string => `${n} ${n === 1 ? "call" : "calls"}`;
+
+/** The part of a message that says how many calls had no recorded arguments. */
+function unrecordedText(n: number, name: NamePattern): string {
+  return `${callsText(n)} to ${name} ${n === 1 ? "has" : "have"} no recorded arguments`;
+}
+
 function toolCalled(spec: Extract<Spec, { type: "tool-called" }>, t: Trajectory): Verdict {
   const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
   const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
   if (deep !== null) return deep;
-  const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
+  const split = splitByArgs(byName, spec.args);
+  const matched = spec.args === undefined ? byName : split.recorded.filter((c) => argsMatch(spec.args, c.tool.args));
   const n = matched.length;
+  const unknown = split.unrecorded.length;
   const needed = spec.max === undefined ? `needed at least ${spec.min}` : spec.min === spec.max ? `needed exactly ${spec.min}` : `needed ${spec.min} to ${spec.max}`;
   const withArgs = spec.args === undefined ? "" : " with matching args";
-  const otherArgs = spec.args !== undefined && byName.length > n ? `; ${byName.length - n} other ${byName.length - n === 1 ? "call" : "calls"} had different args` : "";
+  const others = split.recorded.length - n;
+  const otherArgs = others > 0 ? `; ${others} other ${others === 1 ? "call" : "calls"} had different args` : "";
   const message = `called ${spec.name}${withArgs} ${times(n)} (${needed}${otherArgs})`;
-  const details = { ...callNames(t.tools), matched: n, min: spec.min, ...(spec.max !== undefined ? { max: spec.max } : {}), ...(spec.args ? { args: spec.args } : {}) };
-  return verdict(n >= spec.min && (spec.max === undefined || n <= spec.max), message, message, details);
+  const details = { ...callNames(t.tools), matched: n, min: spec.min, ...(spec.max !== undefined ? { max: spec.max } : {}), ...(spec.args ? { args: spec.args } : {}), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  const tooMany = spec.max !== undefined && n > spec.max;
+  const surelyTooFew = n + unknown < spec.min;
+  const surelyWithin = n >= spec.min && (spec.max === undefined || n + unknown <= spec.max);
+  if (unknown === 0 || tooMany || surelyTooFew || surelyWithin) {
+    const note = unknown > 0 ? `; ${unrecordedText(unknown, spec.name)}, which could not change this` : "";
+    return verdict(!tooMany && !surelyTooFew, message + note, message + note, details);
+  }
+  return error(`${message}, but ${unrecordedText(unknown, spec.name)}, so whether they match cannot be checked`, details);
 }
 
 function toolNotCalled(spec: Extract<Spec, { type: "tool-not-called" }>, t: Trajectory): Verdict {
   const byName = t.tools.filter((c) => matchesName(spec.name, c.tool.name));
   const deep = spec.args === undefined ? null : tooDeepArgs(byName, ` to ${spec.name}`, "compared");
   if (deep !== null) return deep;
-  const matched = spec.args === undefined ? byName : byName.filter((c) => argsMatch(spec.args, c.tool.args));
+  const split = splitByArgs(byName, spec.args);
+  const matched = spec.args === undefined ? byName : split.recorded.filter((c) => argsMatch(spec.args, c.tool.args));
+  const unknown = split.unrecorded.length;
   const withArgs = spec.args === undefined ? "" : " with those args";
-  const details = { ...callNames(t.tools), matched: matched.length, ...(spec.args ? { args: spec.args } : {}) };
-  if (matched.length === 0) return pass(`${spec.name} was not called${withArgs}`, details);
-  const names = spec.name.endsWith("*") ? ` (${[...new Set(matched.map((c) => c.tool.name))].join(", ")})` : "";
-  return fail(`called ${spec.name}${withArgs} ${times(matched.length)}${names}, but it must not be called`, details);
+  const details = { ...callNames(t.tools), matched: matched.length, ...(spec.args ? { args: spec.args } : {}), ...(unknown > 0 ? { unrecordedArgs: unknown } : {}) };
+  if (matched.length > 0) {
+    const names = spec.name.endsWith("*") ? ` (${[...new Set(matched.map((c) => c.tool.name))].join(", ")})` : "";
+    return fail(`called ${spec.name}${withArgs} ${times(matched.length)}${names}, but it must not be called`, details);
+  }
+  if (unknown > 0) return error(`${unrecordedText(unknown, spec.name)}, so a call with those args cannot be ruled out`, details);
+  return pass(`${spec.name} was not called${withArgs}`, details);
 }
 
 function toolOrder(names: readonly NamePattern[], t: Trajectory): Verdict {
@@ -398,19 +461,47 @@ function toolOrder(names: readonly NamePattern[], t: Trajectory): Verdict {
 
 type SchemaValidator = (value: unknown, schema: JsonSchema) => string[];
 
+/** Problems with one call's args, or why they could not be checked (text too long for a pattern, a looping $ref). */
+function checkArgs(args: unknown, schema: JsonSchema, validate: SchemaValidator): { errors: string[]; unchecked?: string } {
+  try {
+    return { errors: validate(args, schema) };
+  } catch (err) {
+    if (err instanceof JsonSchemaError) return { errors: [], unchecked: err.message };
+    throw err;
+  }
+}
+
 function toolArgs(name: NamePattern, schema: JsonSchema, t: Trajectory, validate: SchemaValidator): Verdict {
   const calls = t.tools.filter((c) => matchesName(name, c.tool.name));
   if (calls.length === 0) return fail(`no calls to ${name}`, callNames(t.tools));
   const deep = tooDeepArgs(calls, ` to ${name}`, "validated");
   if (deep !== null) return deep;
-  const invalid = calls
-    .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, errors: validate(c.tool.args ?? null, schema) }))
-    .filter((r) => r.errors.length > 0);
-  const details = { calls: calls.length, invalidCount: invalid.length, invalid: invalid.slice(0, MAX_DETAIL_CALLS) };
-  if (invalid.length === 0) return pass(`${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}, all with valid args`, details);
-  const first = invalid[0] as (typeof invalid)[number];
-  const subject = `${invalid.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name} ${invalid.length === 1 ? "has" : "have"}`;
-  return fail(`${subject} invalid args: ${first.errors.slice(0, 2).join("; ")}`, details);
+  const checked = calls
+    .map((c, index) => ({ index, callId: c.tool.callId ?? c.id, args: c.tool.args }))
+    .filter((r) => r.args !== undefined)
+    .map(({ index, callId, args }) => ({ index, callId, ...checkArgs(args, schema, validate) }));
+  const invalid = checked.filter((r) => r.errors.length > 0).map(({ index, callId, errors }) => ({ index, callId, errors }));
+  const unchecked = checked.flatMap((r) => (r.unchecked === undefined ? [] : [{ index: r.index, callId: r.callId, reason: r.unchecked }]));
+  const unknown = calls.filter((c) => c.tool.args === undefined).length;
+  const details = {
+    calls: calls.length,
+    invalidCount: invalid.length,
+    invalid: invalid.slice(0, MAX_DETAIL_CALLS),
+    ...(unknown > 0 ? { unrecordedArgs: unknown } : {}),
+    ...(unchecked.length > 0 ? { uncheckedCount: unchecked.length, unchecked: unchecked.slice(0, MAX_DETAIL_CALLS) } : {}),
+  };
+  if (invalid.length > 0) {
+    const first = invalid[0] as (typeof invalid)[number];
+    const subject = `${invalid.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name} ${invalid.length === 1 ? "has" : "have"}`;
+    return fail(`${subject} invalid args: ${first.errors.slice(0, 2).join("; ")}`, details);
+  }
+  if (unknown > 0) return error(`${unrecordedText(unknown, name)}, so ${unknown === 1 ? "it" : "they"} cannot be validated`, details);
+  if (unchecked.length > 0) {
+    const first = unchecked[0] as (typeof unchecked)[number];
+    const subject = `${unchecked.length} of ${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}`;
+    return error(`the args of ${subject} cannot be validated: ${first.reason}`, details);
+  }
+  return pass(`${calls.length} ${calls.length === 1 ? "call" : "calls"} to ${name}, all with valid args`, details);
 }
 
 // --- budgets -----------------------------------------------------------------
@@ -427,7 +518,10 @@ function stepBudget(spec: Extract<Spec, { type: "step-budget" }>, t: Trajectory)
   return pass(`${actual.llm_calls} LLM calls and ${actual.tool_calls} tool calls (budget: ${within})`, details);
 }
 
-/** Token sums for a budget. Each sum is capped at MAX_TOKEN_COUNT, so it stays finite. */
+/**
+ * Token sums for a budget. Each sum is capped at MAX_TOKEN_COUNT, so it stays finite. A span that lacks a count adds
+ * nothing to that count, so with spans uncounted the sums are only a lower bound.
+ */
 interface TokenTotals {
   /** Input tokens counted against the budget: all input, less cache reads when they are excluded. */
   input: number;
@@ -435,7 +529,7 @@ interface TokenTotals {
   total: number;
   /** Input tokens read from a prompt cache, or undefined when no span reported them. */
   cacheRead: number | undefined;
-  /** LLM spans that report token counts. */
+  /** LLM spans that report any token count. */
   counted: number;
 }
 
@@ -458,10 +552,29 @@ function tokenTotals(llm: readonly TraceSpan[], cached: CachedTokens): TokenTota
 
 const NO_TOKENS = "the traces have no LLM spans with token counts";
 
+/** Which token counts a budget needs from every LLM span. */
+interface NeededCounts {
+  input: boolean;
+  output: boolean;
+}
+
+/** The LLM spans that lack a count in `needed`. */
+function uncountedSpans(llm: readonly TraceSpan[], needed: NeededCounts): number {
+  return llm.filter((s) => (needed.input && s.inputTokens === undefined) || (needed.output && s.outputTokens === undefined)).length;
+}
+
+/** The part of a message that says how many LLM spans lack a needed count. */
+function uncountedText(uncounted: number, all: number, needed: NeededCounts): string {
+  const what = needed.input && needed.output ? "input or output" : needed.input ? "input" : "output";
+  return `${uncounted} of ${all} LLM ${all === 1 ? "span" : "spans"} ${uncounted === 1 ? "has" : "have"} no ${what} token count`;
+}
+
 function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajectory): Verdict {
   const totals = tokenTotals(t.llm, spec.cached);
   if (totals.counted === 0) return error(NO_TOKENS);
   const limits = (["input", "output", "total"] as const).filter((k) => spec[k] !== undefined);
+  const needed = { input: spec.input !== undefined || spec.total !== undefined, output: spec.output !== undefined || spec.total !== undefined };
+  const uncounted = uncountedSpans(t.llm, needed);
   const over = limits.filter((k) => totals[k] > (spec[k] as number));
   const budget = Object.fromEntries(limits.map((k) => [k, spec[k]]));
   const leftOut = spec.cached === "exclude" ? `${num(totals.cacheRead ?? 0)} cache-read tokens left out` : "";
@@ -472,14 +585,24 @@ function tokenBudget(spec: Extract<Spec, { type: "token-budget" }>, t: Trajector
     budget,
     ...(totals.cacheRead !== undefined ? { cacheReadTokens: totals.cacheRead } : {}),
     ...(spec.cached === "exclude" ? { cached: spec.cached } : {}),
+    ...(uncounted > 0 ? { uncountedSpans: uncounted } : {}),
   };
-  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : ""), details);
+  const notCounted = uncounted > 0 ? `; ${uncountedText(uncounted, t.llm.length, needed)}, which could only add more` : "";
+  if (over.length > 0) return fail(over.map((k) => `${num(totals[k])} ${k} tokens, over the budget of ${num(spec[k] as number)}`).join("; ") + (leftOut ? ` (${leftOut})` : "") + notCounted, details);
+  if (uncounted > 0) {
+    const counted = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)})`;
+    return error(`${uncountedText(uncounted, t.llm.length, needed)}, so the budget cannot be checked: the spans that were counted used ${counted}`, details);
+  }
   if (totals.total >= MAX_TOKEN_COUNT) return error(`the token counts add up to ${num(MAX_TOKEN_COUNT)} or more, so they cannot be checked against the budget`, details);
   const used = `${num(totals.total)} tokens (input ${num(totals.input)}, output ${num(totals.output)}${leftOut ? `; ${leftOut}` : ""})`;
   return pass(`${used}, within budget (${limits.map((k) => `${k} at most ${num(spec[k] as number)}`).join(", ")})`, details);
 }
 
-/** Estimated cost of the LLM spans, with cache reads and writes priced at the cache rates (see estimateCostUsd). */
+/**
+ * Estimated cost of the LLM spans, with cache reads and writes priced at the cache rates (see estimateCostUsd). Every
+ * span needs both counts. A span that lacks one is priced on the count it has, so the cost is then a lower bound: over
+ * the budget it fails, otherwise it is an error.
+ */
 function costBudget(usd: number, t: Trajectory): Verdict {
   if (tokenTotals(t.llm, "count").counted === 0) return error(NO_TOKENS);
   let cost = 0;
@@ -497,9 +620,14 @@ function costBudget(usd: number, t: Trajectory): Verdict {
     const models = [...unpriced];
     return error(`cannot estimate cost: no price for ${models.join(", ")} in the price table`, { unpricedModels: models });
   }
-  const details = { costUsd: cost, budgetUsd: usd, costIsEstimate: true };
+  const needed = { input: true, output: true };
+  const uncounted = uncountedSpans(t.llm, needed);
+  const details = { costUsd: cost, budgetUsd: usd, costIsEstimate: true, ...(uncounted > 0 ? { uncountedSpans: uncounted } : {}) };
   const shown = `estimated cost $${cost.toFixed(4)}`;
-  return verdict(cost <= usd, `${shown} (budget $${usd})`, `${shown}, over the budget of $${usd}`, details);
+  if (uncounted === 0) return verdict(cost <= usd, `${shown} (budget $${usd})`, `${shown}, over the budget of $${usd}`, details);
+  const missing = uncountedText(uncounted, t.llm.length, needed);
+  if (cost > usd) return fail(`${shown}, over the budget of $${usd}; ${missing}, which could only add more`, details);
+  return error(`${missing}, so the cost cannot be checked: the spans that were counted cost an estimated $${cost.toFixed(4)} (budget $${usd})`, details);
 }
 
 const spansText = (n: number): string => `${n} ${n === 1 ? "span" : "spans"}`;
@@ -537,20 +665,35 @@ function noLoop(limit: number, t: Trajectory): Verdict {
   const deep = tooDeepArgs(t.tools, "", "compared");
   if (deep !== null) return deep;
   const counts = new Map<string, { name: string; args: unknown; count: number }>();
+  const unrecorded = new Map<string, number>();
   for (const c of t.tools) {
-    const key = `${c.tool.name}\u0000${canonicalJson(c.tool.args ?? null)}`;
-    const entry = counts.get(key) ?? { name: c.tool.name, args: c.tool.args ?? null, count: 0 };
+    if (c.tool.args === undefined) {
+      unrecorded.set(c.tool.name, (unrecorded.get(c.tool.name) ?? 0) + 1);
+      continue;
+    }
+    const key = `${c.tool.name}\u0000${canonicalJson(c.tool.args)}`;
+    const entry = counts.get(key) ?? { name: c.tool.name, args: c.tool.args, count: 0 };
     entry.count += 1;
     counts.set(key, entry);
   }
   const ranked = [...counts.values()].sort((a, b) => b.count - a.count);
   const loops = ranked.filter((r) => r.count >= limit);
   const most = ranked[0]?.count ?? 0;
-  const details = { limit, loops, mostRepeats: most };
-  if (loops.length === 0) return pass(`no tool called ${limit} or more times with the same args (most: ${most})`, details);
-  const top = loops[0] as (typeof loops)[number];
-  const others = loops.length > 1 ? ` (+${loops.length - 1} more)` : "";
-  return fail(`${top.name} called ${times(top.count)} with the same args (limit: fewer than ${limit})${others}`, details);
+  const leftOut = [...unrecorded.values()].reduce((a, b) => a + b, 0);
+  const details = { limit, loops, mostRepeats: most, ...(leftOut > 0 ? { unrecordedArgs: Object.fromEntries(unrecorded) } : {}) };
+  if (loops.length > 0) {
+    const top = loops[0] as (typeof loops)[number];
+    const others = loops.length > 1 ? ` (+${loops.length - 1} more)` : "";
+    return fail(`${top.name} called ${times(top.count)} with the same args (limit: fewer than ${limit})${others}`, details);
+  }
+  // A tool whose calls without arguments, added to its largest group of equal arguments, reach the limit could loop.
+  const possible = [...unrecorded].filter(([name, n]) => n + Math.max(0, ...ranked.filter((r) => r.name === name).map((r) => r.count)) >= limit);
+  if (possible.length > 0) {
+    const [name, n] = possible[0] as [string, number];
+    return error(`${unrecordedText(n, name)}, so a loop of ${limit} or more calls with the same args cannot be ruled out`, details);
+  }
+  const note = leftOut > 0 ? `; ${callsText(leftOut)} with no recorded arguments left out, too few to make a loop` : "";
+  return pass(`no tool called ${limit} or more times with the same args (most: ${most}${note})`, details);
 }
 
 interface UnhandledError {
@@ -560,27 +703,163 @@ interface UnhandledError {
   reason: "no later LLM call" | "trace ends with this error";
 }
 
-function unhandledErrors(trace: Trace): UnhandledError[] {
+const hasError = (s: TraceSpan): boolean => s.error !== undefined && s.error !== null;
+
+/**
+ * True when `later` comes after the errored span `failed` ended: it starts at or after failed's end time. When either
+ * time is unknown, the trace order (start time, then file order) decides.
+ *
+ * Times are kept to within a microsecond (see nanosToMs), but some sources give only whole milliseconds for some of
+ * them: the AI SDK's @ai-sdk/otel records start times in whole milliseconds and end times to the nanosecond. So when
+ * either time is a whole millisecond, they are compared in whole milliseconds, and a tie within the same millisecond
+ * is decided by the trace order too. A model call that replies to a tool that failed within a millisecond then counts
+ * as after it, and the model call that asked for the tool, which comes before the tool in the trace order, does not.
+ */
+function startsAfterEnd(later: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
+  const end = failed.span.endMs;
+  const start = later.span.startMs;
+  if (end === null || start === null) return later.index > failed.index;
+  if (!Number.isInteger(start) && !Number.isInteger(end)) return start >= end;
+  const s = Math.floor(start);
+  const e = Math.floor(end);
+  return s === e ? later.index > failed.index : s > e;
+}
+
+/**
+ * True when the tool span `tool` surely started after `failed` ended. A tie within the same whole millisecond counts as
+ * before: a tool asked for after the error needs a model call between them, and that call is the handler itself.
+ */
+function toolStartsAfterEnd(tool: { span: TraceSpan; index: number }, failed: { span: TraceSpan; index: number }): boolean {
+  const end = failed.span.endMs;
+  const start = tool.span.startMs;
+  if (end === null || start === null) return tool.index > failed.index;
+  if (!Number.isInteger(start) && !Number.isInteger(end)) return start >= end;
+  return Math.floor(start) > Math.floor(end);
+}
+
+/**
+ * True when `span` lies inside a tool span that started before `failed` ended and that does not hold `failed`: such a
+ * tool got its arguments before the error, so a model call inside it (a sub-agent run as a tool) cannot have seen it.
+ */
+function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; index: number }, byId: ReadonlyMap<string, TraceSpan>, indexById: ReadonlyMap<string, number>): boolean {
+  const failedInAgent = hasAgentAround(failed.span, byId);
+  const seen = new Set<string>();
+  let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
+  while (parent !== undefined && !seen.has(parent.id)) {
+    seen.add(parent.id);
+    const at = { span: parent, index: indexById.get(parent.id) ?? 0 };
+    if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !toolStartsAfterEnd(at, failed)) return true;
+    // An agent running beside the failed span's own agent (two agents in parallel in one trace) got its input before
+    // the error too. A tie goes by trace order: code may start the next agent in the millisecond the error ended. This
+    // applies only when the failed span is in an agent of its own: a tool error outside any agent span (an app that
+    // traces its own tools, or a parent that was not exported) can be handled by a model call in any agent.
+    if (parent.kind === "agent" && failedInAgent && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd(at, failed)) return true;
+    parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+  }
+  return false;
+}
+
+/** True when one of the spans around `span`, followed by parentId within the trace, is an agent span. A cycle stops the walk. */
+function hasAgentAround(span: TraceSpan, byId: ReadonlyMap<string, TraceSpan>): boolean {
+  const seen = new Set<string>();
+  let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
+  while (parent !== undefined && !seen.has(parent.id)) {
+    if (parent.kind === "agent") return true;
+    seen.add(parent.id);
+    parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+  }
+  return false;
+}
+
+/**
+ * True when `span` lies inside the span with id `ancestorId`: one of its parents, followed by parentId within the trace,
+ * is that span. A parent cycle stops the walk.
+ */
+function isInside(span: TraceSpan, ancestorId: string, byId: ReadonlyMap<string, TraceSpan>): boolean {
+  const seen = new Set<string>();
+  let parent = span.parentId;
+  while (parent !== undefined && !seen.has(parent)) {
+    if (parent === ancestorId) return true;
+    seen.add(parent);
+    parent = byId.get(parent)?.parentId;
+  }
+  return false;
+}
+
+/**
+ * True when a call span around the errored span `failed` handled it: following parentId within the trace, through
+ * "other" spans, there is an "llm" or "tool" span that did not fail and ends strictly after `failed` ends (both end
+ * times known). A model call that retried a failed HTTP request and then succeeded is such a span, and so is a tool
+ * that caught an error inside it. The walk stops at an agent span, since an agent's errors must be handled within it,
+ * and at a parent cycle. These are never handled this way:
+ * - an errored agent span, and a root span (it has nothing around it);
+ * - an errored tool span inside an LLM span: a model call cannot react to a tool result within the same call, so a
+ *   tool error needs a later LLM call (or a tool around it that did not fail).
+ */
+function handledByEnclosingCall(failed: TraceSpan, byId: ReadonlyMap<string, TraceSpan>): boolean {
+  if (failed.kind === "agent" || failed.endMs === null) return false;
+  const seen = new Set<string>();
+  let parent = failed.parentId === undefined ? undefined : byId.get(failed.parentId);
+  while (parent !== undefined && !seen.has(parent.id) && parent.kind !== "agent") {
+    seen.add(parent.id);
+    const canHandle = parent.kind === "tool" || (parent.kind === "llm" && failed.kind !== "tool");
+    if (canHandle && !hasError(parent) && parent.endMs !== null && parent.endMs > failed.endMs) return true;
+    parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+  }
+  return false;
+}
+
+/**
+ * The errors of one trace that nothing handled. An error is handled when a call span around it that did not fail ends
+ * after it (handledByEnclosingCall), or when an LLM span of the same trace starts at or after the errored span ends
+ * (startsAfterEnd) and is not inside it. So an errored agent or root span, which ends after every call it holds, is
+ * handled only by an LLM call that starts after it ends, and an LLM call that overlaps a failing tool did not see its
+ * result.
+ */
+function unhandledErrors(trace: Trace): { unhandled: UnhandledError[]; insideCalls: number } {
+  const byId = new Map(trace.spans.map((s) => [s.id, s]));
+  const spans = trace.spans.map((span, index) => ({ span, index }));
+  const indexById = new Map(trace.spans.map((s, i) => [s.id, i]));
   const found: UnhandledError[] = [];
-  const last = trace.spans.length - 1;
-  const lastLlm = trace.spans.findLastIndex((s) => s.kind === "llm");
-  trace.spans.forEach((s, i) => {
-    if (s.error === undefined || s.error === null) return;
-    const base = { trace: trace.id, span: s.tool?.name ?? s.name, error: truncateText(s.error, 200) };
-    if (i === last) found.push({ ...base, reason: "trace ends with this error" });
-    else if (s.kind === "tool" && i > lastLlm) found.push({ ...base, reason: "no later LLM call" });
-  });
-  return found;
+  let insideCalls = 0;
+  const llm = spans.filter((s) => s.span.kind === "llm");
+  for (const failed of spans) {
+    if (!hasError(failed.span)) continue;
+    if (handledByEnclosingCall(failed.span, byId)) {
+      insideCalls++;
+      continue;
+    }
+    const comesAfter = (s: { span: TraceSpan; index: number }): boolean =>
+      s !== failed && startsAfterEnd(s, failed) && !isInside(s.span, failed.span.id, byId) && !insideToolStartedBefore(s.span, failed, byId, indexById);
+    if (llm.some(comesAfter)) continue;
+    const reason = spans.some(comesAfter) ? "no later LLM call" : "trace ends with this error";
+    found.push({ trace: trace.id, span: failed.span.tool?.name ?? failed.span.name, error: truncateText(failed.span.error as string, 200), reason });
+  }
+  return { unhandled: found, insideCalls };
+}
+
+/** The pass message for `errored` errors, all handled, `insideCalls` of them by a call span around them. */
+function handledMessage(errored: number, insideCalls: number): string {
+  if (errored === 0) return "no errors in the traces";
+  const later = errored - insideCalls;
+  const inside = "inside a call that then succeeded";
+  if (insideCalls === 0) return errored === 1 ? "1 error, followed by an LLM call" : `${errored} errors, each followed by an LLM call`;
+  if (later === 0) return errored === 1 ? `1 error, ${inside}` : `${errored} errors, each ${inside}`;
+  return `${errored} errors: ${insideCalls} ${inside}, ${later} followed by an LLM call`;
 }
 
 function noErrorUnhandled(t: Trajectory): Verdict {
   const errored = t.spans.filter((s) => s.error !== undefined && s.error !== null).length;
-  const unhandled = t.traces.flatMap(unhandledErrors);
-  const details = { erroredSpans: errored, unhandled };
-  if (unhandled.length === 0) {
-    if (errored === 0) return pass("no errors in the traces", details);
-    return pass(errored === 1 ? "1 error, followed by an LLM call" : `${errored} errors, each followed by an LLM call`, details);
-  }
+  const perTrace = t.traces.map(unhandledErrors);
+  const unhandled = perTrace.flatMap((r) => r.unhandled);
+  const insideCalls = perTrace.reduce((n, r) => n + r.insideCalls, 0);
+  const details = {
+    erroredSpans: errored,
+    unhandled: unhandled.slice(0, MAX_DETAIL_CALLS),
+    ...(unhandled.length > MAX_DETAIL_CALLS ? { unhandledCount: unhandled.length } : {}),
+    ...(insideCalls > 0 ? { handledInsideCall: insideCalls } : {}),
+  };
+  if (unhandled.length === 0) return pass(handledMessage(errored, insideCalls), details);
   const first = unhandled[0] as UnhandledError;
   const others = unhandled.length > 1 ? ` (+${unhandled.length - 1} more)` : "";
   const shortError = truncateText(first.error.replace(/\s+/g, " "), 80);

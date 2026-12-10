@@ -26,11 +26,11 @@ jobs:
   calibrate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - id: key
         name: Check for a key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           if [ -n "$ANTHROPIC_API_KEY" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -39,17 +39,20 @@ jobs:
             echo "::notice::No ANTHROPIC_API_KEY secret, so the live calibration was skipped."
           fi
       - if: steps.key.outputs.present == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - if: steps.key.outputs.present == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - if: steps.key.outputs.present == 'true'
-        run: npm ci
+        # No install scripts, and the key is not in this step's environment.
+        run: npm ci --ignore-scripts
       - if: steps.key.outputs.present == 'true'
         name: Calibrate Claude Haiku 5.5 on the bundled labels
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -o pipefail
           mkdir -p .markscheme
@@ -68,7 +71,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - if: steps.key.outputs.present == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: markscheme-live-calibration
           path: .markscheme/calibration-live.*

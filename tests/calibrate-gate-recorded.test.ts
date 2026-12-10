@@ -63,7 +63,7 @@ describe("checkCalibration and recorded verdicts", () => {
 
   it("reports a judge mismatch as stale before the source, so the message names the real problem first", () => {
     const answer = checkCalibration([RECORDED], MINIMUMS, { text: RUBRIC }, "mock");
-    expect(answer).toEqual({ ok: false, reason: `stale: calibrated with judge ${JUDGE}, running mock` });
+    expect(answer).toEqual({ ok: false, reason: `stale: calibrated with judge ${JUDGE}, but this run uses judge mock` });
   });
 
   it("lets the newest report for the judge decide: a newer recorded one beside an older live one is refused", () => {
@@ -71,6 +71,14 @@ describe("checkCalibration and recorded verdicts", () => {
     expect(checkCalibration([LIVE, newerRecorded], MINIMUMS, { text: RUBRIC }, JUDGE)).toEqual({ ok: false, reason: UNTRUSTED });
     const newerLive = report({ id: JUDGE, source: "live" }, "2026-12-10T00:00:00.000Z");
     expect(checkCalibration([RECORDED, newerLive], MINIMUMS, { text: RUBRIC }, JUDGE)).toEqual({ ok: true, report: newerLive });
+  });
+
+  it("compares createdAt as a time: a report whose createdAt is not a date never counts as newest", () => {
+    const junk = report({ id: JUDGE, source: "live" }, "zzz", 0.1);
+    expect(checkCalibration([junk, LIVE], MINIMUMS, { text: RUBRIC }, JUDGE)).toEqual({ ok: true, report: LIVE });
+    const offset = report({ id: JUDGE, source: "verdicts-file" }, "2026-12-10T09:00:00.000+10:00");
+    // 09:00 at +10:00 on the 10th is 23:00 UTC on the 9th, newer than LIVE's 12:00 UTC.
+    expect(checkCalibration([LIVE, offset], MINIMUMS, { text: RUBRIC }, JUDGE)).toEqual({ ok: false, reason: UNTRUSTED });
   });
 
   it("loadCalibrationGate passes allow_recorded through", () => {

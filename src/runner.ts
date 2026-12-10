@@ -3,19 +3,20 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { maskLeakedAttempt } from "./assertions/memory.ts";
 import { evaluateAssertion, type AssertionContext } from "./assertions.ts";
 import { summariseRetrieval } from "./assertions/retrieval.ts";
 import { loadCalibrationGate, type CalibrationGate } from "./assertions/rubric.ts";
 import { isTrajectoryType } from "./assertions/trajectory.ts";
 import { addUsage, caseReliability, suiteReliability, usageFromTraces } from "./reliability/index.ts";
-import { loadTraces } from "./traces/index.ts";
-import { formatPercent, summarise } from "./score.ts";
-import { agentEnvironment } from "./secrets.ts";
+import { loadTraces, type TraceSource } from "./traces/index.ts";
+import { formatScoreAndThreshold, noScoreReason, summarise } from "./score.ts";
+import { agentEnvironment, redactText, secretValues } from "./secrets.ts";
 import { mapLimit } from "./util/concurrency.ts";
+import { stopProcessGroup } from "./util/process-group.ts";
 import type { AttemptResult, CaseResult, CheckResult, Judge, RunResult, SuiteCase, SuiteConfig, Trace, Usage } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
@@ -55,6 +56,51 @@ export interface CommandResult {
   stderrTruncated: boolean;
   /** Set when the process could not be started. */
   spawnError?: string;
+  /**
+   * True when the command exited but something it started in the background still held stdout or stderr open
+   * EXIT_GRACE_MS later. The command's process group was then stopped, and the output is what came before that.
+   */
+  outputHeldOpen: boolean;
+  /**
+   * True when the command exited and something it started was still running in its process group, and the runner's
+   * signal to that group reached it (see stopProcessGroup). A process that left the group (setsid) cannot be seen, so
+   * it never makes this true. Always false on Windows, where the runner does not stop background processes.
+   */
+  backgroundStopped: boolean;
+}
+
+/**
+ * How long, after the command exits, the runner waits for stdout and stderr to close. A process the command left in
+ * the background can hold them open; after this the runner stops the process group and keeps the output so far.
+ */
+export const EXIT_GRACE_MS = 2000;
+
+/**
+ * The note on every check of an attempt whose command left a process holding its output open, when the runner then
+ * stopped something in the command's process group. The holder itself may have left the group, so the note does not
+ * say it was stopped.
+ */
+export const OUTPUT_HELD_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so after ${EXIT_GRACE_MS / 1000} s markscheme stopped the command's process group and kept the output printed until then`;
+
+/**
+ * The note on every check of an attempt whose command left a process holding its output open, when nothing was left
+ * in the command's process group to stop: the holder left the group (setsid), so the runner could not stop it.
+ */
+export const OUTPUT_LEFT_OPEN_NOTE = `the command exited, but a process it left running kept its output open, so after ${EXIT_GRACE_MS / 1000} s markscheme stopped reading and kept the output printed until then`;
+
+/**
+ * The note on every check of an attempt whose command left something running in its process group that did not hold
+ * its output. Nothing is said when nothing was left in the group: a process that left it (setsid) cannot be seen.
+ */
+export const BACKGROUND_STOPPED_NOTE = "the command exited and left a process running in its process group, so markscheme stopped that process group";
+
+/** The notes the runner adds to a check's details. Rejudge carries them over: they say what happened, and change no score. */
+export const RUNNER_NOTES: readonly string[] = [OUTPUT_HELD_OPEN_NOTE, OUTPUT_LEFT_OPEN_NOTE, BACKGROUND_STOPPED_NOTE];
+
+/** The runner's note for a command's result, if any (see RUNNER_NOTES). */
+export function runnerNote(r: Pick<CommandResult, "outputHeldOpen" | "backgroundStopped">): string | undefined {
+  if (r.outputHeldOpen) return r.backgroundStopped ? OUTPUT_HELD_OPEN_NOTE : OUTPUT_LEFT_OPEN_NOTE;
+  return r.backgroundStopped ? BACKGROUND_STOPPED_NOTE : undefined;
 }
 
 /** Turns a var name into the suffix of MARKSCHEME_VAR_<NAME>: upper case, other characters become "_". */
@@ -81,6 +127,17 @@ interface CappedOutput {
   truncated(): boolean;
 }
 
+/** The length of the longest prefix of buf that does not end inside a UTF-8 character. */
+export function completeUtf8Length(buf: Buffer): number {
+  let start = buf.length - 1;
+  // Step back over continuation bytes (10xxxxxx), at most three, to the lead byte of the last character.
+  while (start >= 0 && buf.length - start <= 4 && (buf[start]! & 0xc0) === 0x80) start--;
+  if (start < 0) return buf.length;
+  const lead = buf[start]!;
+  const needed = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  return buf.length - start < needed ? start : buf.length;
+}
+
 function cappedOutput(maxBytes: number): CappedOutput {
   const chunks: Buffer[] = [];
   let kept = 0;
@@ -94,14 +151,20 @@ function cappedOutput(maxBytes: number): CappedOutput {
       chunks.push(part);
       kept += part.length;
     },
-    text: () => Buffer.concat(chunks).toString("utf8"),
+    // A cut can fall inside a multi-byte character: drop that partial character rather than decode it as U+FFFD.
+    text: () => {
+      const all = Buffer.concat(chunks);
+      return (truncated ? all.subarray(0, completeUtf8Length(all)) : all).toString("utf8");
+    },
     truncated: () => truncated,
   };
 }
 
 /**
  * Runs one shell command with the case input on stdin. Never rejects. Each stream keeps at most `maxOutputBytes`
- * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed.
+ * bytes (default MAX_OUTPUT_BYTES); stdoutTruncated and stderrTruncated say whether more was printed. On POSIX the
+ * command runs in a process group of its own, and once it exits, whatever it left running there is stopped
+ * (stopProcessGroup) before the promise resolves, so nothing it started outlives the attempt.
  */
 export function runCommand(
   command: string,
@@ -112,25 +175,37 @@ export function runCommand(
     const out = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     const err = cappedOutput(opts.maxOutputBytes ?? MAX_OUTPUT_BYTES);
     let timedOut = false;
-    let settled = false;
+    let outputHeldOpen = false;
+    let collecting = true;
+    let stopping = false;
+    let exitedAt: number | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
 
-    const finish = (exitCode: number | null, spawnError?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(graceTimer);
+    const finish = (exitCode: number | null, extra: { spawnError?: string; backgroundStopped?: boolean } = {}) => {
       const result: CommandResult = {
         stdout: out.text(),
         stderr: err.text(),
         exitCode: timedOut ? null : exitCode,
-        durationMs: Math.round(performance.now() - started),
+        // The command's own run time: what came after it exited (the grace period, stopping the group) is not counted.
+        durationMs: Math.round((exitedAt ?? performance.now()) - started),
         timedOut,
         stdoutTruncated: out.truncated(),
         stderrTruncated: err.truncated(),
+        outputHeldOpen,
+        backgroundStopped: extra.backgroundStopped === true && !timedOut,
       };
-      if (spawnError !== undefined) result.spawnError = spawnError;
+      if (extra.spawnError !== undefined) result.spawnError = extra.spawnError;
       done(result);
+    };
+
+    // The output is kept as it was at this point; anything printed while the group is stopped is not.
+    const stopThenFinish = (exitCode: number | null) => {
+      if (stopping) return;
+      stopping = true;
+      collecting = false;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      void stopProcessGroup(child.pid).then((backgroundStopped) => finish(exitCode, { backgroundStopped }));
     };
 
     // detached puts the shell in its own process group, so a timeout can kill everything it started.
@@ -146,13 +221,36 @@ export function runCommand(
       timedOut = true;
       killTree(child.pid, () => child.kill("SIGKILL"));
       // If a stray process still holds the pipes open, do not wait for it forever.
-      graceTimer = setTimeout(() => finish(null), 2000);
+      graceTimer = setTimeout(() => stopThenFinish(null), 2000);
     }, opts.timeoutMs);
 
-    child.stdout.on("data", (b: Buffer) => out.add(b));
-    child.stderr.on("data", (b: Buffer) => err.add(b));
-    child.on("error", (e) => finish(null, e.message));
-    child.on("close", (code) => finish(code));
+    child.stdout.on("data", (b: Buffer) => {
+      if (collecting) out.add(b);
+    });
+    child.stderr.on("data", (b: Buffer) => {
+      if (collecting) err.add(b);
+    });
+    child.on("error", (e) => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      finish(null, { spawnError: e.message });
+    });
+    // "close" waits for every holder of stdout and stderr, which includes processes the command left in the
+    // background. So once the command itself exits, the timeout no longer applies: wait EXIT_GRACE_MS for the pipes
+    // to close, then stop the process group and finish with the command's own exit code. When the pipes do close,
+    // the group is stopped too, since a background process that redirected its output does not hold them.
+    child.on("exit", (code) => {
+      exitedAt = performance.now();
+      if (timedOut) return;
+      clearTimeout(timer);
+      graceTimer = setTimeout(() => {
+        outputHeldOpen = true;
+        stopThenFinish(code);
+      }, EXIT_GRACE_MS);
+    });
+    child.on("close", (code) => stopThenFinish(code));
 
     // A command that never reads stdin may close it early; that is not an error.
     child.stdin.on("error", () => {});
@@ -189,29 +287,70 @@ interface AttemptRun {
   traceFiles: string[];
 }
 
-/** Lists trace files an agent wrote into its per-attempt directory, as absolute paths. */
-function traceFilesIn(dir: string): string[] {
-  try {
-    return readdirSync(dir)
-      .filter((f) => /\.(jsonl|ndjson|json)$/i.test(f))
-      .sort()
-      .map((f) => join(dir, f));
-  } catch {
-    return [];
-  }
+/**
+ * The agent's per-attempt trace directory as a trace source, read with every subfolder (see loadTraces), or nothing
+ * when the agent removed the directory.
+ */
+function traceFilesIn(dir: string): TraceSource[] {
+  return existsSync(dir) ? [{ path: dir, allSubfolders: true }] : [];
 }
 
-/** Marks a trace path that lies outside both folders, so only its file name is stored. */
+/** Marks a trace path that lies outside both folders and came from no `traces:` entry, so only its file name is stored. */
 export const OUTSIDE_FOLDERS_NOTE = "(outside the suite and results folders, so only the file name is kept)";
 
 /**
- * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
- * otherwise relative to the results folder (outDir) when inside that, otherwise only the file name with a note.
- * Never an absolute path, so a home folder or user name does not leak.
+ * A `traces:` path with a leading `~` (alone, or followed by a slash) replaced by the home folder (os.homedir(), which
+ * reads HOME where it is set). Other paths are returned as they are. Run and rejudge both read a case's `traces:`
+ * through this, so they find the same files.
  */
-export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined): string {
+export function expandHome(path: string, home: string = homedir()): string {
+  if (path === "~") return home;
+  if (path.startsWith("~/") || (sep === "\\" && path.startsWith("~\\"))) return join(home, path.slice(2));
+  return path;
+}
+
+/** A case's `traces:` paths as the runner and rejudge read them: with `~` expanded (see expandHome). */
+export function suiteTracePaths(c: SuiteCase): string[] {
+  return (c.traces ?? []).map((path) => expandHome(path));
+}
+
+/** The start of the stored path of a file that `traces:` entry `entry` (1-based) gave, outside both folders. */
+export function suiteTracesMarker(entry: number): string {
+  return `[suite traces: entry ${entry}]`;
+}
+
+/** Reads the entry number from a stored path that starts with suiteTracesMarker, or returns undefined. */
+export function suiteTracesEntry(stored: string): number | undefined {
+  const match = /^\[suite traces: entry ([1-9]\d{0,5})\] /.exec(stored);
+  return match === null ? undefined : Number(match[1]);
+}
+
+/**
+ * The `traces:` entry (1-based) that gives `absolute`, with the file's path relative to the folder that holds the
+ * entry: the entry itself, a file inside it when it is a folder, or the `<entry>.jsonl` beside it (see loadTraces).
+ */
+function fromSuiteTraces(absolute: string, suiteDir: string, suiteTraces: readonly string[]): { entry: number; path: string } | undefined {
+  const file = resolve(absolute);
+  for (const [index, configured] of suiteTraces.entries()) {
+    const entry = resolve(suiteDir, expandHome(configured));
+    if (file === entry || file === `${entry}.jsonl` || isInside(entry, file)) return { entry: index + 1, path: relative(dirname(entry), file) || basename(file) };
+  }
+  return undefined;
+}
+
+/**
+ * How a trace path is stored in results.json, which can be published: relative to the suite folder when inside it,
+ * otherwise relative to the results folder (outDir) when inside that. A file outside both that a `traces:` entry of
+ * the case gave (`suiteTraces`, as the suite file has them) is stored as suiteTracesMarker(entry) and its path
+ * relative to the folder that holds the entry, and rejudge reads that entry again from the suite file. Any other
+ * file is stored as its file name with OUTSIDE_FOLDERS_NOTE. Never an absolute path, so a home folder or user name
+ * does not leak.
+ */
+export function storedTracePath(absolute: string, suiteDir: string, outDir: string | undefined, suiteTraces: readonly string[] = []): string {
   if (isInside(suiteDir, absolute)) return relative(resolve(suiteDir), resolve(absolute)) || ".";
   if (outDir !== undefined && isInside(outDir, absolute)) return relative(resolve(outDir), resolve(absolute)) || ".";
+  const given = fromSuiteTraces(absolute, suiteDir, suiteTraces);
+  if (given !== undefined) return `${suiteTracesMarker(given.entry)} ${given.path}`;
   return `${basename(absolute)} ${OUTSIDE_FOLDERS_NOTE}`;
 }
 
@@ -253,12 +392,30 @@ export function prepareTraceDir(root: string, caseId: string, attempt: number): 
   return dir;
 }
 
-async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<AttemptRun> {
+/** What every case of one run shares: the calibration gate (when the suite asks for one) and the secrets to redact. */
+interface SuiteContext {
+  gate: CalibrationGate | undefined;
+  /** secretValues of the run's environment, the same values writeResults redacts from what it stores. */
+  secrets: readonly string[];
+}
+
+/**
+ * The copy of an attempt's output that the judge gets. An output the command printed is redacted as writeResults
+ * redacts results.json (redactText with the same secret values), so the judge never receives a secret that redaction
+ * finds, and run and rejudge judge the same text. A fixed output comes from the suite file, and rejudge judges the
+ * suite's own copy of it, so it is sent as it is.
+ */
+export function judgeOutput(output: string, fixed: boolean, secrets: readonly string[]): string {
+  return fixed ? output : redactText(output, secrets);
+}
+
+async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config: SuiteConfig, opts: RunOptions, suite: SuiteContext): Promise<AttemptRun> {
   let output: string;
   let outputTruncated = false;
   let exitCode: number | null;
   let durationMs = 0;
-  const tracePaths: string[] = [...(c.traces ?? [])];
+  let note: string | undefined;
+  const tracePaths: TraceSource[] = suiteTracePaths(c);
 
   if (c.output !== undefined) {
     output = c.output;
@@ -288,6 +445,7 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
     outputTruncated = r.stdoutTruncated;
     exitCode = r.exitCode;
     durationMs = r.durationMs;
+    note = runnerNote(r);
     if (r.timedOut || r.spawnError !== undefined) {
       const message = r.timedOut ? `command timed out after ${timeoutMs} ms and was stopped` : `command could not start: ${r.spawnError}`;
       return { output, outputTruncated, exitCode, durationMs, checks: failedChecks(c, message), traces: [], traceFiles: [] };
@@ -299,13 +457,15 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
 
   let traces: Trace[] | undefined;
   let traceErrors: string[] | undefined;
+  let traceNotes: string[] | undefined;
   let traceFiles: string[] = [];
   if (tracePaths.length > 0) {
     try {
-      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir));
+      const loaded = await loadTraces(tracePaths, opts.cwd, (absolute) => storedTracePath(absolute, opts.cwd, opts.outDir, c.traces));
       traces = loaded.traces;
       traceFiles = loaded.files;
       if (loaded.errors.length > 0) traceErrors = loaded.errors;
+      if (loaded.notes.length > 0) traceNotes = loaded.notes;
     } catch (err) {
       // A trace problem must never sink the run: trajectory checks report it as an error instead.
       traces = [];
@@ -314,14 +474,19 @@ async function runAttempt(c: SuiteCase, attempt: number, repeat: number, config:
   }
 
   const checks: CheckResult[] = [];
+  const judged = judgeOutput(output, c.output !== undefined, suite.secrets);
   for (const [index, a] of c.assert.entries()) {
-    const ctx: AssertionContext = { caseId: c.id, index, output, exitCode, judge: opts.judge, input: c.input };
+    // Only llm-rubric sends the output to the judge; every other check reads the output as the command printed it.
+    const ctx: AssertionContext = { caseId: c.id, index, output: a.type === "llm-rubric" ? judged : output, exitCode, judge: opts.judge, input: c.input };
     if (traces !== undefined) ctx.traces = traces;
     if (traceErrors !== undefined) ctx.traceErrors = traceErrors;
+    if (traceNotes !== undefined) ctx.traceNotes = traceNotes;
     if (needsTraces(c) || repeat > 1) ctx.durationMs = durationMs;
-    if (gate !== undefined) ctx.calibration = gate;
+    if (suite.gate !== undefined) ctx.calibration = suite.gate;
     if (outputTruncated) ctx.outputCutAtBytes = MAX_OUTPUT_BYTES;
-    checks.push(await evaluateAssertion(a, ctx));
+    const check = await evaluateAssertion(a, ctx);
+    if (note !== undefined) check.details = { ...check.details, note };
+    checks.push(check);
   }
   return { output, outputTruncated, exitCode, durationMs, checks, traces: traces ?? [], traceFiles };
 }
@@ -351,12 +516,12 @@ function maskLeaks(c: SuiteCase, run: AttemptRun): AttemptRun {
   return { ...run, ...maskLeakedAttempt(privacyValues, run.output, run.checks) };
 }
 
-async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate: CalibrationGate | undefined): Promise<CaseResult> {
+async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, suite: SuiteContext): Promise<CaseResult> {
   const repeat = c.repeat ?? config.repeat ?? 1;
   const runs: AttemptRun[] = [];
   // Attempts of one case run one after another, so a flaky agent's attempts do not compete for resources.
   for (let attempt = 1; attempt <= repeat; attempt++) {
-    const run = maskLeaks(c, await runAttempt(c, attempt, repeat, config, opts, gate));
+    const run = maskLeaks(c, await runAttempt(c, attempt, repeat, config, opts, suite));
     // Every check of a repeated case, including those of an attempt that failed before its checks ran, carries
     // its attempt: an "@<attempt>" id suffix and details.attempt, so ids stay unique across attempts.
     if (repeat > 1) for (const check of run.checks) markAttempt(check, attempt);
@@ -391,17 +556,21 @@ async function runCase(c: SuiteCase, config: SuiteConfig, opts: RunOptions, gate
 export async function runSuite(config: SuiteConfig, opts: RunOptions): Promise<RunResult> {
   const now = opts.now ?? (() => new Date());
   const startedAt = now().toISOString();
-  const gate = config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined;
-  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, gate));
+  const suite: SuiteContext = {
+    gate: config.calibration ? loadCalibrationGate(config.calibration, opts.cwd) : undefined,
+    secrets: secretValues(opts.env ?? process.env),
+  };
+  const cases = await mapLimit(config.cases, opts.concurrency ?? DEFAULT_CONCURRENCY, (c) => runCase(c, config, opts, suite));
   const summary = summarise(cases.flatMap((c) => c.checks));
 
   const failureReasons: string[] = [];
-  if (summary.overall === null) failureReasons.push("no checks ran, so there is no score");
+  if (summary.overall === null) failureReasons.push(noScoreReason(summary));
   else if (summary.overall < config.threshold) {
-    failureReasons.push(`score ${formatPercent(summary.overall)} is below the threshold of ${formatPercent(config.threshold)}`);
+    const [score, threshold] = formatScoreAndThreshold(summary.overall, config.threshold);
+    failureReasons.push(`score ${score} is below the threshold of ${threshold}`);
   }
   if (config.requireJudge && summary.judgeSkipped > 0) {
-    const who = opts.judge ? `judge ${opts.judge.id} unavailable` : "no judge configured";
+    const who = !opts.judge || opts.judge.id === "none" ? "no judge configured" : `judge ${opts.judge.id} unavailable`;
     failureReasons.push(`judge required but ${summary.judgeSkipped} judged check${summary.judgeSkipped === 1 ? " was" : "s were"} skipped (${who})`);
   }
 

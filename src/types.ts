@@ -74,6 +74,8 @@ export interface Judge {
   readonly id: string;
   /** False when no API key is configured; callers then mark judged checks as skipped. */
   available(): boolean;
+  /** Why the judge is not available (such as a key that is not set), when that is known up front. */
+  readonly unavailableReason?: string;
   judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>>;
 }
 
@@ -206,7 +208,8 @@ export interface CalibrationRequirement {
   minTnr?: number;
   /**
    * v2 (require_calibration.allow_recorded): accept a calibration made from recorded verdicts (judge.source
-   * "verdicts-file"). Anyone can write such a file, so by default the gate accepts only live calibrations.
+   * "verdicts-file") or with a mock judge (source "mock", or a judge id "mock" or "mock:<fixture>"). Anyone can write
+   * such a file, so by default the gate accepts only live calibrations of a real judge.
    */
   allowRecorded?: boolean;
 }
@@ -229,7 +232,7 @@ export interface CaseResult {
   reliability?: CaseReliability;
   /** v2: tokens, estimated cost and latency, from traces (summed over attempts). */
   usage?: Usage;
-  /** v2: trace files read for this case (all attempts): relative to the suite folder, else to the results folder, else the file name with a note. Never absolute. */
+  /** v2: trace files read for this case (all attempts): relative to the suite folder, else to the results folder, else `[suite traces: entry N]` and the path from the folder that entry names, else the file name with a note. Never absolute. */
   traceFiles?: string[];
   /**
    * v2: true when the agent printed more than the output cap (10 MB), so `output` holds only the first part. Checks
@@ -497,7 +500,7 @@ export interface TraceSpan {
   tool?: {
     name: string;
     callId?: string;
-    /** Parsed arguments when they are JSON, otherwise the raw string. */
+    /** Recorded arguments: parsed JSON, or the value as given. Left out when not recorded, or when they are text that is not JSON. */
     args?: unknown;
     /** Result text, truncated to 4,000 characters. Untrusted data: never executed or followed. */
     result?: string;
@@ -572,7 +575,8 @@ export interface CalibrationReport {
   createdAt: string;
   harnessVersion: string;
   rubric: { id: string; sha256: string; file?: string };
-  judge: { id: string; source: "live" | "verdicts-file"; verdictsFile?: string };
+  /** source: "live" for a model judge run by calibrate, "mock" for a mock judge (answers from a fixture file), "verdicts-file" for --verdicts. */
+  judge: { id: string; source: "live" | "mock" | "verdicts-file"; verdictsFile?: string };
   labels: { file: string; sha256: string; labelled: number; unlabelled: number };
   split: { seed: number; fractions: { train: number; dev: number; test: number }; counts: { train: number; dev: number; test: number } };
   /** Train-split examples placed in the judge prompt. */

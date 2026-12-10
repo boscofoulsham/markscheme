@@ -72,14 +72,14 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
     ]);
   });
 
-  it("keeps nanosecond numbers beyond 2^53 exact to the millisecond", () => {
+  it("keeps nanosecond numbers beyond 2^53 exact to the microsecond", () => {
     // As a double, 1765270800999999999 rounds up to ...801000000000, which would give the wrong millisecond.
     expect(Math.floor(Number("1765270800999999999") / 1e6)).toBe(1765270801000);
     // Written as raw text: a JavaScript number literal would already be rounded.
     const line = flat({ start_time_unix_nano: "START", end_time_unix_nano: "1765270801999999999" }).replace('"START"', "1765270800999999999");
     const span = only(spansOf(line));
-    expect(span.startMs).toBe(1765270800999);
-    expect(span.endMs).toBe(1765270801999);
+    expect(span.startMs).toBe(1765270800999.999);
+    expect(span.endMs).toBe(1765270801999.999);
   });
 
   it("classifies spans by gen_ai.operation.name, not by span name", () => {
@@ -96,8 +96,10 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
       [undefined, "other"],
     ];
     for (const [op, kind] of table) expect(kindForOperation(op)).toBe(kind);
-    const span = only(spansOf(flat({ name: "execute_tool search" }, { "gen_ai.operation.name": "chat" })));
-    expect(span.kind).toBe("llm");
+    const r = parseTraceText(flat({ name: "execute_tool search" }, { "gen_ai.operation.name": "chat" }), "t.jsonl");
+    expect(only(r.traces.flatMap((t) => t.spans)).kind).toBe("llm");
+    // The span name contradicts the operation, so the clash is a trace problem (see traces-tool-evidence-conflict.test.ts).
+    expect(r.errors).toEqual(['t.jsonl:1: span has gen_ai.operation.name "chat" but the span name "execute_tool search" marks a tool call, so it was not counted as one']);
   });
 
   it("reads gen_ai.system as the deprecated alias of gen_ai.provider.name", () => {
@@ -112,10 +114,10 @@ describe("parseTraceText: flat OTel GenAI lines", () => {
     expect(tool.tool?.name).toBe("lookup");
   });
 
-  it("parses JSON tool arguments, keeps other strings raw, and keeps objects as they are", () => {
+  it("parses JSON tool arguments, leaves out strings that are not JSON, and keeps objects as they are", () => {
     const toolLine = (args: unknown) => flat({ name: "execute_tool x" }, { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "x", "gen_ai.tool.call.arguments": args });
     expect(only(spansOf(toolLine('{"a":[1,2]}'))).tool?.args).toEqual({ a: [1, 2] });
-    expect(only(spansOf(toolLine("not json"))).tool?.args).toBe("not json");
+    expect(only(spansOf(toolLine("not json"))).tool).not.toHaveProperty("args");
     expect(only(spansOf(toolLine({ nested: { b: true } }))).tool?.args).toEqual({ nested: { b: true } });
   });
 
@@ -287,7 +289,7 @@ describe("parseTraceText: Claude Code transcripts", () => {
     expect(byId.get("t_empty")?.error).toBe("tool error");
   });
 
-  it("skips synthetic and API error messages and other line types without errors", () => {
+  it("skips synthetic messages and other line types without errors, and makes an API error line an errored span", () => {
     const text = [
       JSON.stringify({ type: "summary", summary: "s", leafUuid: "u" }),
       JSON.stringify({ type: "queue-operation", operation: "enqueue" }),
@@ -298,7 +300,10 @@ describe("parseTraceText: Claude Code transcripts", () => {
     ].join("\n");
     const r = parseTraceText(text, "skip.jsonl");
     expect(r.errors).toEqual([]);
-    expect(only(r.traces).spans.map((s) => s.id)).toEqual(["msg_real"]);
+    expect(r.traces.flatMap((t) => t.spans).map((s) => [s.id, s.kind, s.error])).toEqual([
+      ["api-error:err", "other", "API error"],
+      ["msg_real", "llm", undefined],
+    ]);
   });
 
   it("reports a tool_result with no matching tool_use and an assistant line with no message", () => {
@@ -345,8 +350,9 @@ describe("orderSpans", () => {
 
 describe("JSON helpers", () => {
   it("converts nanoseconds to milliseconds and treats 0 or junk as no time", () => {
-    expect(nanosToMs("1765270800123456789")).toBe(1765270800123);
+    expect(nanosToMs("1765270800123456789")).toBe(1765270800123.456);
     expect(nanosToMs(1765270800123000000)).toBe(1765270800123);
+    expect(nanosToMs("1765270800000000100")).toBe(1765270800000);
     expect(nanosToMs("0")).toBeNull();
     expect(nanosToMs("12abc")).toBeNull();
     expect(nanosToMs(-5)).toBeNull();
@@ -375,7 +381,7 @@ describe("JSON helpers", () => {
 describe("loadTraces", () => {
   const tmp = () => mkdtempSync(join(tmpdir(), "markscheme-traces-"));
 
-  it("reads directories (sorted, not recursive, trace extensions only) and files, relative to baseDir", async () => {
+  it("reads directories (sorted, with their subfolders, trace extensions only) and files, relative to baseDir", async () => {
     const dir = tmp();
     mkdirSync(join(dir, "runs", "nested"), { recursive: true });
     writeFileSync(join(dir, "runs", "b.jsonl"), flat({ trace_id: "tb", span_id: "1" }));
@@ -384,8 +390,8 @@ describe("loadTraces", () => {
     writeFileSync(join(dir, "runs", "nested", "c.jsonl"), flat({ trace_id: "tc", span_id: "1" }));
     writeFileSync(join(dir, "one.json"), flat({ trace_id: "t1", span_id: "1" }));
     const r = await loadTraces(["runs", "one.json", "missing.jsonl"], dir);
-    expect(r.files).toEqual([join("runs", "a.ndjson"), join("runs", "b.jsonl"), "one.json"]);
-    expect(r.traces.map((t) => t.id)).toEqual(["ta", "tb", "t1"]);
+    expect(r.files).toEqual([join("runs", "a.ndjson"), join("runs", "b.jsonl"), join("runs", "nested", "c.jsonl"), "one.json"]);
+    expect(r.traces.map((t) => t.id)).toEqual(["ta", "tb", "tc", "t1"]);
     expect(r.errors).toEqual(["missing.jsonl: trace path not found"]);
   });
 

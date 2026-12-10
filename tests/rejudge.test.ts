@@ -11,6 +11,7 @@ import { createMockJudge } from "../src/judge/index.ts";
 import { parseSuite } from "../src/config.ts";
 import { runSuite } from "../src/runner.ts";
 import { summarise } from "../src/score.ts";
+import { HARNESS_VERSION } from "../src/version.ts";
 import type { CaseResult, CheckResult, RunResult, ShieldsBadge, SuiteCase } from "../src/types.ts";
 
 function capture(cwd: string, env: Record<string, string | undefined> = {}) {
@@ -161,7 +162,7 @@ describe("markscheme rejudge", () => {
     expect(bad.reliability).toMatchObject({ n: 3, passes: 0, passHatK: 0 });
     expect(good.reliability).toMatchObject({ n: 3, passes: 3, passHatK: 1 });
     expect(run.reliability).toMatchObject({ k: 3, passHatK: 0.5, passRate: 0.5 });
-    expect(readJson<ShieldsBadge>(join(dir, "judged/score.json"))).toEqual({ schemaVersion: 1, label: "markscheme", message: "pass^3 50%", color: "yellow" });
+    expect(readJson<ShieldsBadge>(join(dir, "judged/score.json"))).toEqual({ schemaVersion: 1, label: "markscheme", message: "pass^3 50% (mock judge)", color: "grey" });
     expect(readFileSync(join(dir, "judged/summary.md"), "utf8")).toContain(`Judge: ${mockSpec(dir)} (available)`);
     // No agent code ran.
     expect(existsSync(join(dir, "agent-ran.txt"))).toBe(false);
@@ -196,7 +197,7 @@ describe("markscheme rejudge", () => {
     expect(below.out).toContain("score 75% is below the threshold of 80%");
     const noJudge = await rejudge(dir, ["--judge", "none", "--require-judge"]);
     expect(noJudge.code).toBe(1);
-    expect(noJudge.out).toContain("judge required but 6 judged checks were skipped (judge none unavailable)");
+    expect(noJudge.out).toContain("judge required but 6 judged checks were skipped (no judge configured)");
     const badge = readJson<ShieldsBadge>(join(dir, "judged/score.json"));
     expect(badge.color).toBe("red");
   });
@@ -235,7 +236,7 @@ describe("markscheme rejudge", () => {
     const run = readJson<RunResult>(join(dir, "judged/results.json"));
     const judged = run.cases.flatMap((k) => k.checks.filter((x) => x.judged));
     expect(judged.map((k) => k.status)).toEqual(["error", "error"]);
-    expect(judged[0]?.message).toMatch(/^rubric: stale: calibrated with judge .+, running mock$/);
+    expect(judged[0]?.message).toMatch(/^rubric: stale: calibrated with judge .+, but this run uses judge mock$/);
     expect(judged[1]?.message).toBe("rubric-ungrounded: no calibration for this rubric");
   });
 
@@ -273,8 +274,9 @@ describe("markscheme rejudge", () => {
     expect(await main(["rejudge", "--results", "v1.json", "--judge", mockSpec(dir), "--out", "judged"], c.io)).toBe(0);
     const run = readJson<RunResult>(join(dir, "judged/results.json"));
     expect(run.cases[0]?.checks[0]).toMatchObject({ status: "pass", message: "rubric met: saw the input" });
-    expect(run.harnessVersion).toBe("1.0.0");
-    expect(run.cases[0]?.input).toBeUndefined();
+    // This markscheme scored the run, and the input shown is the suite's, the one the judge saw.
+    expect(run.harnessVersion).toBe(HARNESS_VERSION);
+    expect(run.cases[0]?.input).toBe("question-xyz");
   });
 
   it("keeps a rubric check whose attempt failed before any check ran", async () => {

@@ -36,7 +36,7 @@ describe("bundled calibration example", () => {
     const run = JSON.parse(readFileSync(join(outDir, "results.json"), "utf8")) as RunResult;
     const judged = run.cases.flatMap((c) => c.checks).filter((c) => c.judged);
     expect(judged.map((c) => [c.status, c.message])).toEqual([
-      ["error", "rubric: stale: calibrated with judge claude-haiku-5-5 (agent session, isolated batches), running mock"],
+      ["error", "rubric: stale: calibrated with judge claude-haiku-5-5 (agent session, isolated batches), but this run uses judge mock"],
       ["error", "rubric-ungrounded: no calibration for this rubric"],
     ]);
     expect(run.summary.deterministic).toBe(1);

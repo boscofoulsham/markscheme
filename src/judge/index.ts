@@ -59,6 +59,7 @@ export function skippedJudge(id: string, reason: string): Judge {
   return {
     id,
     available: () => false,
+    unavailableReason: reason,
     async judge<T>(_req: JudgeRequest): Promise<JudgeResponse<T>> {
       return { status: "skipped", reason };
     },

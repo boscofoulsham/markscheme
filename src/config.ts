@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { jsonSchemaProblems } from "./assertions/json-schema.ts";
 import { validatePrivacyLeakValue, validateStaleFactValue } from "./assertions/memory.ts";
 import { isTrajectoryType, TRAJECTORY_TYPES, validateTrajectoryValue } from "./assertions/trajectory.ts";
 import type { Assertion, AssertionType, CalibrationRequirement, RetrievalMetric, RetrievalSpec, SuiteCase, SuiteConfig } from "./types.ts";
@@ -111,11 +112,41 @@ const repeatSchema = z
   .min(1, { error: "must be 1 or more" })
   .max(MAX_REPEAT, { error: `must be ${MAX_REPEAT} or less` });
 
+/** The closest assertion type to a mistyped one, by edit distance, when it is close enough to be a typo. */
+export function closestAssertionType(input: string): string | null {
+  let best: string | null = null;
+  let bestDistance = Infinity;
+  for (const t of ASSERTION_TYPES) {
+    const d = editDistance(input.toLowerCase(), t);
+    if (d < bestDistance) {
+      best = t;
+      bestDistance = d;
+    }
+  }
+  return best !== null && bestDistance <= Math.max(2, Math.floor(input.length / 4)) ? best : null;
+}
+
+function editDistance(a: string, b: string): number {
+  if (a.length > 64 || b.length > 64) return Infinity;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+function unknownTypeMessage(input: unknown): string {
+  const guess = typeof input === "string" ? closestAssertionType(input) : null;
+  return `${guess === null ? "" : `unknown type "${String(input)}"; did you mean "${guess}"? `}expected one of: ${ASSERTION_TYPES.join(", ")}`;
+}
+
 const assertionSchema = z
   .strictObject({
-    type: z.enum(ASSERTION_TYPES, { error: `expected one of: ${ASSERTION_TYPES.join(", ")}` }),
+    type: z.enum(ASSERTION_TYPES, { error: (issue) => unknownTypeMessage(issue.input) }),
     value: z.unknown().optional(),
-    weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).optional(),
+    weight: z.number({ error: "expected a number" }).min(0, { error: "must be 0 or more" }).max(1_000_000, { error: "must be 1000000 or less" }).optional(),
     name: z.string({ error: "expected a string" }).optional(),
     // retrieval only (contract with mcp-commonplace): expected ids, cut-off, metrics and minimums.
     // Ids are opaque strings compared exactly, so numbers are refused rather than converted (007 would become 7).
@@ -175,6 +206,10 @@ const assertionSchema = z
     } else if (a.type === "json-schema") {
       if (typeof a.value !== "object" || a.value === null || Array.isArray(a.value)) {
         bad(`"json-schema" needs a JSON schema object as its value`);
+      } else {
+        // A schema with a keyword markscheme does not check is refused here, not at check time.
+        const problems = jsonSchemaProblems(a.value);
+        if (problems.length > 0) bad(`"json-schema" schema cannot be checked: ${problems.join("; ")}`);
       }
     } else if (a.type === "british-english") {
       const v = a.value;
@@ -472,7 +507,7 @@ export async function loadSuite(path: string): Promise<SuiteConfig> {
     text = await readFile(path, "utf8");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    throw new ConfigError(path, [code === "ENOENT" ? `(root): file not found: ${path}` : `(root): cannot read ${path} (${code ?? (err as Error).message})`]);
+    throw new ConfigError(path, [code === "ENOENT" ? `(root): file not found: ${path} (pass --config <suite file>, or run from the folder that holds it)` : `(root): cannot read ${path} (${code ?? (err as Error).message})`]);
   }
   return parseSuite(text, dirname(resolve(path)), path);
 }

@@ -10,7 +10,7 @@ import { evaluatePrivacyLeak, evaluateStaleFact } from "./assertions/memory.ts";
 import { evaluateRetrieval } from "./assertions/retrieval.ts";
 import { judgeRubric, type CalibrationGate } from "./assertions/rubric.ts";
 import { evaluateTrajectory, isTrajectoryType } from "./assertions/trajectory.ts";
-import { deepEqual, validateJsonSchema } from "./assertions/json-schema.ts";
+import { deepEqual, JsonSchemaError, validateJsonSchema } from "./assertions/json-schema.ts";
 import type { Assertion, AssertionType, CheckResult, Judge, JsonSchema, RetrievalSpec, Trace } from "./types.ts";
 
 export { validateJsonSchema } from "./assertions/json-schema.ts";
@@ -32,6 +32,8 @@ export interface AssertionContext {
   traces?: Trace[];
   /** v2: problems reading this attempt's traces (trajectory checks report them as errors). */
   traceErrors?: string[];
+  /** v2.1.1: notes from reading traces that do not change a verdict (repeated identical spans dropped). */
+  traceNotes?: string[];
   /** v2: command duration, used by latency-budget when there are no trace timings. */
   durationMs?: number;
   /** v2: calibration gate for llm-rubric (present when the suite sets judge.require_calibration). */
@@ -160,7 +162,13 @@ async function checkWholeOutput(a: Assertion, ctx: AssertionContext): Promise<Ve
       if (typeof v !== "object" || v === null || Array.isArray(v)) return error("json-schema needs a schema object as its value");
       const parsed = parseJson(output);
       if (!parsed.ok) return fail(`is not valid JSON: ${parsed.reason}`);
-      const errors = validateJsonSchema(parsed.value, v as JsonSchema);
+      let errors: string[];
+      try {
+        errors = validateJsonSchema(parsed.value, v as JsonSchema);
+      } catch (err) {
+        if (err instanceof JsonSchemaError) return error(err.message);
+        throw err;
+      }
       return verdict(
         errors.length === 0,
         "matches the JSON schema",

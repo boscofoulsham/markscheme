@@ -225,7 +225,7 @@ cases:
       - type: contains
         value: "judging deferred"
       - type: regex
-        value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"
+        value: "/exit=0[\\s\\S]*judged 1 rubric check again[\\s\\S]*tickly-assistant: 100% \\(mock judge\\) \\(threshold 80%\\) PASSED[\\s\\S]*exit=0/"
 
   # v2.1 synth and axial coding, with mock judges (no key needed)
   - id: synth-mock-fixture
@@ -325,3 +325,14 @@ cases:
         value: "/model modes +1\\.00 +1\\.00 \\(30 of 30\\) +1\\.00 \\(30 of 30\\) +0/"
       - type: contains
         value: "exit=0"
+
+  # The calibration gate refuses reports on their numbers, not only stale or missing ones.
+  - id: calibration-gate-refuses-on-numbers
+    vars: { cmd: "cd ../.. && node scripts/gate-check.ts examples/calibration/calibration-ungrounded.json examples/calibration/rubric-ungrounded.md; echo \"exit=$?\"; node scripts/gate-check.ts examples/calibration/calibration-partial.json examples/calibration/rubric-partial.md --min-tpr 0.8 --min-tnr 0.8; echo \"exit=$?\"; node scripts/gate-check.ts examples/calibration/calibration.json examples/calibration/rubric.md --min-tpr 0.8 --min-tnr 0.8; echo \"exit=$?\"" }
+    assert:
+      - type: regex
+        value: "/refused: the judge does no better than chance on the test split \\(TPR 0\\.00 \\+ TNR 1\\.00 is not above 1\\)\\nexit=1/"
+      - type: regex
+        value: "/refused: calibration below threshold: test TPR 0\\.50 is under 0\\.80[^\\n]*\\nexit=1/"
+      - type: regex
+        value: "/accepted\\nexit=0/"

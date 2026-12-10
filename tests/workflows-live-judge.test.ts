@@ -15,7 +15,7 @@ interface Step {
 interface Workflow {
   on: Record<string, unknown>;
   permissions: Record<string, string>;
-  jobs: Record<string, { env?: Record<string, string>; steps: Step[] }>;
+  jobs: Record<string, { env?: Record<string, string>; steps: (Step & { env?: Record<string, string> })[] }>;
 }
 
 const text = readFileSync(".github/workflows/live-judge.yml", "utf8");
@@ -33,12 +33,19 @@ describe("live-judge workflow", () => {
     expect(wf.permissions).toEqual({ contents: "read" });
   });
 
-  it("passes the key only through the job env, never into a run script or a with block", () => {
-    expect(job.env).toEqual({ ANTHROPIC_API_KEY: "${{ secrets.ANTHROPIC_API_KEY }}" });
+  it("puts the key only on the two steps that need it, never at job level, in a run script or a with block", () => {
+    expect(job.env).toBeUndefined();
+    const withKey = job.steps.filter((step) => step.env?.ANTHROPIC_API_KEY !== undefined).map((step) => step.id ?? step.name);
+    expect(withKey).toEqual(["key", "Calibrate Claude Haiku 5.5 on the bundled labels"]);
     for (const step of job.steps) {
+      if (step.env?.ANTHROPIC_API_KEY !== undefined) expect(step.env.ANTHROPIC_API_KEY).toBe("${{ secrets.ANTHROPIC_API_KEY }}");
       expect(step.run ?? "").not.toMatch(/\$\{\{/);
       expect(JSON.stringify(step.with ?? {})).not.toMatch(/secrets\./);
     }
+  });
+
+  it("installs without running install scripts", () => {
+    expect(job.steps.some((step) => step.run === "npm ci --ignore-scripts")).toBe(true);
   });
 
   it("skips every later step when the key is missing", () => {

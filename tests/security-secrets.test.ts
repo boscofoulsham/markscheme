@@ -90,10 +90,10 @@ describe("finding 2a: secrets are removed from the agent's environment", () => {
 
 describe("finding 2b: secret values are redacted from everything markscheme writes", () => {
   it("redacts long values of secret-looking names, longest first", () => {
-    const secrets = secretValues({ A_TOKEN: "abcdefgh", B_KEY: "abcdefghijkl", SHORT_SECRET: "1234567", PATH: "/usr/local/bin/x" });
-    expect(secrets).toEqual(["abcdefghijkl", "abcdefgh"]);
-    expect(redactText("x abcdefghijkl y abcdefgh", secrets)).toBe("x *** y ***");
-    expect(redactDeep({ a: ["abcdefgh"], n: 3, b: null, c: { d: "pre-abcdefgh" } }, secrets)).toEqual({ a: ["***"], n: 3, b: null, c: { d: "pre-***" } });
+    const secrets = secretValues({ A_TOKEN: "abcdefg1", B_KEY: "abcdefg1ijkl", SHORT_SECRET: "1234567", PATH: "/usr/local/bin/x" });
+    expect(secrets).toEqual(["abcdefg1ijkl", "abcdefg1"]);
+    expect(redactText("x abcdefg1ijkl y abcdefg1", secrets)).toBe("x *** y ***");
+    expect(redactDeep({ a: ["abcdefg1"], n: 3, b: null, c: { d: "pre-abcdefg1" } }, secrets)).toEqual({ a: ["***"], n: 3, b: null, c: { d: "pre-***" } });
   });
 
   it("writes results, summary, report and step summary with the agent's leaked secret replaced", async () => {

@@ -405,3 +405,19 @@ describe("runCopyCheck", () => {
     expect(judged.summary.overall).toBe(1);
   });
 });
+
+describe("claims with no sources file", () => {
+  it("share one failure line naming the first and counting the rest", async () => {
+    const { mkdtempSync: mk, writeFileSync: wr } = await import("node:fs");
+    const { join: jn } = await import("node:path");
+    const { tmpdir: td } = await import("node:os");
+    const { runCopyCheck: runCheck } = await import("../src/copy/index.ts");
+    const dir = mk(jn(td(), "ms-copy-nosrc-"));
+    const { readFileSync: rd } = await import("node:fs");
+    wr(jn(dir, "c.md"), rd(jn(import.meta.dirname, "..", "examples", "copy", "copy.md"), "utf8"));
+    const run = await runCheck({ files: [jn(dir, "c.md")], cwd: dir });
+    const lines = run.failureReasons.filter((r) => r.includes("sources file is required"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/c\.md:9 claim: .*\(and 2 more claims for the same reason\)$/);
+  });
+});

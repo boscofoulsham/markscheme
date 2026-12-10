@@ -4,6 +4,7 @@
 import { clusteredPassRate, mean, passAtK, passHatK, seededRng, variance, wilson } from "../stats/index.ts";
 import type { ClusterCount } from "../stats/index.ts";
 import { addTokens } from "../traces/json.ts";
+import { llmCallsOf } from "../traces/nested.ts";
 import type { AttemptResult, CaseReliability, CaseResult, SuiteReliability, Trace, TraceSpan, Usage } from "../types.ts";
 import { estimateCostUsd, type CacheTokens } from "./prices.ts";
 
@@ -51,7 +52,8 @@ export function spanTiming(spans: readonly TraceSpan[]): SpanTiming {
       incomplete++;
     }
   }
-  return { extentMs: complete > 0 ? last - first : null, complete, incomplete };
+  // Span times are kept to the microsecond (see nanosToMs); the extent is given in whole milliseconds.
+  return { extentMs: complete > 0 ? Math.round(last - first) : null, complete, incomplete };
 }
 
 /** Sum of token counts, capped at MAX_TOKEN_COUNT so it stays a finite, exact whole number. */
@@ -63,7 +65,8 @@ function sumTokens(counts: Iterable<number>): number {
 
 /**
  * Usage for one attempt.
- * - llmCalls and toolCalls count spans of kind "llm" and "tool". Input and output tokens are summed over llm spans.
+ * - llmCalls and toolCalls count spans of kind "llm" and "tool", except that an LLM call that two instrumentation layers
+ *   recorded as nested llm spans counts once (see src/traces/nested.ts). Input and output tokens are summed over those calls.
  *   inputTokens includes cached tokens; cacheReadTokens and cacheWriteTokens (the cached parts) are summed too and set
  *   only when an llm span reported them.
  * - costUsd is the sum of estimateCostUsd over llm spans, with cache reads and writes priced at the cache rates (an llm
@@ -72,12 +75,13 @@ function sumTokens(counts: Iterable<number>): number {
  * - latencyMs is the wall-clock extent of the complete spans (see spanTiming), otherwise durationMs.
  * - Token sums are capped at MAX_TOKEN_COUNT (src/traces/json.ts), so they stay finite whatever the traces say.
  * - With no traces at all, calls and tokens are zero, costUsd is null (we do not know what the agent spent) and latencyMs
- *   is durationMs.
+ *   is durationMs. With traces but no llm span, costUsd is null too: the agent may call models it does not trace, so a
+ *   cost of zero could be false.
  * costIsEstimate is always true.
  */
 export function usageFromTraces(traces: readonly Trace[], durationMs: number): Usage {
   const spans = traces.flatMap((t) => t.spans);
-  const llm = spans.filter((s) => s.kind === "llm");
+  const llm = llmCallsOf(traces).calls;
   const inputTokens = sumTokens(llm.map((s) => s.inputTokens ?? 0));
   const outputTokens = sumTokens(llm.map((s) => s.outputTokens ?? 0));
 
@@ -97,7 +101,7 @@ export function usageFromTraces(traces: readonly Trace[], durationMs: number): U
     toolCalls: spans.filter((s) => s.kind === "tool").length,
     inputTokens,
     outputTokens,
-    costUsd: traces.length === 0 || unpriced.size > 0 ? null : cost,
+    costUsd: llm.length === 0 || unpriced.size > 0 ? null : cost,
     costIsEstimate: true,
     latencyMs: spanTiming(spans).extentMs ?? durationMs,
   };

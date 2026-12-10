@@ -86,7 +86,7 @@ describe("loadCalibrationGate", () => {
     const gate = loadCalibrationGate({ path: "c.json" }, dirWith({ "c.json": report() }));
     expect(gate.check({ text: RUBRIC }, "anthropic:claude-sonnet-5-5")).toEqual({
       ok: false,
-      reason: "stale: calibrated with judge anthropic:claude-haiku-5-5, running anthropic:claude-sonnet-5-5",
+      reason: "stale: calibrated with judge anthropic:claude-haiku-5-5, but this run uses judge anthropic:claude-sonnet-5-5",
     });
   });
 
@@ -101,25 +101,27 @@ describe("loadCalibrationGate", () => {
       reason: "calibration below threshold: test TNR 0.95 is under 0.96 (test split: 20 passes, 20 fails)",
     });
     expect(loadCalibrationGate({ path: "c.json" }, low).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
+    // A TNR left out while the counts hold 20 human fails is a file that disagrees with itself, whatever the minimums.
     const undefinedTnr = dirWith({ "c.json": report({}, { tnr: null }) });
-    expect(loadCalibrationGate({ path: "c.json", minTnr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual({
+    const inconsistent = {
       ok: false,
-      reason: "calibration below threshold: test TNR is undefined (no human fails in the test split), minimum 0.50 (test split: 20 passes, 20 fails)",
-    });
-    expect(loadCalibrationGate({ path: "c.json", minTpr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU).ok).toBe(true);
+      reason: "the calibration file does not agree with itself: its test TNR is missing but its counts give 0.900 (re-run markscheme calibrate)",
+    };
+    expect(loadCalibrationGate({ path: "c.json", minTnr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual(inconsistent);
+    expect(loadCalibrationGate({ path: "c.json", minTpr: 0.5 }, undefinedTnr).check({ text: RUBRIC }, HAIKU)).toEqual(inconsistent);
   });
 
   it("reads every .json file in a directory and picks the newest report for the rubric and judge", () => {
     const dir = dirWith({
       "cal/a-old.json": report({ createdAt: "2026-01-01T00:00:00.000Z" }, { tpr: 0.5 }),
       "cal/b-new.json": report({ createdAt: "2026-06-01T00:00:00.000Z" }),
-      "cal/c-other.json": report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") }, judge: { id: "mock", source: "live" } }),
+      "cal/c-other.json": report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") }, judge: { id: "openai-compatible:gpt-5-mini", source: "live" } }),
       "cal/notes.txt": "not json",
     });
     const gate = loadCalibrationGate({ path: "cal", minTpr: 0.8 }, dir);
     const answer = gate.check({ text: RUBRIC }, HAIKU);
     expect(answer.ok && answer.report.createdAt).toBe("2026-06-01T00:00:00.000Z");
-    expect(gate.check({ text: "Tone." }, "mock").ok).toBe(true);
+    expect(gate.check({ text: "Tone." }, "openai-compatible:gpt-5-mini").ok).toBe(true);
   });
 
   it("makes every gated check an error naming the file when a calibration file is bad", () => {
@@ -240,7 +242,7 @@ describe("llm-rubric with a calibration gate", () => {
 
   it("errors without calling the judge when the gate refuses", async () => {
     const refusals: Array<[CalibrationGate, string, string]> = [
-      [gate(), "anthropic:claude-sonnet-5-5", "stale: calibrated with judge anthropic:claude-haiku-5-5, running anthropic:claude-sonnet-5-5"],
+      [gate(), "anthropic:claude-sonnet-5-5", "stale: calibrated with judge anthropic:claude-haiku-5-5, but this run uses judge anthropic:claude-sonnet-5-5"],
       [gate(undefined, report({}, { tnr: 0.5 })), HAIKU, "calibration below threshold: test TNR 0.50 is under 0.80 (test split: 20 passes, 20 fails)"],
       [gate(undefined, report({ rubric: { id: "tone", sha256: rubricSha256("Tone.") } })), HAIKU, "no calibration for this rubric"],
       [loadCalibrationGate({ path: "missing.json" }, dirWith({})), HAIKU, "cannot read calibration missing.json (ENOENT)"],

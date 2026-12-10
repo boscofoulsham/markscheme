@@ -1,7 +1,7 @@
 {
   "schema": "markscheme.calibration/v1",
   "createdAt": "2026-12-09T12:00:00.000Z",
-  "harnessVersion": "2.1.0",
+  "harnessVersion": "2.1.1",
   "rubric": {
     "id": "rubric-partial",
     "sha256": "a03a4ea8a601176f0e7b23c17c18e5051c834a42f7e8d40cd6a369f158065e45",

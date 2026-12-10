@@ -37,11 +37,19 @@ export async function judgeItems(
   const graded = await mapLimit(items, JUDGE_CONCURRENCY, (item) => gradeOne(judge, rubric, item));
   const failures = graded.filter((g): g is { id: string; problem: string } => "problem" in g);
   if (failures.length > 0) {
-    const listed = failures.slice(0, MAX_LISTED).map((f) => `  ${f.id}: ${f.problem}`);
-    if (failures.length > MAX_LISTED) listed.push(`  and ${failures.length - MAX_LISTED} more`);
+    // When every item failed for the same reason (a judge that is not signed in, say), say it once.
+    const reasons = new Set(failures.map((f) => f.problem));
+    const [onlyReason] = reasons;
+    const sameForAll = reasons.size === 1 && failures.length === items.length && failures.length > 1 && onlyReason !== undefined;
+    const listed = sameForAll ? [`  all ${failures.length}: ${onlyReason}`] : failures.slice(0, MAX_LISTED).map((f) => `  ${f.id}: ${f.problem}`);
+    if (!sameForAll && failures.length > MAX_LISTED) listed.push(`  and ${failures.length - MAX_LISTED} more`);
     return {
       ok: false,
-      message: `judge ${judge.id} gave no verdict for ${failures.length} of ${items.length} items:\n${listed.join("\n")}\nAnswers that succeeded are cached, so a re-run only asks about the rest.`,
+      message: `judge ${judge.id} gave no verdict for ${failures.length} of ${items.length} items:\n${listed.join("\n")}\n${
+        failures.length < items.length
+          ? "Answers that succeeded are cached, so a re-run only asks about the rest."
+          : "No item got a verdict: fix the judge (for claude-cli, sign in with claude first), or pass --verdicts <verdicts.jsonl>."
+      }`,
     };
   }
   const verdicts = new Map<string, RubricVerdict>();

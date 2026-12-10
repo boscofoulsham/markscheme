@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 
-# Third-party actions are pinned to major versions for readability. Pinning to full commit SHAs is
-# stricter (a moved tag cannot change what runs) and is worth doing for a security-sensitive repository.
+# Third-party actions are pinned to full commit SHAs (the version is in the comment beside each), so a
+# moved tag cannot change what runs.
 jobs:
   test:
     name: Node ${{ matrix.node }}
@@ -16,10 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["22.x", "24.x"]
+        # 22.18.0 is the oldest Node the package supports (engines), so it is tested as it is.
+        node: ["22.18.0", "22.x", "24.x"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -32,7 +35,7 @@ jobs:
     name: Action on the example suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -57,7 +60,7 @@ jobs:
     name: Action v2 inputs (repeat, report)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -83,7 +86,7 @@ jobs:
     name: Action judge separation (defer-judge, then rejudge)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
@@ -116,15 +119,79 @@ jobs:
           test "$JUDGE_SKIPPED" = "0"
           grep -q '"judged": *true' examples/agent-suite/.markscheme/results.json
 
+  # The eval and judge jobs of the three-job template (examples/workflows/agent-repo-v2.yml), as the action runs them: the agent writes
+  # its own trace files in one job, the artefact carries them, and a fresh job judges them. No API key anywhere.
+  template-eval:
+    name: Template flow, eval job (defer-judge, agent-written traces)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Example agents run in this job: do not leave the token in .git/config.
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          mode: run
+          working-directory: examples/traces-agent
+          config: markscheme.yml
+          defer-judge: "true"
+          repeat: "2"
+          artifact-name: markscheme-template-eval
+
+  template-judge:
+    name: Template flow, judge job (fresh checkout, rejudge from the artefact)
+    needs: template-eval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the checkout holds no results or traces
+        run: test ! -e examples/traces-agent/.markscheme
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: markscheme-template-eval
+          path: examples/traces-agent/.markscheme
+      - id: rejudge
+        uses: ./
+        with:
+          mode: rejudge
+          working-directory: examples/traces-agent
+          config: markscheme.yml
+          # A fixture judge that passes every rubric stands in for a real one, so this job needs no key.
+          judge: mock:../../evals/self/fixtures/rubric-pass.json
+          require-judge: "true"
+          repeat: "2"
+          artifact-name: markscheme-template-judged
+      - name: Check that every trajectory check was read again from the agent's traces and passed
+        env:
+          PASSED: ${{ steps.rejudge.outputs.passed }}
+          JUDGE_SKIPPED: ${{ steps.rejudge.outputs.judge-skipped }}
+        run: |
+          echo "passed=$PASSED judge-skipped=$JUDGE_SKIPPED"
+          test "$PASSED" = "true"
+          test "$JUDGE_SKIPPED" = "0"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("examples/traces-agent/.markscheme/results.json", "utf8"));
+            const checks = r.cases.flatMap((c) => c.checks);
+            const trajectory = checks.filter((ch) => ch.kind.startsWith("tool-"));
+            console.log(`${trajectory.length} trajectory checks, ${r.summary.counts.error} errors`);
+            if (r.summary.counts.error !== 0 || trajectory.length !== 8 || trajectory.some((ch) => ch.status !== "pass")) process.exit(1);
+          '
+
   self-eval:
     name: markscheme grades itself (evals/self)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Example agents run in this job: do not leave the token in .git/config.
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -135,8 +202,10 @@ jobs:
     name: Committed example files regenerate exactly
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -155,20 +224,23 @@ jobs:
     name: markscheme checks its own docs (copy loop)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
-      # DESIGN.md is left out: its v1 sections quote product menu labels with American spelling.
-      - run: node src/cli.ts copy README.md docs/loops.md docs/judges.md docs/synth.md docs/memory-pack.md docs/pages.md docs/axial-coding.md examples/calibration/README.md examples/synth/recorded/README.md examples/review/recorded/README.md examples/review/recorded-coded/README.md --config docs/copy.yml --out .markscheme/copy
+      - run: node src/cli.ts copy README.md CHANGELOG.md docs/DESIGN.md docs/loops.md docs/judges.md docs/synth.md docs/memory-pack.md docs/pages.md docs/axial-coding.md examples/calibration/README.md examples/synth/recorded/README.md examples/review/recorded/README.md examples/review/recorded-coded/README.md --config docs/copy.yml --out .markscheme/copy
 
   style:
     name: No em dashes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Fail on U+2014 in tracked files
         run: |
           # git ls-files never lists node_modules (it is ignored). The byte escape avoids the character itself.

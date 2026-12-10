@@ -120,6 +120,18 @@ describe("case scores", () => {
     expect(caseOutcome(theCase("a", [{ ...pass, weight: 2 }, { ...fail, weight: -1 }])).score).toBe(1);
     expect(caseOutcome(theCase("a", [{ ...pass, weight: 0 }]))).toEqual({ score: null, passed: true, fromAttempts: false });
   });
+  it("fails both gates when a case the baseline scored has only weight-0 checks in the candidate", () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
+    const base = baseRun({ cases: ids.map((id) => theCase(id, [pass])) });
+    const cand = baseRun({ cases: ids.map((id, i) => theCase(id, [i < 6 ? { ...fail, weight: 0 } : pass])) });
+    const r = compareRuns(base, cand, opts);
+    expect(r.counts).toMatchObject({ unscored: 6, regressed: 0 });
+    for (const policy of ["significant", "any"] as const) {
+      expect(gate(policy, r).failed).toBe(true);
+      expect(gate(policy, r).reason).toMatch(/^6 cases have a score in the baseline and none in the candidate .*; their checks have weight 0\)/);
+      expect(gate(policy, r, { allowMissing: true }).failed).toBe(false);
+    }
+  });
   it("reads files without check weights as weight 1", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-weights-"));
     const run = baseRun({ cases: [theCase("a", [pass, fail])] });
@@ -132,20 +144,29 @@ describe("case scores", () => {
     expect(await cmdCompare([file, file, "--json"], io)).toBe(0);
     expect(JSON.parse(out.join("")).cases[0].baseline.score).toBe(0.5);
   });
-  it("warns when one run scored a case by attempts and the other by checks", () => {
-    const attempts = [true, false].map((passed, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: passed ? 1 : 0, passed }));
-    const base = baseRun({ cases: [theCase("a", [pass]), theCase("b", [pass])] });
-    const cand = baseRun({ cases: [theCase("a", [pass], { attempts }), theCase("b", [pass])] });
-    const warnings = compareRuns(base, cand, opts).warnings;
-    expect(warnings).toContain('1 shared case is scored by attempt pass rate in one run and by check scores in the other ("a"), so its score differences mix two measures');
+  /** A case that ran `n` times and gave the same checks each time, tagged with their attempt as the runner does. */
+  function repeatedSame(caseId: string, checks: Array<Partial<CheckResult>>, n: number): CaseResult {
+    const tagged = Array.from({ length: n }, (_, i) => checks.map((c) => ({ ...c, details: { attempt: i + 1 } }))).flat();
+    const passed = checks.every((c) => c.status === "pass");
+    const attempts = Array.from({ length: n }, (_, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: null, passed }));
+    return theCase(caseId, tagged, { attempts });
+  }
+  it("scores a case that ran several times in one run only by check score in both runs", () => {
+    const threeOfFour = [pass, pass, pass, fail];
+    const base = baseRun({ cases: [theCase("a", threeOfFour), theCase("b", [pass])] });
+    const cand = baseRun({ cases: [repeatedSame("a", threeOfFour, 3), theCase("b", [pass])] });
+    const r = compareRuns(base, cand, opts);
+    // Each attempt fails one check of four, so its pass rate is 0, but both runs have the check score 0.75.
+    expect(r.cases[0]).toMatchObject({ change: "same", measure: "check score", repeatedInOneRun: true, baseline: { score: 0.75, passed: false }, candidate: { score: 0.75, passed: false } });
+    expect(r.repeatedInOneRun).toEqual(["a"]);
+    expect(r.warnings.join("\n")).not.toMatch(/measure/);
   });
-  it("lists at most five mixed cases by name", () => {
-    const attempts = [{ attempt: 1, output: "", exitCode: 0, durationMs: 1, score: 1, passed: true }];
-    const ids = Array.from({ length: 7 }, (_, i) => `c${i}`);
+  it("names the first ten cases that ran several times in one run only", () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
     const base = baseRun({ cases: ids.map((id) => theCase(id, [pass])) });
-    const cand = baseRun({ cases: ids.map((id) => theCase(id, [pass], { attempts })) });
-    const text = compareRuns(base, cand, opts).warnings.join("\n");
-    expect(text).toContain('("c0", "c1", "c2", "c3", "c4" and 2 more)');
+    const cand = baseRun({ cases: ids.map((id) => repeatedSame(id, [pass], 2)) });
+    const md = renderMarkdown(compareRuns(base, cand, opts), 12, 12);
+    expect(md).toContain('12 cases ran several times in one run and once in the other ("c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9" and 2 more).');
   });
   it("leaves attempts where no check ran out of the attempt pass rate", () => {
     const attempts = [true, null, false, true].map((passed, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: passed === null ? null : Number(passed), passed }));
@@ -162,9 +183,9 @@ describe("unscored cases", () => {
   function judgeSkipped(): { base: RunResult; cand: RunResult } {
     const ids = Array.from({ length: 8 }, (_, i) => `judged-${i}`);
     const det = Array.from({ length: 4 }, (_, i) => theCase(`det-${i}`, [pass]));
-    const base = baseRun({ cases: [...det, ...ids.map((id) => theCase(id, [{ ...pass, judged: true }]))] });
+    const base = baseRun({ cases: [...det, ...ids.map((id) => theCase(id, [{ ...pass, kind: "llm-rubric", judged: true }]))] });
     const cand = baseRun({
-      cases: [...det, ...ids.map((id) => theCase(id, [{ status: "skipped", score: 0, judged: true }]))],
+      cases: [...det, ...ids.map((id) => theCase(id, [{ kind: "llm-rubric", status: "skipped", score: 0, judged: true }]))],
       summary: { ...baseRun().summary, judgeSkipped: 8 },
     });
     return { base, cand };
@@ -179,10 +200,12 @@ describe("unscored cases", () => {
     expect(r.signFlip.nonZero).toBe(0);
     expect(r.bootstrap.meanDiff).toBe(0);
     expect(r.verdict).toBe("no significant change");
-    expect(r.warnings).toContain("8 cases were not scored in the candidate (all checks skipped, for example no judge key); they are left out of every test");
+    expect(r.warnings).toContain("8 cases were not scored in the candidate (all their checks were skipped); they are left out of every test");
   });
 
-  it("are listed separately and exit 0 under --fail-on-regression significant", async () => {
+  // The baseline judged these cases, so a skipped judge in the candidate could hide a regression: the gate fails
+  // (exit 1) unless --allow-skipped is given. See tests/compare-skipped-judged.test.ts for the full rule.
+  it("are listed separately, and fail --fail-on-regression significant unless --allow-skipped is given", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ms-unscored-"));
     const { base, cand } = judgeSkipped();
     const files = [["b.json", base], ["c.json", cand]].map(([name, run]) => {
@@ -192,10 +215,11 @@ describe("unscored cases", () => {
     });
     const out: string[] = [];
     const io = { stdout: (t: string) => out.push(t), stderr: () => undefined, env: {}, cwd: dir };
-    expect(await cmdCompare([...files, "--fail-on-regression", "significant"], io)).toBe(0);
+    expect(await cmdCompare([...files, "--fail-on-regression", "significant"], io)).toBe(1);
+    expect(await cmdCompare([...files, "--fail-on-regression", "significant", "--allow-skipped"], io)).toBe(0);
     const md = out.join("");
     expect(md).toContain("0 regressed, 0 fixed, 0 worsened, 0 improved, 4 unchanged, 8 unscored, 0 added, 0 removed.");
-    expect(md).toContain("| judged-0 | pass, 100% | fail, no checks ran | unscored |");
+    expect(md).toContain("| judged-0 | no deterministic checks | no deterministic checks | unscored; judged checks skipped in the candidate, not compared |");
     expect(md).toContain("McNemar on pass or fail, for information (4 shared cases with a score in both runs)");
   });
 
@@ -203,8 +227,8 @@ describe("unscored cases", () => {
     const base = baseRun({ cases: [theCase("a", [{ status: "skipped", score: 0 }]), theCase("b", [pass])] });
     const cand = baseRun({ cases: [theCase("a", [{ status: "skipped", score: 0 }]), theCase("b", [{ status: "skipped", score: 0 }])] });
     expect(compareRuns(base, cand, opts).warnings).toEqual(expect.arrayContaining([
-      "1 case was not scored in the baseline (all checks skipped, for example no judge key); it is left out of every test",
-      "2 cases were not scored in the candidate (all checks skipped, for example no judge key); they are left out of every test",
+      "1 case was not scored in the baseline (all its checks were skipped); it is left out of every test",
+      "2 cases were not scored in the candidate (all their checks were skipped); they are left out of every test",
     ]));
   });
 });

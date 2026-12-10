@@ -8,9 +8,12 @@
 // every attempt, so check j of a case belongs to attempt floor(j / n) + 1 and assertion j mod n, where n is the case's
 // assertion count. Each check's id and kind must agree with that assertion.
 //
-// results.json does not record `run --repeat <k>`, which replaces the suite's repeat for every case that has no fixed
-// output (src/cli.ts). So when the attempt counts differ from the suite's, they are accepted only if they are exactly
-// what --repeat would give for one k: the same count for every case that --repeat changes.
+// `run --repeat <k>` replaces the suite's repeat for every case that has no fixed output (src/cli.ts), and results.json
+// records it as repeatOverride. That record comes from the agent's job, so it is never used to decide how many
+// attempts a case must have: writing a smaller one would drop attempts. The counts come from the suite file and the
+// --repeat given to rejudge. The recorded repeatOverride must agree with that --repeat, or give every case the same
+// count, or rejudge stops and says which --repeat to pass. A case that runs once must store no attempts, as the
+// runner writes it: stored attempts would count the case towards the suite's pass^k (see checkAttemptCounts).
 
 import { MAX_REPEAT } from "../config.ts";
 import { UsageError } from "../errors.ts";
@@ -68,7 +71,9 @@ export function planCase(c: CaseResult, suiteCase: SuiteCase): Slot[][] {
     const assertion = suiteCase.assert[index] as Assertion;
     const expected = `case:${c.caseId}/${assertion.type}#${index}`;
     const id = splitId(check.id);
-    if (check.kind !== assertion.type || id.base !== expected) throw mismatch(`check ${j + 1} is "${check.id}", the suite expects "${expected}"`);
+    if (id.base !== expected) throw mismatch(`check ${j + 1} is "${check.id}", the suite expects "${expected}"`);
+    // The id is right but the kind is not, so name the kinds: the ids would read the same.
+    if (check.kind !== assertion.type) throw mismatch(`check ${j + 1} has kind "${check.kind}", the suite expects kind "${assertion.type}"`);
     if (id.attempt !== null && id.attempt !== attempt) throw mismatch(`check ${j + 1} is "${check.id}", but it is in the place of attempt ${attempt}`);
     (groups[attempt - 1] as Slot[]).push({ check, assertion, index, attempt });
   });
@@ -106,29 +111,66 @@ function checkCaseIds(run: RunResult, config: SuiteConfig): void {
   }
 }
 
-/** Refuses attempt counts that neither the suite file nor one `run --repeat <k>` would give. */
-function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig, repeatOverride: number | undefined): void {
+/**
+ * Refuses attempt counts other than those the suite file gives with rejudge's --repeat (see expectedAttempts), and
+ * stored attempts on a case that runs once. The runner stores attempts only for a case that runs more than once, and
+ * a case with stored attempts counts towards the suite's pass^k, so stored attempts on a case that runs once would
+ * lower the suite's k to 1.
+ */
+function checkAttemptCounts(planned: readonly PlannedCase[], config: SuiteConfig, repeat: number | undefined): void {
   for (const p of planned) {
-    const expected = expectedAttempts(p.suiteCase, config, repeatOverride);
-    if (p.groups.length === expected) continue;
-    const by = repeatOverride !== undefined && repeatFlagApplies(p.suiteCase) ? `the run's --repeat ${repeatOverride}` : "the suite file";
-    throw new UsageError(
-      `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
-    );
+    const expected = expectedAttempts(p.suiteCase, config, repeat);
+    const by = repeat !== undefined && repeatFlagApplies(p.suiteCase) ? `--repeat ${repeat}` : "the suite file";
+    if (p.groups.length !== expected) {
+      throw new UsageError(
+        `case "${p.suiteCase.id}" has ${p.groups.length} attempt${p.groups.length === 1 ? "" : "s"} in the results, but ${by} runs it ${expected} time${expected === 1 ? "" : "s"}. ${ADVICE}`,
+      );
+    }
+    if (expected === 1 && p.c.attempts !== undefined) {
+      throw new UsageError(`case "${p.suiteCase.id}" has stored attempts in the results, but ${by} runs it once, and the runner stores attempts only for a case that runs more than once. ${ADVICE}`);
+    }
   }
 }
 
-/** Attempts one case gets: the run's --repeat when it overrode the suite (see cmdRun), otherwise the suite file's. */
+/** Attempts one case gets: `repeat` (a --repeat) when it overrides the suite (see cmdRun), otherwise the suite file's. */
 export function expectedAttempts(suiteCase: SuiteCase, config: SuiteConfig, repeatOverride: number | undefined): number {
   return repeatOverride !== undefined && repeatFlagApplies(suiteCase) ? repeatOverride : suiteAttempts(suiteCase, config);
+}
+
+/** How a --repeat reads in a message: "--repeat 3", or "no --repeat". */
+function repeatText(repeat: number | undefined): string {
+  return repeat === undefined ? "no --repeat" : `--repeat ${repeat}`;
+}
+
+function isRepeat(k: number): boolean {
+  return Number.isInteger(k) && k >= 1 && k <= MAX_REPEAT;
+}
+
+/**
+ * Refuses a recorded repeatOverride that does not agree with rejudge's --repeat. They agree when they are equal, or
+ * when both give every case of the suite the same number of attempts (for example a recorded --repeat 3 on a suite
+ * with repeat: 3 and no case of its own repeat).
+ */
+function checkRepeatOverride(recorded: number | undefined, repeat: number | undefined, config: SuiteConfig): void {
+  if (repeat !== undefined && !isRepeat(repeat)) throw new UsageError(`--repeat must be a whole number from 1 to ${MAX_REPEAT}, got ${repeat}`);
+  if (recorded !== undefined && !isRepeat(recorded)) {
+    throw new UsageError(`repeatOverride in the results must be a whole number from 1 to ${MAX_REPEAT}. ${ADVICE}`);
+  }
+  if (recorded === repeat) return;
+  if (config.cases.every((c) => expectedAttempts(c, config, recorded) === expectedAttempts(c, config, repeat))) return;
+  const advice = recorded === undefined ? "Run rejudge without --repeat" : `Pass --repeat ${recorded} to rejudge`;
+  throw new UsageError(
+    `results.json says the run used ${repeatText(recorded)}, but rejudge was given ${repeatText(repeat)}. ${advice} if that is what the run used: the attempt counts are taken from the suite file and rejudge's --repeat, not from results.json.`,
+  );
 }
 
 /**
  * Pairs every case of the results with its suite case, in the results' order, after checking that the results cover
  * the suite exactly: the same suite name, every case and no other, every check of every attempt, and the attempt
- * counts the suite gives, or the run's recorded --repeat. Throws a UsageError naming the first problem.
+ * counts the suite gives with `repeat` (the --repeat given to rejudge, which must agree with the run's recorded
+ * repeatOverride). Throws a UsageError naming the first problem.
  */
-export function planRun(run: RunResult, config: SuiteConfig): PlannedCase[] {
+export function planRun(run: RunResult, config: SuiteConfig, repeat?: number): PlannedCase[] {
   if (run.suite !== config.name) throw new UsageError(`the results are from suite "${run.suite}" but the suite file is "${config.name}". Use the suite file the run used.`);
   checkCaseIds(run, config);
   const suiteCases = new Map(config.cases.map((c) => [c.id, c]));
@@ -136,9 +178,7 @@ export function planRun(run: RunResult, config: SuiteConfig): PlannedCase[] {
     const suiteCase = suiteCases.get(c.caseId) as SuiteCase;
     return { c, suiteCase, groups: planCase(c, suiteCase) };
   });
-  if (run.repeatOverride !== undefined && !(Number.isInteger(run.repeatOverride) && run.repeatOverride >= 1 && run.repeatOverride <= MAX_REPEAT)) {
-    throw new UsageError(`repeatOverride in the results must be a whole number from 1 to ${MAX_REPEAT}. ${ADVICE}`);
-  }
-  checkAttemptCounts(planned, config, run.repeatOverride);
+  checkRepeatOverride(run.repeatOverride, repeat, config);
+  checkAttemptCounts(planned, config, repeat);
   return planned;
 }
