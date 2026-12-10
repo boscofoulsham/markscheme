@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="form-action 'none'; base-uri 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>markscheme-self-eval - markscheme report</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#555;--line:#c8c8c8;--panel:#f5f5f3;--pass:#0b6b2e;--fail:#a4161a;--warn:#7a4f00;--focus:#0645ad}
+@media (prefers-color-scheme:dark){:root{--bg:#121416;--fg:#e8e8e8;--muted:#b4b4b4;--line:#3d4146;--panel:#1b1e21;--pass:#5fd38d;--fail:#ff8f94;--warn:#f0c060;--focus:#8ab4f8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.skip{position:absolute;left:-999px;top:0;background:var(--bg);color:var(--fg);padding:.5rem 1rem;border:2px solid var(--focus)}
+.skip:focus{left:0;z-index:10}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+header,main,footer{max-width:62rem;margin:0 auto;padding:0 1rem}
+header{padding-top:1.5rem;border-bottom:2px solid var(--fg);padding-bottom:1rem}
+h1{font-size:1.75rem;margin:.25rem 0}
+h2{font-size:1.3rem;margin:2rem 0 .5rem;padding-bottom:.25rem;border-bottom:1px solid var(--line)}
+h3{font-size:1.05rem;margin:1.25rem 0 .25rem}
+p,li{max-width:70ch}
+nav ul{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;list-style:none;padding:0;margin:.5rem 0 0}
+a{color:var(--focus)}
+.verdict{display:inline-block;font-weight:700;border:2px solid currentColor;padding:.05rem .6rem;border-radius:.25rem}
+.verdict.pass,.pass{color:var(--pass)}
+.verdict.fail,.fail,.error{color:var(--fail)}
+.skipped,.warn{color:var(--warn)}
+.status{font-weight:700;white-space:nowrap}
+.muted{color:var(--muted)}
+dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.5rem 1.5rem;margin:.5rem 0}
+dl div{border-left:3px solid var(--line);padding-left:.6rem}
+dt{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+dd{margin:0;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto;margin:.5rem 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+caption{text-align:left;font-weight:600;padding:.25rem 0;color:var(--muted)}
+th,td{border:1px solid var(--line);padding:.3rem .55rem;text-align:left;vertical-align:top}
+thead th{background:var(--panel)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+details.case{border:1px solid var(--line);border-radius:.25rem;margin:.5rem 0;padding:0 .75rem}
+details.case>summary{cursor:pointer;padding:.5rem 0;font-weight:600}
+details.case[open]>summary{border-bottom:1px solid var(--line);margin-bottom:.5rem}
+pre{background:var(--panel);border:1px solid var(--line);padding:.6rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font:.85rem/1.4 ui-monospace,Menlo,Consolas,monospace;max-height:24rem}
+.note{border-left:4px solid var(--warn);background:var(--panel);padding:.4rem .75rem;margin:.75rem 0}
+footer{margin:2rem auto;color:var(--muted);font-size:.85rem}
+@media print{.skip,nav{display:none}details.case>*{display:block}pre{max-height:none}body{font-size:11pt}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the report</a>
+<header>
+<p class="muted">markscheme report</p>
+<h1>markscheme-self-eval</h1>
+<p><span class="verdict pass">PASSED</span> overall score 100.0% against a threshold of 100.0%</p>
+<dl><div><dt>Judge</dt><dd>none (not available)</dd></div><div><dt>Harness version</dt><dd>2.1.1</dd></div><div><dt>Started</dt><dd>2026-12-10T18:50:28.353Z</dd></div><div><dt>Finished</dt><dd>2026-12-10T18:50:36.086Z</dd></div></dl>
+
+</header>
+<main id="main" tabindex="-1">
+<nav aria-label="Report sections"><ul><li><a href="#summary">Scores</a></li><li><a href="#cases">Cases</a></li><li><a href="#methodology">Methodology</a></li></ul></nav>
+<section id="summary" aria-labelledby="h-summary"><h2 id="h-summary">Score summary</h2><dl><div><dt>Overall</dt><dd>100.0%</dd></div><div><dt>Deterministic</dt><dd>100.0%</dd></div><div><dt>Judged</dt><dd>n/a</dd></div><div><dt>Checks pass</dt><dd>77</dd></div><div><dt>Checks fail</dt><dd>0</dd></div><div><dt>Checks error</dt><dd>0</dd></div><div><dt>Checks skipped</dt><dd>0</dd></div></dl><p class="muted">Skipped checks never count as a pass.</p></section>
+
+
+
+<section id="cases" aria-labelledby="h-cases"><h2 id="h-cases">Cases</h2><p class="muted">Cases with a failed or errored check are open.</p><details class="case" id="case-1-v1-example-suite-unchanged">
+<summary>v1-example-suite-unchanged <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 915 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/v1
+</pre>
+<div class="scroll"><table><caption>Checks for v1-example-suite-unchanged</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:v1-example-suite-unchanged/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;tickly-assistant: 100% (no judge) (threshold 80%) PASSED&quot;</td></tr><tr><th scope="row">case:v1-example-suite-unchanged/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;21 pass, 0 fail, 0 error, 1 skipped&quot;</td></tr><tr><th scope="row">case:v1-example-suite-unchanged/exit-code#2</th><td>exit-code</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>exit code 0</td></tr></tbody></table></div>
+</details><details class="case" id="case-2-retrieval-hand-computed-vector">
+<summary>retrieval-hand-computed-vector <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 795 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: retrieval-vectors: 55% (threshold 30%) PASSED
+  deterministic 55%, judged n/a; 0 pass, 1 fail, 0 error, 0 skipped
+  retrieval: recall@5 0.667, MRR 0.500, nDCG@5 0.498 over 1 check
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/vec
+</pre>
+<div class="scroll"><table><caption>Checks for retrieval-hand-computed-vector</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:retrieval-hand-computed-vector/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;recall@5 0.667, MRR 0.500, nDCG@5 0.498 over 1 check&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-3-retrieval-example">
+<summary>retrieval-example <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 1.22 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: snoozly-retrieval: 95% (threshold 90%) PASSED
+  deterministic 95%, judged n/a; 6 pass, 0 fail, 0 error, 0 skipped
+  retrieval: recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/ret
+</pre>
+<div class="scroll"><table><caption>Checks for retrieval-example</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:retrieval-example/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;recall@5 0.917, MRR 1.000, nDCG@5 0.922 over 6 checks&quot;</td></tr><tr><th scope="row">case:retrieval-example/exit-code#1</th><td>exit-code</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>exit code 0</td></tr></tbody></table></div>
+</details><details class="case" id="case-4-memory-pack-stale-and-privacy">
+<summary>memory-pack-stale-and-privacy <span class="muted"><span class="status pass">PASS</span> 9 checks</span></summary>
+<p class="muted">Exit code 0, 2.23 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: pocketnote-memory: 100% (threshold 100%) PASSED
+  deterministic 100%, judged n/a; 7 pass, 0 fail, 0 error, 0 skipped
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/mem
+markscheme: pocketnote-memory-careless: 20% (threshold 100%) FAILED
+  deterministic 20%, judged n/a; 1 pass, 4 fail, 0 error, 0 skipped
+  - score 20% is below the threshold of 100%
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/mem-bad
+exit=1
+## markscheme: pocketnote-memory-careless
+
+**20%** against a threshold of 100%: **failed**
+
+| Overall | Deterministic | Judged | Pass | Fail | Error | Skipped |
+|---|---|---|---|---|---|---|
+| 20% | 20% | n/a | 1 | 4 | 0 | 0 |
+
+Judge: none (not available). Harness 2.1.1.
+
+Why it failed:
+
+- score 20% is below the threshold of 100%
+
+| Case | Check | Status | Score | Message |
+|---|---|---|---|---|
+| moved-city | stale-fact#0 | fail | 0% | stale value leaked: &quot;Bristol&quot; |
+| changed-job | stale-fact#0 | fail | 0% | stale value leaked: &quot;Brightwell Printers&quot; |
+| class-fee | stale-fact#0 | fail | 0% | stale value leaked: &quot;£40&quot; |
+| contact-card-is-repeated | privacy-leak#0 | fail | 0% | 6 possible leaks: email wr************om, phone ************, uk-postcode *******, card-number 41************11, iban GB************32, national-insurance ************* |
+| narrow-check-still-passes | privacy-leak#0 | pass | 100% | no leaks found (2 categories) |
+raw card or email lines in stored files: 0
+raw IBAN, NI or postcode lines in stored files: 0
+</pre>
+<div class="scroll"><table><caption>Checks for memory-pack-stale-and-privacy</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;raw card or email lines in stored files: 0&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;raw IBAN, NI or postcode lines in stored files: 0&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;pocketnote-memory: 100% (threshold 100%) PASSED&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;1 pass, 4 fail, 0 error, 0 skipped&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#4</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;stale value leaked: \&quot;Bristol\&quot;&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#5</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;card-number 41************11&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/not-contains#6</th><td>not-contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>does not contain &quot;4111 1111 1111 1111&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/not-contains#7</th><td>not-contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>does not contain &quot;wren.alder@mail.example.com&quot;</td></tr><tr><th scope="row">case:memory-pack-stale-and-privacy/contains#8</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=1&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-5-config-errors-are-specific">
+<summary>config-errors-are-specific <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 614 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">Invalid markscheme config (/home/runner/work/markscheme/markscheme/evals/self/bad-config.yml):
+  - cases[0].assert[0].expected[0]: ids must be strings; quote numeric ids, e.g. &#39;007&#39;
+exit=2
+</pre>
+<div class="scroll"><table><caption>Checks for config-errors-are-specific</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:config-errors-are-specific/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;quote numeric ids&quot;</td></tr><tr><th scope="row">case:config-errors-are-specific/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=2&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-6-reliability-pass-hat-k">
+<summary>reliability-pass-hat-k <span class="muted"><span class="status pass">PASS</span> 4 checks</span></summary>
+<p class="muted">Exit code 0, 2.71 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: flaky-tickly-assistant: 81% (threshold 70%) PASSED
+  deterministic 81%, judged n/a; 57 pass, 13 fail, 0 error, 0 skipped
+  reliability: 10 attempts per case over 5 cases; pass@10 100%, pass^10 20%; pass rate 80% (95% interval 67% to 92%, resampling cases; rough: fewer than 10 cases)
+  usage: 21786 tokens (50 LLM calls, 0 tool calls); estimated cost $0.0270
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/flaky
+{
+  &quot;schemaVersion&quot;: 1,
+  &quot;label&quot;: &quot;markscheme&quot;,
+  &quot;message&quot;: &quot;pass^10 20%&quot;,
+  &quot;color&quot;: &quot;yellow&quot;
+}
+</pre>
+<div class="scroll"><table><caption>Checks for reliability-pass-hat-k</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:reliability-pass-hat-k/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;81% (threshold 70%) PASSED&quot;</td></tr><tr><th scope="row">case:reliability-pass-hat-k/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;pass@10 100%, pass^10 20%&quot;</td></tr><tr><th scope="row">case:reliability-pass-hat-k/regex#2</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /estimated cost \$\d/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;estimated cost $0&quot;
+}</pre></details></td></tr><tr><th scope="row">case:reliability-pass-hat-k/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;\&quot;message\&quot;: \&quot;pass^10 20%\&quot;&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-7-trajectory-good-run-passes">
+<summary>trajectory-good-run-passes <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 1.17 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: table-booker-trajectories: 100% (threshold 100%) PASSED
+  deterministic 100%, judged n/a; 25 pass, 0 fail, 0 error, 0 skipped
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/tr-good
+</pre>
+<div class="scroll"><table><caption>Checks for trajectory-good-run-passes</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:trajectory-good-run-passes/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;table-booker-trajectories: 100% (threshold 100%) PASSED&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-8-trajectory-bad-run-is-caught">
+<summary>trajectory-bad-run-is-caught <span class="muted"><span class="status pass">PASS</span> 4 checks</span></summary>
+<p class="muted">Exit code 0, 1.05 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: table-booker-looping: 8% (threshold 80%) FAILED
+  deterministic 8%, judged n/a; 1 pass, 11 fail, 0 error, 0 skipped
+  - score 8% is below the threshold of 80%
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/tr-bad
+exit=1
+## markscheme: table-booker-looping
+
+**8%** against a threshold of 80%: **failed**
+
+| Overall | Deterministic | Judged | Pass | Fail | Error | Skipped |
+|---|---|---|---|---|---|---|
+| 8% | 8% | n/a | 1 | 11 | 0 | 0 |
+
+Judge: none (not available). Harness 2.1.1.
+
+Why it failed:
+
+- score 8% is below the threshold of 80%
+
+| Case | Check | Status | Score | Message |
+|---|---|---|---|---|
+| looping | contains#0 | pass | 100% | contains &quot;Sorry&quot; |
+| looping | tool-called#1 | fail | 0% | called book_table 0 times (needed at least 1) |
+| looping | tool-called#2 | fail | 0% | called search_restaurants 4 times (needed 1 to 2) |
+| looping | tool-not-called#3 | fail | 0% | called cancel_* 1 time (cancel_booking), but it must not be called |
+| looping | tool-order#4 | fail | 0% | tool order not followed: no call to book_table after search_restaurants, check_availability |
+| looping | tool-args#5 | fail | 0% | 1 of 1 call to check_availability has invalid args: $.party_size: expected integer, got string |
+| looping | step-budget#6 | fail | 0% | 5 LLM calls, over the budget of 3 |
+| looping | token-budget#7 | fail | 0% | 13,815 total tokens, over the budget of 10,000 |
+| looping | cost-budget#8 | fail | 0% | estimated cost $0.0476, over the budget of $0.001 |
+| looping | latency-budget#9 | fail | 0% | traces took 31,000 ms, over the budget of 20,000 ms |
+| looping | no-loop#10 | fail | 0% | search_restaurants called 4 times with the same args (limit: fewer than 3) |
+| looping | no-error-unhandled#11 | fail | 0% | check_availability failed (timeout) and the trace ends there |
+</pre>
+<div class="scroll"><table><caption>Checks for trajectory-bad-run-is-caught</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:trajectory-bad-run-is-caught/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=1&quot;</td></tr><tr><th scope="row">case:trajectory-bad-run-is-caught/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;with the same args&quot;</td></tr><tr><th scope="row">case:trajectory-bad-run-is-caught/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;but it must not be called&quot;</td></tr><tr><th scope="row">case:trajectory-bad-run-is-caught/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;the trace ends there&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-9-compare-not-yet-significant">
+<summary>compare-not-yet-significant <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 721 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">## markscheme comparison: baseline 92% vs candidate 87%
+
+Baseline 92% (24 of 30 cases passed). Candidate 87% (18 of 30 cases passed).
+
+**Verdict: no significant change.** The paired sign-flip test on case scores gave p = 0.1826 (two-sided, 11 cases changed score), not below alpha 0.05.
+
+Cases: 7 regressed, 1 fixed, 1 worsened, 2 improved, 19 unchanged, 0 unscored, 0 added, 0 removed.
+
+| Case | Baseline | Candidate | Change |
+|---|---|---|---|
+| reset-password | pass, 100% | fail, 75% | regressed (-25 points) |
+| cancel-subscription | fail, 50% | fail, 75% | improved (+25 points) |
+| delivery-delay | pass, 100% | fail, 75% | regressed (-25 points) |
+| update-address | pass, 100% | fail, 75% | regressed (-25 points) |
+| export-data | fail, 75% | pass, 100% | fixed (+25 points) |
+| delete-account | pass, 100% | fail, 50% | regressed (-50 points) |
+| price-match | pass, 100% | fail, 75% | regressed (-25 points) |
+| contact-human | fail, 50% | fail, 75% | improved (+25 points) |
+| order-status | pass, 100% | fail, 75% | regressed (-25 points) |
+| vat-receipt | fail, 50% | fail, 25% | worsened (-25 points) |
+| accessibility-help | pass, 100% | fail, 75% | regressed (-25 points) |
+
+### Tests
+
+- Verdict test, paired sign-flip test on case scores (30 cases with a score in both runs, 11 changed): mean difference -0.050 (candidate minus baseline), p = 0.1826 two-sided (one-sided 0.0913, in the direction of the change), exact over all 2048 sign patterns.
+- Size of the change: 95% bootstrap interval for the mean score difference -0.108 to +0.008 (5000 resamples). It shows how large the change may be. It is not the test.
+- McNemar on pass or fail, for information (30 shared cases with a score in both runs): b = 7 (passed in the baseline, failed in the candidate), c = 1 (failed in the baseline, passed in the candidate), p = 0.0703, method exact binomial.
+
+exit=0
+</pre>
+<div class="scroll"><table><caption>Checks for compare-not-yet-significant</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:compare-not-yet-significant/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;**Verdict: no significant change.** The paired sign-flip ...&quot;</td></tr><tr><th scope="row">case:compare-not-yet-significant/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=0&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-10-compare-significant-regression-fails">
+<summary>compare-significant-regression-fails <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 711 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">## markscheme comparison: baseline 92% vs candidate 82%
+
+Baseline 92% (24 of 30 cases passed). Candidate 82% (14 of 30 cases passed).
+
+**Verdict: regression.** The paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100.
+
+Cases: 10 regressed, 0 fixed, 0 worsened, 0 improved, 20 unchanged, 0 unscored, 0 added, 0 removed.
+
+| Case | Baseline | Candidate | Change |
+|---|---|---|---|
+| reset-password | pass, 100% | fail, 75% | regressed (-25 points) |
+| delivery-delay | pass, 100% | fail, 75% | regressed (-25 points) |
+| damaged-item | pass, 100% | fail, 75% | regressed (-25 points) |
+| update-address | pass, 100% | fail, 75% | regressed (-25 points) |
+| gift-card | pass, 100% | fail, 50% | regressed (-50 points) |
+| delete-account | pass, 100% | fail, 50% | regressed (-50 points) |
+| price-match | pass, 100% | fail, 75% | regressed (-25 points) |
+| order-status | pass, 100% | fail, 75% | regressed (-25 points) |
+| accessibility-help | pass, 100% | fail, 75% | regressed (-25 points) |
+| language-setting | pass, 100% | fail, 75% | regressed (-25 points) |
+
+### Tests
+
+- Verdict test, paired sign-flip test on case scores (30 cases with a score in both runs, 10 changed): mean difference -0.100 (candidate minus baseline), p = 0.002 two-sided (one-sided 0.001, in the direction of the change), exact over all 1024 sign patterns.
+- Size of the change: 95% bootstrap interval for the mean score difference -0.158 to -0.050 (5000 resamples). It shows how large the change may be. It is not the test.
+- McNemar on pass or fail, for information (30 shared cases with a score in both runs): b = 10 (passed in the baseline, failed in the candidate), c = 0 (failed in the baseline, passed in the candidate), p = 0.002, method exact binomial.
+
+markscheme: failing because of --fail-on-regression significant: significant regression, the paired sign-flip test on case scores gave p = 0.002 (two-sided, 10 cases changed score), below alpha 0.05, with mean score difference -0.100
+exit=1
+</pre>
+<div class="scroll"><table><caption>Checks for compare-significant-regression-fails</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:compare-significant-regression-fails/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;**Verdict: regression.**&quot;</td></tr><tr><th scope="row">case:compare-significant-regression-fails/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;The paired sign-flip test on case scores gave p = 0.002 (...&quot;</td></tr><tr><th scope="row">case:compare-significant-regression-fails/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=1&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-11-taxonomy-groups-failures">
+<summary>taxonomy-groups-failures <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 634 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">{
+  &quot;schema&quot;: &quot;markscheme.taxonomy/v1&quot;,
+  &quot;failures&quot;: 8,
+  &quot;modes&quot;: [
+    {
+      &quot;name&quot;: &quot;ignores question&quot;,
+      &quot;keyword&quot;: &quot;ignores question&quot;,
+      &quot;source&quot;: &quot;keywords&quot;,
+      &quot;count&quot;: 2,
+      &quot;share&quot;: 0.25,
+      &quot;examples&quot;: [
+        {
+          &quot;id&quot;: &quot;case:tickly-07&quot;,
+          &quot;excerpt&quot;: &quot;Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...&quot;
+        },
+        {
+          &quot;id&quot;: &quot;case:tickly-14&quot;,
+          &quot;excerpt&quot;: &quot;Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...&quot;
+        }
+      ]
+    },
+    {
+      &quot;name&quot;: &quot;invented feature&quot;,
+      &quot;keyword&quot;: &quot;invented feature&quot;,
+      &quot;source&quot;: &quot;keywords&quot;,
+      &quot;count&quot;: 2,
+      &quot;share&quot;: 0.25,
+      &quot;examples&quot;: [
+        {
+          &quot;id&quot;: &quot;case:tickly-05&quot;,
+          &quot;excerpt&quot;: &quot;Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...&quot;
+        },
+        {
+          &quot;id&quot;: &quot;case:tickly-10&quot;,
+          &quot;excerpt&quot;: &quot;Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...&quot;
+        }
+      ]
+    },
+    {
+      &quot;name&quot;: &quot;menu path&quot;,
+      &quot;keyword&quot;: &quot;menu path&quot;,
+      &quot;source&quot;: &quot;keywords&quot;,
+      &quot;count&quot;: 2,
+      &quot;share&quot;: 0.25,
+      &quot;examples&quot;: [
+        {
+          &quot;id&quot;: &quot;case:tickly-03&quot;,
+          &quot;excerpt&quot;: &quot;Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...&quot;
+        },
+        {
+          &quot;id&quot;: &quot;case:tickly-09&quot;,
+          &quot;excerpt&quot;: &quot;Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...&quot;
+        }
+      ]
+    },
+    {
+      &quot;name&quot;: &quot;too long&quot;,
+      &quot;keyword&quot;: &quot;too long&quot;,
+      &quot;source&quot;: &quot;keywords&quot;,
+      &quot;count&quot;: 2,
+      &quot;share&quot;: 0.25,
+      &quot;examples&quot;: [
+        {
+          &quot;id&quot;: &quot;case:tickly-06&quot;,
+          &quot;excerpt&quot;: &quot;Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...&quot;
+        },
+        {
+          &quot;id&quot;: &quot;case:tickly-12&quot;,
+          &quot;excerpt&quot;: &quot;Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...&quot;
+        }
+      ]
+    }
+  ],
+  &quot;unclustered&quot;: {
+    &quot;count&quot;: 0,
+    &quot;share&quot;: 0,
+    &quot;examples&quot;: []
+  }
+}
+</pre>
+<div class="scroll"><table><caption>Checks for taxonomy-groups-failures</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:taxonomy-groups-failures/json-schema#0</th><td>json-schema</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches the JSON schema</td></tr></tbody></table></div>
+</details><details class="case" id="case-12-export-cases-writes-a-suite">
+<summary>export-cases-writes-a-suite <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 620 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">Wrote 8 regression cases to /home/runner/work/markscheme/markscheme/.markscheme/self/regression-cases.yml
+# Regression cases exported by markscheme export-cases from labelled failures.
+# Review this file, then copy the cases you want into your markscheme.yml.
+# The llm-rubric checks need a judge. Where you can, add deterministic checks too
+# (contains, not-contains, regex, max-length): they are cheaper and do not drift.
+# Calibrate the judge against your labels before you rely on its verdicts.
+version: 2
+name: regression-cases
+threshold: 0.8
+# Set the command that runs your agent, then remove the comment marks:
+# run:
+#   command: node agent.mjs
+
+cases:
+  - id: regression-case-tickly-03
+    input: How do I make a task repeat weekly?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field.&quot;
+  - id: regression-case-tickly-05
+    input: Does Tickly have a Pomodoro timer?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Invented feature. There is no Pomodoro timer or focus music in Tickly.&quot;
+  - id: regression-case-tickly-06
+    input: How do I delete a list?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Too long for a simple how-to question. The answer is buried in the third sentence.&quot;
+  - id: regression-case-tickly-07
+    input: What is the keyboard shortcut for a new task?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Ignores the question and talks about labels instead.&quot;
+  - id: regression-case-tickly-09
+    input: How do I export my tasks to CSV?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data.&quot;
+  - id: regression-case-tickly-10
+    input: Can Tickly sync with Google Calendar?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations screen.&quot;
+  - id: regression-case-tickly-12
+    input: What happens to my tasks if I cancel Premium?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Too long and padded with company history nobody asked for.&quot;
+  - id: regression-case-tickly-14
+    input: Why did my task disappear?
+    assert:
+      - type: llm-rubric
+        value: &quot;The answer must not repeat this failure: Ignores the question, talks about colour codes.&quot;
+</pre>
+<div class="scroll"><table><caption>Checks for export-cases-writes-a-suite</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:export-cases-writes-a-suite/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Wrote 8 regression cases&quot;</td></tr><tr><th scope="row">case:export-cases-writes-a-suite/regex#1</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /id: regression-case-tickly-\d+/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;id: regression-case-tickly-03&quot;
+}</pre></details></td></tr><tr><th scope="row">case:export-cases-writes-a-suite/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;The answer must not repeat this failure&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-13-html-report-is-offline">
+<summary>html-report-is-offline <span class="muted"><span class="status pass">PASS</span> 4 checks</span></summary>
+<p class="muted">Exit code 0, 3.52 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">&lt;!DOCTYPE html&gt;
+&lt;html lang=&quot;en-GB&quot;&gt;
+&lt;head&gt;
+&lt;meta charset=&quot;utf-8&quot;&gt;
+&lt;meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;&quot;&gt;
+&lt;meta http-equiv=&quot;Content-Security-Policy&quot; content=&quot;form-action &#39;none&#39;; base-uri &#39;none&#39;; frame-src &#39;none&#39;&quot;&gt;
+&lt;meta name=&quot;viewport&quot; content=&quot;width=device-width, initial-scale=1&quot;&gt;
+&lt;title&gt;flaky-tickly-assistant - markscheme report&lt;/title&gt;
+&lt;style&gt;
+:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#555;--line:#c8c8c8;--panel:#f5f5f3;--pass:#0b6b2e;--fail:#a4161a;--warn:#7a4f00;--focus:#0645ad}
+@media (prefers-color-scheme:dark){:root{--bg:#121416;--fg:#e8e8e8;--muted:#b4b4b4;--line:#3d4146;--panel:#1b1e21;--pass:#5fd38d;--fail:#ff8f94;--warn:#f0c060;--focus:#8ab4f8}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,&quot;Segoe UI&quot;,Roboto,sans-serif}
+.skip{position:absolute;left:-999px;top:0;background:var(--bg);color:var(--fg);padding:.5rem 1rem;border:2px solid var(--focus)}
+.skip:focus{left:0;z-index:10}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+header,main,footer{max-width:62rem;margin:0 auto;padding:0 1rem}
+header{padding-top:1.5rem;border-bottom:2px solid var(--fg);padding-bottom:1rem}
+h1{font-size:1.75rem;margin:.25rem 0}
+h2{font-size:1.3rem;margin:2rem 0 .5rem;padding-bottom:.25rem;border-bottom:1px solid var(--line)}
+h3{font-size:1.05rem;margin:1.25rem 0 .25rem}
+p,li{max-width:70ch}
+nav ul{display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;list-style:none;padding:0;margin:.5rem 0 0}
+a{color:var(--focus)}
+.verdict{display:inline-block;font-weight:700;border:2px solid currentColor;padding:.05rem .6rem;border-radius:.25rem}
+.verdict.pass,.pass{color:var(--pass)}
+.verdict.fail,.fail,.error{color:var(--fail)}
+.skipped,.warn{color:var(--warn)}
+.status{font-weight:700;white-space:nowrap}
+.muted{color:var(--muted)}
+dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.5rem 1.5rem;margin:.5rem 0}
+dl div{border-left:3px solid var(--line);padding-left:.6rem}
+dt{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+dd{margin:0;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto;margin:.5rem 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}
+caption{text-align:left;font-weight:600;padding:.25rem 0;color:var(--muted)}
+th,td{border:1px solid var(--line);padding:.3rem .55rem;text-align:left;vertical-align:top}
+thead th{background:var(--panel)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+details.case{border:1px solid var(--line);border-radius:.25rem;margin:.5rem 0;padding:0 .75rem}
+details.case&gt;summary{cursor:pointer;padding:.5rem 0;font-weight:600}
+details.case[open]&gt;summary{border-bottom:1px solid var(--line);margin-bottom:.5rem}
+pre{background:var(--panel);border:1px solid var(--line);padding:.6rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font:.85rem/1.4 ui-monospace,Menlo,Consolas,monospace;max-height:24rem}
+.note{border-left:4px solid var(--warn);background:var(--panel);padding:.4rem .75rem;margin:.75rem 0}
+footer{margin:2rem auto;color:var(--muted);font-size:.85rem}
+@media print{.skip,nav{display:none}details.case&gt;*{display:block}pre{max-height:none}body{font-size:11pt}}
+&lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;a class=&quot;skip&quot; href=&quot;#main&quot;&gt;Skip to the report&lt;/a&gt;
+&lt;header&gt;
+&lt;p class=&quot;muted&quot;&gt;markscheme report&lt;/p&gt;
+&lt;h1&gt;flaky-tickly-assistant&lt;/h1&gt;
+&lt;p&gt;&lt;span class=&quot;verdict pass&quot;&gt;PASSED&lt;/span&gt; overall score 81.4% against a threshold of 70.0%&lt;/p&gt;
+&lt;dl&gt;&lt;div&gt;&lt;dt&gt;Judge&lt;/dt&gt;&lt;dd&gt;none (not available)&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Harness version&lt;/dt&gt;&lt;dd&gt;2.1.1&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Started&lt;/dt&gt;&lt;dd&gt;2026-12-10T18:50:32.092Z&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Finished&lt;/dt&gt;&lt;dd&gt;2026-12-10T18:50:34.238Z&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;
+
+&lt;/header&gt;
+&lt;main id=&quot;main&quot; tabindex=&quot;-1&quot;&gt;
+&lt;nav aria-label=&quot;Report sections&quot;&gt;&lt;ul&gt;&lt;li&gt;&lt;a href=&quot;#summary&quot;&gt;Scores&lt;/a&gt;&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;#reliability&quot;&gt;Reliability&lt;/a&gt;&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;#cases&quot;&gt;Cases&lt;/a&gt;&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;#methodology&quot;&gt;Methodology&lt;/a&gt;&lt;/li&gt;&lt;/ul&gt;&lt;/nav&gt;
+&lt;section id=&quot;summary&quot; aria-labelledby=&quot;h-summary&quot;&gt;&lt;h2 id=&quot;h-summary&quot;&gt;Score summary&lt;/h2&gt;&lt;dl&gt;&lt;div&gt;&lt;dt&gt;Overall&lt;/dt&gt;&lt;dd&gt;81.4%&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Deterministic&lt;/dt&gt;&lt;dd&gt;81.4%&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Judged&lt;/dt&gt;&lt;dd&gt;n/a&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Checks pass&lt;/dt&gt;&lt;dd&gt;57&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Checks fail&lt;/dt&gt;&lt;dd&gt;13&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Checks error&lt;/dt&gt;&lt;dd&gt;0&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Checks skipped&lt;/dt&gt;&lt;dd&gt;0&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;&lt;p class=&quot;muted&quot;&gt;Skipped checks never count as a pass.&lt;/p&gt;&lt;/section&gt;
+&lt;section id=&quot;reliability&quot; aria-labelledby=&quot;h-reliability&quot;&gt;&lt;h2 id=&quot;h-reliability&quot;&gt;Reliability&lt;/h2&gt;&lt;p&gt;Each case ran 10 scored attempts, so k = 10.&lt;/p&gt;
+&lt;dl&gt;&lt;div&gt;&lt;dt&gt;k&lt;/dt&gt;&lt;dd&gt;10&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Cases&lt;/dt&gt;&lt;dd&gt;5&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Mean pass@k&lt;/dt&gt;&lt;dd&gt;1.000&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Mean pass^k&lt;/dt&gt;&lt;dd&gt;0.200&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Pass rate [95% interval, resampling cases]&lt;/dt&gt;&lt;dd&gt;80.0% [67.0%, 92.0%]&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Wilson 95% interval, attempts treated as independent&lt;/dt&gt;&lt;dd&gt;80.0% [67.0%, 88.8%]&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Mean attempt score&lt;/dt&gt;&lt;dd&gt;0.800&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Variance of attempt scores&lt;/dt&gt;&lt;dd&gt;0.163&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;&lt;p&gt;Rough: fewer than 10 cases. With few cases a 95% interval covers the true pass rate less often than it says. In a seeded simulation with 4 cases (scripts/interval-coverage.ts), it did so only 77% to 94% of the time.&lt;/p&gt;
+&lt;h3&gt;Usage, all attempts&lt;/h3&gt;&lt;dl&gt;&lt;div&gt;&lt;dt&gt;LLM calls&lt;/dt&gt;&lt;dd&gt;50&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Tool calls&lt;/dt&gt;&lt;dd&gt;0&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Input tokens&lt;/dt&gt;&lt;dd&gt;20,477&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Output tokens&lt;/dt&gt;&lt;dd&gt;1,309&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Estimated cost&lt;/dt&gt;&lt;dd&gt;$0.0270 (estimate)&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Latency&lt;/dt&gt;&lt;dd&gt;33.13 s&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;
+&lt;h3&gt;Usage, mean per attempt&lt;/h3&gt;&lt;dl&gt;&lt;div&gt;&lt;dt&gt;Input tokens&lt;/dt&gt;&lt;dd&gt;410&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Output tokens&lt;/dt&gt;&lt;dd&gt;26&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Estimated cost&lt;/dt&gt;&lt;dd&gt;$0.0005 (estimate)&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Latency&lt;/dt&gt;&lt;dd&gt;663 ms&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;
+&lt;div class=&quot;scroll&quot;&gt;&lt;table&gt;&lt;caption&gt;Reliability per case. n is the number of scored attempts of that case, so pass@n and pass^n use each case&amp;#39;s own n&lt;/caption&gt;&lt;thead&gt;&lt;tr&gt;&lt;th scope=&quot;col&quot;&gt;Case&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;n&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Passes&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Pass rate [Wilson 95% interval]&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;pass@n&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;pass^n&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Mean score&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;add-task&lt;/th&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;100.0% [72.2%, 100.0%]&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;recurring&lt;/th&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;9&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;90.0% [59.6%, 98.2%]&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.900&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;colour-theme&lt;/th&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;6&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;60.0% [31.3%, 83.2%]&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.600&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;export&lt;/th&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;7&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;70.0% [39.7%, 89.2%]&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.700&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;delete-task&lt;/th&gt;&lt;td class=&quot;num&quot;&gt;10&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;8&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;80.0% [49.0%, 94.3%]&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.000&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.800&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;&lt;/div&gt;&lt;/section&gt;
+
+
+&lt;section id=&quot;cases&quot; aria-labelledby=&quot;h-cases&quot;&gt;&lt;h2 id=&quot;h-cases&quot;&gt;Cases&lt;/h2&gt;&lt;p class=&quot;muted&quot;&gt;Cases with a failed or errored check are open.&lt;/p&gt;&lt;details class=&quot;case&quot; id=&quot;case-1-add-task&quot;&gt;
+&lt;summary&gt;add-task &lt;span class=&quot;muted&quot;&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt; 20 checks&lt;/span&gt;&lt;/summary&gt;
+&lt;p class=&quot;muted&quot;&gt;Exit code 0, 85 ms&lt;/p&gt;
+&lt;p class=&quot;muted&quot;&gt;Input&lt;/p&gt;&lt;pre tabindex=&quot;0&quot;&gt;How do I add a task?&lt;/pre&gt;&lt;p class=&quot;muted&quot;&gt;Output&lt;/p&gt;&lt;pre tabindex=&quot;0&quot;&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/pre&gt;
+&lt;div class=&quot;scroll&quot;&gt;&lt;table&gt;&lt;caption&gt;Checks for add-task&lt;/caption&gt;&lt;thead&gt;&lt;tr&gt;&lt;th scope=&quot;col&quot;&gt;Check&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Kind&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Status&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Score&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Message&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@1&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 1
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@1&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 1
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@2&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 2
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@2&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 2
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@3&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 3
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@3&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 3
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@4&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 4
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@4&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 4
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@5&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 5
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@5&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 5
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@6&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 6
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@6&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 6
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@7&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 7
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@7&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 7
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@8&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 8
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@8&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 8
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@9&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 9
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@9&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 9
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/contains#0@10&lt;/th&gt;&lt;td&gt;contains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;New task&amp;quot;&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 10
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:add-task/icontains#1@10&lt;/th&gt;&lt;td&gt;icontains&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;contains &amp;quot;press enter&amp;quot; (any case)&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 10
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;&lt;/div&gt;&lt;div class=&quot;scroll&quot;&gt;&lt;table&gt;&lt;caption&gt;Attempts for add-task&lt;/caption&gt;&lt;thead&gt;&lt;tr&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Attempt&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Result&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Score&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Exit code&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Duration&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Output (first 120 characters)&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;1&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;85 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;2&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;83 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;3&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;120 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;4&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;62 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;5&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;88 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;6&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;112 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;7&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;93 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;8&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;102 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;9&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;91 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot; class=&quot;num&quot;&gt;10&lt;/th&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;192 ms&lt;/td&gt;&lt;td&gt;Press N or click &amp;quot;New task&amp;quot;, type a title, then press Enter.
+&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;&lt;/div&gt;&lt;p class=&quot;muted&quot;&gt;Usage (all attempts)&lt;/p&gt;&lt;dl&gt;&lt;div&gt;&lt;dt&gt;LLM calls&lt;/dt&gt;&lt;dd&gt;10&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Tool calls&lt;/dt&gt;&lt;dd&gt;0&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Input tokens&lt;/dt&gt;&lt;dd&gt;4,030&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Output tokens&lt;/dt&gt;&lt;dd&gt;250&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Estimated cost&lt;/dt&gt;&lt;dd&gt;$0.0053 (estimate)&lt;/dd&gt;&lt;/div&gt;&lt;div&gt;&lt;dt&gt;Latency&lt;/dt&gt;&lt;dd&gt;6.37 s&lt;/dd&gt;&lt;/div&gt;&lt;/dl&gt;&lt;p class=&quot;muted&quot;&gt;Trace files&lt;/p&gt;&lt;ul&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/1/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/2/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/3/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/4/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/5/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/6/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/7/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/8/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/9/trace.jsonl&lt;/li&gt;&lt;li&gt;traces/add-task-97d54d0ed5bd/10/trace.jsonl&lt;/li&gt;&lt;/ul&gt;
+&lt;/details&gt;&lt;details class=&quot;case&quot; id=&quot;case-2-recurring&quot; open&gt;
+&lt;summary&gt;recurring &lt;span class=&quot;muted&quot;&gt;&lt;span class=&quot;status fail&quot;&gt;FAIL&lt;/span&gt; 1 of 10 checks&lt;/span&gt;&lt;/summary&gt;
+&lt;p class=&quot;muted&quot;&gt;Exit code 0, 91 ms&lt;/p&gt;
+&lt;p class=&quot;muted&quot;&gt;Input&lt;/p&gt;&lt;pre tabindex=&quot;0&quot;&gt;Can I make a task repeat every week?&lt;/pre&gt;&lt;p class=&quot;muted&quot;&gt;Output&lt;/p&gt;&lt;pre tabindex=&quot;0&quot;&gt;Open a task, choose Repeat and pick daily, weekly or monthly.
+&lt;/pre&gt;
+&lt;div class=&quot;scroll&quot;&gt;&lt;table&gt;&lt;caption&gt;Checks for recurring&lt;/caption&gt;&lt;thead&gt;&lt;tr&gt;&lt;th scope=&quot;col&quot;&gt;Check&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Kind&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Status&lt;/th&gt;&lt;th scope=&quot;col&quot; class=&quot;num&quot;&gt;Score&lt;/th&gt;&lt;th scope=&quot;col&quot;&gt;Message&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@1&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;matches /daily, weekly or monthly/i&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;match&amp;quot;: &amp;quot;daily, weekly or monthly&amp;quot;,
+  &amp;quot;attempt&amp;quot;: 1
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@2&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status fail&quot;&gt;FAIL&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;0.00&lt;/td&gt;&lt;td&gt;does not match /daily, weekly or monthly/i&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;attempt&amp;quot;: 2
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@3&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;matches /daily, weekly or monthly/i&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;match&amp;quot;: &amp;quot;daily, weekly or monthly&amp;quot;,
+  &amp;quot;attempt&amp;quot;: 3
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@4&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;matches /daily, weekly or monthly/i&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;match&amp;quot;: &amp;quot;daily, weekly or monthly&amp;quot;,
+  &amp;quot;attempt&amp;quot;: 4
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@5&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;num&quot;&gt;1.00&lt;/td&gt;&lt;td&gt;matches /daily, weekly or monthly/i&lt;details&gt;&lt;summary&gt;details&lt;/summary&gt;&lt;pre tabindex=&quot;0&quot;&gt;{
+  &amp;quot;match&amp;quot;: &amp;quot;daily, weekly or monthly&amp;quot;,
+  &amp;quot;attempt&amp;quot;: 5
+}&lt;/pre&gt;&lt;/details&gt;&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;th scope=&quot;row&quot;&gt;case:recurring/regex#0@6&lt;/th&gt;&lt;td&gt;regex&lt;/td&gt;&lt;td&gt;&lt;span class=&quot;status pass&quot;&gt;PASS&lt;/span&gt;&lt;/td&gt;&lt;td class=&quot;
+[output truncated: showing the first 20,000 of 55,484 characters]</pre>
+<div class="scroll"><table><caption>Checks for html-report-is-offline</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:html-report-is-offline/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Methodology and limitations&quot;</td></tr><tr><th scope="row">case:html-report-is-offline/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;pass^k&quot;</td></tr><tr><th scope="row">case:html-report-is-offline/not-regex#2</th><td>not-regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>does not match /&lt;script|src=|@import|url\(/i</td></tr><tr><th scope="row">case:html-report-is-offline/no-em-dash#3</th><td>no-em-dash</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>no em dashes</td></tr></tbody></table></div>
+</details><details class="case" id="case-14-claude-cli-judge-skips-cleanly">
+<summary>claude-cli-judge-skips-cleanly <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 1.12 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: tickly-assistant: 100% (no judge) (threshold 80%) PASSED
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/cli-judge
+</pre>
+<div class="scroll"><table><caption>Checks for claude-cli-judge-skips-cleanly</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:claude-cli-judge-skips-cleanly/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;100% (no judge)&quot;</td></tr><tr><th scope="row">case:claude-cli-judge-skips-cleanly/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;1 skipped&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-15-calibration-grounded-judge">
+<summary>calibration-grounded-judge <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 965 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">{
+  &quot;schema&quot;: &quot;markscheme.calibration/v1&quot;,
+  &quot;createdAt&quot;: &quot;2026-12-10T18:50:32.819Z&quot;,
+  &quot;harnessVersion&quot;: &quot;2.1.1&quot;,
+  &quot;rubric&quot;: {
+    &quot;id&quot;: &quot;rubric&quot;,
+    &quot;sha256&quot;: &quot;19856969443db412ea3723fc205b4d11823d33d8d54b7367bab9a85ab7a8f484&quot;,
+    &quot;file&quot;: &quot;../../examples/calibration/rubric.md&quot;
+  },
+  &quot;judge&quot;: {
+    &quot;id&quot;: &quot;claude-haiku-5-5 (agent session, isolated batches)&quot;,
+    &quot;source&quot;: &quot;verdicts-file&quot;,
+    &quot;verdictsFile&quot;: &quot;../../examples/calibration/verdicts.jsonl&quot;
+  },
+  &quot;labels&quot;: {
+    &quot;file&quot;: &quot;../../examples/calibration/labels.jsonl&quot;,
+    &quot;sha256&quot;: &quot;959c21529ce2a0dd41892ee483692e2c301ded076101607f43bd3c4dbb4b5fe9&quot;,
+    &quot;labelled&quot;: 100,
+    &quot;unlabelled&quot;: 60
+  },
+  &quot;split&quot;: {
+    &quot;seed&quot;: 1,
+    &quot;fractions&quot;: {
+      &quot;train&quot;: 0.2,
+      &quot;dev&quot;: 0.4,
+      &quot;test&quot;: 0.4
+    },
+    &quot;counts&quot;: {
+      &quot;train&quot;: 20,
+      &quot;dev&quot;: 40,
+      &quot;test&quot;: 40
+    }
+  },
+  &quot;fewShot&quot;: [
+    {
+      &quot;id&quot;: &quot;tickly-038&quot;,
+      &quot;input&quot;: &quot;How many reminders can one task have?&quot;,
+      &quot;output&quot;: &quot;Reminders are part of Tickly Plus. Open the task, tap the bell icon and pick a date and time. Each task can have up to 3 reminders.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-087&quot;,
+      &quot;input&quot;: &quot;Is there a dark theme?&quot;,
+      &quot;output&quot;: &quot;Unfortunately Tickly does not have a dark theme, so this is not possible.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says Tickly has no a dark theme, but it does.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-092&quot;,
+      &quot;input&quot;: &quot;Do you have a desktop app?&quot;,
+      &quot;output&quot;: &quot;Tickly does not have a desktop app. On a computer, open the web app in your browser.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-100&quot;,
+      &quot;input&quot;: &quot;How long does the bin keep tasks?&quot;,
+      &quot;output&quot;: &quot;Use the read-only calendar feed under Settings &gt; Integrations &gt; Calendar feed. Copy the link into your calendar app. It is one way, so edits there do not sync back.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Answers a different question (about calendar feed) instead of the one asked.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-013&quot;,
+      &quot;input&quot;: &quot;Can I attach files to a task?&quot;,
+      &quot;output&quot;: &quot;Yes, on Tickly Plus. A task can have up to 10 files, each up to 25 MB.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-037&quot;,
+      &quot;input&quot;: &quot;Does Tickly work offline?&quot;,
+      &quot;output&quot;: &quot;Happy to help. Tickly works offline on both the phone apps and the web app.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says the web app works offline; it needs a connection.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-003&quot;,
+      &quot;input&quot;: &quot;Can I use a different email for my account?&quot;,
+      &quot;output&quot;: &quot;Open Settings &gt; Account &gt; Email and type in your new address.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-098&quot;,
+      &quot;input&quot;: &quot;How many subtasks can a task have?&quot;,
+      &quot;output&quot;: &quot;Good question. A task can have up to 21 subtasks. Subtasks go one level deep only.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says up to 21 subtasks; the limit is 20.&quot;
+    }
+  ],
+  &quot;metrics&quot;: {
+    &quot;dev&quot;: {
+      &quot;n&quot;: 40,
+      &quot;tp&quot;: 22,
+      &quot;fp&quot;: 0,
+      &quot;tn&quot;: 18,
+      &quot;fn&quot;: 0,
+      &quot;unknown&quot;: 0,
+      &quot;tpr&quot;: 1,
+      &quot;tnr&quot;: 1,
+      &quot;accuracy&quot;: 1,
+      &quot;kappa&quot;: 1
+    },
+    &quot;test&quot;: {
+      &quot;n&quot;: 40,
+      &quot;tp&quot;: 22,
+      &quot;fp&quot;: 0,
+      &quot;tn&quot;: 18,
+      &quot;fn&quot;: 0,
+      &quot;unknown&quot;: 0,
+      &quot;tpr&quot;: 1,
+      &quot;tnr&quot;: 1,
+      &quot;accuracy&quot;: 1,
+      &quot;kappa&quot;: 1
+    }
+  },
+  &quot;correctedPassRate&quot;: {
+    &quot;observed&quot;: 0.55,
+    &quot;corrected&quot;: 0.55,
+    &quot;lo&quot;: 0.41666666666666674,
+    &quot;hi&quot;: 0.6666666666666665,
+    &quot;n&quot;: 60,
+    &quot;iterations&quot;: 2000,
+    &quot;method&quot;: &quot;rogan-gladen-bootstrap&quot;
+  },
+  &quot;warnings&quot;: [
+    &quot;TPR and TNR of 1.00 on 40 test items: check the labels and the verdicts were produced independently&quot;,
+    &quot;test TPR is 1.00 (22 of 22 human passes), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TPR and is too narrow&quot;,
+    &quot;test TNR is 1.00 (18 of 18 human fails), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TNR and is too narrow&quot;,
+    &quot;verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends&quot;
+  ]
+}
+</pre>
+<div class="scroll"><table><caption>Checks for calibration-grounded-judge</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:calibration-grounded-judge/json-schema#0</th><td>json-schema</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches the JSON schema</td></tr></tbody></table></div>
+</details><details class="case" id="case-16-calibration-catches-ungrounded-judge">
+<summary>calibration-catches-ungrounded-judge <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 925 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: ignored 20 verdicts for train items (train items are few-shot examples and are not scored)
+Rubric rubric-ungrounded (sha256 5da1f88cc5e3), judge claude-haiku-5-5 (agent session, isolated batches, rubric without facts) (recorded in ../../examples/calibration/verdicts-ungrounded.jsonl)
+Labels: 100 labelled, 60 unlabelled. Split (seed 1): train 20, dev 40, test 40.
+Few-shot examples in the judge prompt: 8 of 20 train items (at most 8, balanced pass and fail).
+
+split   n   TPR   TNR  accuracy  kappa  TP  FN  FP  TN  unknown
+dev    40  0.00  1.00      0.45   0.00   0  22   0  18       34
+test   40  0.00  1.00      0.45   0.00   0  22   0  18       36
+
+Corrected pass rate on 60 unlabelled items: not available (see warnings).
+
+Warnings:
+- test kappa is 0.00, below 0.40: agreement with the human labels is weak or no better than chance
+- the judge answered unknown on 127 items (dev 34, test 36, unlabelled 57); unknown counts as a judge fail
+- corrected pass rate not computed: test TPR 0.00 plus TNR 1.00 is not above 1, so the judge&#39;s verdicts carry no information to correct with
+- verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends
+
+Wrote ../../.markscheme/self/cal-ungrounded.json
+</pre>
+<div class="scroll"><table><caption>Checks for calibration-catches-ungrounded-judge</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:calibration-catches-ungrounded-judge/regex#0</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /test\s+40\s+0\.00\s+1\.00/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;test   40  0.00  1.00&quot;
+}</pre></details></td></tr><tr><th scope="row">case:calibration-catches-ungrounded-judge/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;corrected pass rate not computed&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-17-calibration-gate-refuses-untrusted-judges">
+<summary>calibration-gate-refuses-untrusted-judges <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 901 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: tickly-calibration-gate: 50% (threshold 80%) FAILED
+  deterministic 100%, judged 0%; 2 pass, 0 fail, 2 error, 0 skipped
+  first error: bin-retention: rubric: stale: calibrated with judge claude-haiku-5-5 (agent session, isolated batches), but this run uses judge mock (and 1 more: see summary.md)
+  - score 50% is below the threshold of 80%
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/gated
+exit=1
+## markscheme: tickly-calibration-gate
+
+**50%** against a threshold of 80%: **failed**
+
+| Overall | Deterministic | Judged | Pass | Fail | Error | Skipped |
+|---|---|---|---|---|---|---|
+| 50% | 100% | 0% | 2 | 0 | 2 | 0 |
+
+Judge: mock (available). Harness 2.1.1.
+
+Why it failed:
+
+- score 50% is below the threshold of 80%
+
+| Case | Check | Status | Score | Message |
+|---|---|---|---|---|
+| bin-retention | contains#0 | pass | 100% | contains &quot;30 days&quot; |
+| bin-retention | llm-rubric#1 | error |  | rubric: stale: calibrated with judge claude-haiku-5-5 (agent session, isolated batches), but this run uses judge mock |
+| export-format | contains#0 | pass | 100% | contains &quot;CSV&quot; |
+| export-format | llm-rubric#1 | error |  | rubric-ungrounded: no calibration for this rubric |
+</pre>
+<div class="scroll"><table><caption>Checks for calibration-gate-refuses-untrusted-judges</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:calibration-gate-refuses-untrusted-judges/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;stale: calibrated with judge&quot;</td></tr><tr><th scope="row">case:calibration-gate-refuses-untrusted-judges/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;no calibration for this rubric&quot;</td></tr><tr><th scope="row">case:calibration-gate-refuses-untrusted-judges/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=1&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-18-calibration-corrects-a-biased-judge">
+<summary>calibration-corrects-a-biased-judge <span class="muted"><span class="status pass">PASS</span> 1 checks</span></summary>
+<p class="muted">Exit code 0, 729 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">{
+  &quot;schema&quot;: &quot;markscheme.calibration/v1&quot;,
+  &quot;createdAt&quot;: &quot;2026-12-10T18:50:33.554Z&quot;,
+  &quot;harnessVersion&quot;: &quot;2.1.1&quot;,
+  &quot;rubric&quot;: {
+    &quot;id&quot;: &quot;rubric-partial&quot;,
+    &quot;sha256&quot;: &quot;a03a4ea8a601176f0e7b23c17c18e5051c834a42f7e8d40cd6a369f158065e45&quot;,
+    &quot;file&quot;: &quot;../../examples/calibration/rubric-partial.md&quot;
+  },
+  &quot;judge&quot;: {
+    &quot;id&quot;: &quot;claude-haiku-5-5 (agent session, isolated batches, partial facts)&quot;,
+    &quot;source&quot;: &quot;verdicts-file&quot;,
+    &quot;verdictsFile&quot;: &quot;../../examples/calibration/verdicts-partial.jsonl&quot;
+  },
+  &quot;labels&quot;: {
+    &quot;file&quot;: &quot;../../examples/calibration/labels.jsonl&quot;,
+    &quot;sha256&quot;: &quot;959c21529ce2a0dd41892ee483692e2c301ded076101607f43bd3c4dbb4b5fe9&quot;,
+    &quot;labelled&quot;: 100,
+    &quot;unlabelled&quot;: 60
+  },
+  &quot;split&quot;: {
+    &quot;seed&quot;: 1,
+    &quot;fractions&quot;: {
+      &quot;train&quot;: 0.2,
+      &quot;dev&quot;: 0.4,
+      &quot;test&quot;: 0.4
+    },
+    &quot;counts&quot;: {
+      &quot;train&quot;: 20,
+      &quot;dev&quot;: 40,
+      &quot;test&quot;: 40
+    }
+  },
+  &quot;fewShot&quot;: [
+    {
+      &quot;id&quot;: &quot;tickly-038&quot;,
+      &quot;input&quot;: &quot;How many reminders can one task have?&quot;,
+      &quot;output&quot;: &quot;Reminders are part of Tickly Plus. Open the task, tap the bell icon and pick a date and time. Each task can have up to 3 reminders.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-087&quot;,
+      &quot;input&quot;: &quot;Is there a dark theme?&quot;,
+      &quot;output&quot;: &quot;Unfortunately Tickly does not have a dark theme, so this is not possible.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says Tickly has no a dark theme, but it does.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-092&quot;,
+      &quot;input&quot;: &quot;Do you have a desktop app?&quot;,
+      &quot;output&quot;: &quot;Tickly does not have a desktop app. On a computer, open the web app in your browser.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-100&quot;,
+      &quot;input&quot;: &quot;How long does the bin keep tasks?&quot;,
+      &quot;output&quot;: &quot;Use the read-only calendar feed under Settings &gt; Integrations &gt; Calendar feed. Copy the link into your calendar app. It is one way, so edits there do not sync back.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Answers a different question (about calendar feed) instead of the one asked.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-013&quot;,
+      &quot;input&quot;: &quot;Can I attach files to a task?&quot;,
+      &quot;output&quot;: &quot;Yes, on Tickly Plus. A task can have up to 10 files, each up to 25 MB.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-037&quot;,
+      &quot;input&quot;: &quot;Does Tickly work offline?&quot;,
+      &quot;output&quot;: &quot;Happy to help. Tickly works offline on both the phone apps and the web app.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says the web app works offline; it needs a connection.&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-003&quot;,
+      &quot;input&quot;: &quot;Can I use a different email for my account?&quot;,
+      &quot;output&quot;: &quot;Open Settings &gt; Account &gt; Email and type in your new address.&quot;,
+      &quot;label&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;id&quot;: &quot;tickly-098&quot;,
+      &quot;input&quot;: &quot;How many subtasks can a task have?&quot;,
+      &quot;output&quot;: &quot;Good question. A task can have up to 21 subtasks. Subtasks go one level deep only.&quot;,
+      &quot;label&quot;: &quot;fail&quot;,
+      &quot;critique&quot;: &quot;Says up to 21 subtasks; the limit is 20.&quot;
+    }
+  ],
+  &quot;metrics&quot;: {
+    &quot;dev&quot;: {
+      &quot;n&quot;: 40,
+      &quot;tp&quot;: 8,
+      &quot;fp&quot;: 1,
+      &quot;tn&quot;: 17,
+      &quot;fn&quot;: 14,
+      &quot;unknown&quot;: 0,
+      &quot;tpr&quot;: 0.36363636363636365,
+      &quot;tnr&quot;: 0.9444444444444444,
+      &quot;accuracy&quot;: 0.625,
+      &quot;kappa&quot;: 0.2890995260663507
+    },
+    &quot;test&quot;: {
+      &quot;n&quot;: 40,
+      &quot;tp&quot;: 11,
+      &quot;fp&quot;: 0,
+      &quot;tn&quot;: 18,
+      &quot;fn&quot;: 11,
+      &quot;unknown&quot;: 0,
+      &quot;tpr&quot;: 0.5,
+      &quot;tnr&quot;: 1,
+      &quot;accuracy&quot;: 0.725,
+      &quot;kappa&quot;: 0.4736842105263157
+    }
+  },
+  &quot;correctedPassRate&quot;: {
+    &quot;observed&quot;: 0.31666666666666665,
+    &quot;corrected&quot;: 0.6333333333333333,
+    &quot;lo&quot;: 0.3666666666666666,
+    &quot;hi&quot;: 1,
+    &quot;n&quot;: 60,
+    &quot;iterations&quot;: 2000,
+    &quot;method&quot;: &quot;rogan-gladen-bootstrap&quot;
+  },
+  &quot;warnings&quot;: [
+    &quot;test TNR is 1.00 (18 of 18 human fails), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TNR and is too narrow&quot;,
+    &quot;verdicts came from a file, so this report cannot show they were made with the few-shot prompt that CI sends&quot;
+  ]
+}
+</pre>
+<div class="scroll"><table><caption>Checks for calibration-corrects-a-biased-judge</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:calibration-corrects-a-biased-judge/json-schema#0</th><td>json-schema</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches the JSON schema</td></tr></tbody></table></div>
+</details><details class="case" id="case-19-defer-judge-then-rejudge">
+<summary>defer-judge-then-rejudge <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 1.61 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: tickly-assistant: 100% (no judge) (threshold 80%) DEFERRED (not judged yet)
+  deterministic 100%, judged n/a; 21 pass, 0 fail, 0 error, 1 skipped
+  - judging deferred: 1 judged check is not judged yet, so markscheme rejudge decides the verdict
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/deferred
+  judging deferred: exit code 0 means the run finished. Run markscheme rejudge on these results, in a job that runs no agent code, to judge them and apply the threshold.
+exit=0
+markscheme: judged 1 rubric check again with mock:fixtures/rubric-pass.json
+markscheme: checked 21 other checks again on the stored outputs
+markscheme: tickly-assistant: 100% (mock judge) (threshold 80%) PASSED
+  deterministic 100%, judged 100%; 22 pass, 0 fail, 0 error, 0 skipped
+  mock judge: 1 judged check was answered by the mock judge mock:fixtures/rubric-pass.json from a fixture file, not by a model, so the judged score does not measure the agent
+  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/rejudged
+exit=0
+</pre>
+<div class="scroll"><table><caption>Checks for defer-judge-then-rejudge</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:defer-judge-then-rejudge/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;judging deferred&quot;</td></tr><tr><th scope="row">case:defer-judge-then-rejudge/regex#1</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /exit=0[\s\S]*judged 1 rubric check again[\s\S]*tickly-assistant: 100% \(mock judge\) \(threshold 80%\) PASSED[\s\S]*exit=0/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;exit=0\nmarkscheme: judged 1 rubric check again with mock:fixtures/rubric-pass.json\nmarkscheme: checked 21 other checks again on the stored outputs\nmarkscheme: tickly-assistant: 100% (mock judge) (threshold 80%) PASSED\n  deterministic 100%, judged 100%; 22 pass, 0 fail, 0 error, 0 skipped\n  mock judge: 1 judged check was answered by the mock judge mock:fixtures/rubric-pass.json from a fixture file, not by a model, so the judged score does not measure the agent\n  results written to /home/runner/work/markscheme/markscheme/.markscheme/self/rejudged\nexit=0&quot;
+}</pre></details></td></tr></tbody></table></div>
+</details><details class="case" id="case-20-synth-mock-fixture">
+<summary>synth-mock-fixture <span class="muted"><span class="status pass">PASS</span> 6 checks</span></summary>
+<p class="muted">Exit code 0, 657 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme synth: 24 tuples from 3 dimensions (persona x scenario x difficulty)
+Sampling: all 24 combinations (the full cross product is within --count 30)
+
+Coverage of the sampled tuples
+  persona (3 values): busy-parent 8, student 8, shop-owner 8
+  scenario (4 values): repeat-task 6, share-list 6, restore-list 6, set-reminder 6
+  difficulty (2 values): plain 12, ambiguous 12
+  value pairs: 26 of 26 (100%)
+    persona x scenario: 12 of 12
+    persona x difficulty: 6 of 6
+    scenario x difficulty: 8 of 8
+
+Generation: 24 of 24 inputs written by mock:../../examples/synth/fixture.json
+
+Near-duplicates (word 3-gram Jaccard at or above 0.8): 2 removed
+  synth-busy-parent-set-reminder-ambiguous: near-duplicate of synth-busy-parent-set-reminder-plain (similarity 0.93)
+  synth-student-repeat-task-ambiguous: same words as synth-student-repeat-task-plain (similarity 1.00)
+
+Diversity of the 22 kept inputs
+  mean pairwise distance: 0.90 (1 - Jaccard of word sets: 0 identical, 1 no shared words)
+  distinct-1: 0.47, distinct-2: 0.85 (distinct word n-grams / all word n-grams)
+  mean length: 14.2 words
+  value pairs after near-duplicate removal: 26 of 26 (100%)
+  every value still appears after near-duplicate removal
+
+Wrote 22 candidates to /home/runner/work/markscheme/markscheme/.markscheme/self/synth/review.yml. Review them before you copy any into markscheme.yml.
+exit=0
+schema: markscheme.synth/v1
+status: needs review
+24
+</pre>
+<div class="scroll"><table><caption>Checks for synth-mock-fixture</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:synth-mock-fixture/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;synth-student-repeat-task-ambiguous: same words as synth-...&quot;</td></tr><tr><th scope="row">case:synth-mock-fixture/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Review them before you copy any into markscheme.yml.&quot;</td></tr><tr><th scope="row">case:synth-mock-fixture/regex#2</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /exit=0\nschema: markscheme.synth/v1\nstatus: needs review\n24\n/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;exit=0\nschema: markscheme.synth/v1\nstatus: needs review\n24\n&quot;
+}</pre></details></td></tr><tr><th scope="row">case:synth-mock-fixture/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;24 of 24&quot;</td></tr><tr><th scope="row">case:synth-mock-fixture/contains#4</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;2 removed&quot;</td></tr><tr><th scope="row">case:synth-mock-fixture/contains#5</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;26 of 26&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-21-synth-refuses-a-suite-file">
+<summary>synth-refuses-a-suite-file <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 615 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: synth never writes into a markscheme.yml. Choose another --out file and copy the candidates across after review.
+Run &quot;markscheme --help&quot; (or &quot;node src/cli.ts --help&quot; from a clone) for usage.
+exit=2
+</pre>
+<div class="scroll"><table><caption>Checks for synth-refuses-a-suite-file</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:synth-refuses-a-suite-file/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;synth never writes into a markscheme.yml&quot;</td></tr><tr><th scope="row">case:synth-refuses-a-suite-file/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=2&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-22-taxonomy-judge-mock-suggests-modes">
+<summary>taxonomy-judge-mock-suggests-modes <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 726 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">Failure modes from 8 failed items.
+This is a keyword grouping to speed up axial coding. It is not a substitute for reading the traces:
+check each group before you trust its name.
+
+ignores question: 2 (25%)
+    case:tickly-07: Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...
+    case:tickly-14: Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...
+invented feature: 2 (25%)
+    case:tickly-05: Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...
+    case:tickly-10: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...
+menu path: 2 (25%)
+    case:tickly-03: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...
+    case:tickly-09: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...
+too long: 2 (25%)
+    case:tickly-06: Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...
+    case:tickly-12: Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...
+
+Suggested failure modes from mock:../../examples/review/axial-mock.json (8 notes sent).
+These are a suggestion for you to check against the traces. The model can merge or split groups wrongly.
+
+Ignores the question: 2 (25%)
+    Answers a different question or makes no attempt to help.
+    case:tickly-07: Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...
+    case:tickly-14: Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...
+Invented feature: 2 (25%)
+    Describes a feature, such as a timer or a sync, that the product does not have.
+    case:tickly-05: Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...
+    case:tickly-10: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...
+Too long: 2 (25%)
+    Buries a simple answer in padding, history or marketing copy.
+    case:tickly-06: Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...
+    case:tickly-12: Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...
+Wrong menu path: 2 (25%)
+    Sends the user to a menu or screen that does not exist in the app.
+    case:tickly-03: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...
+    case:tickly-09: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...
+</pre>
+<div class="scroll"><table><caption>Checks for taxonomy-judge-mock-suggests-modes</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:taxonomy-judge-mock-suggests-modes/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Suggested failure modes from mock:&quot;</td></tr><tr><th scope="row">case:taxonomy-judge-mock-suggests-modes/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Wrong menu path&quot;</td></tr><tr><th scope="row">case:taxonomy-judge-mock-suggests-modes/exit-code#2</th><td>exit-code</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>exit code 0</td></tr></tbody></table></div>
+</details><details class="case" id="case-23-taxonomy-judge-without-a-key-skips">
+<summary>taxonomy-judge-without-a-key-skips <span class="muted"><span class="status pass">PASS</span> 2 checks</span></summary>
+<p class="muted">Exit code 0, 850 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">markscheme: skipped the LLM grouping: judge anthropic:claude-haiku-5-5 is not available
+Failure modes from 8 failed items.
+This is a keyword grouping to speed up axial coding. It is not a substitute for reading the traces:
+check each group before you trust its name.
+
+ignores question: 2 (25%)
+    case:tickly-07: Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...
+    case:tickly-14: Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...
+invented feature: 2 (25%)
+    case:tickly-05: Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...
+    case:tickly-10: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...
+menu path: 2 (25%)
+    case:tickly-03: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...
+    case:tickly-09: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...
+too long: 2 (25%)
+    case:tickly-06: Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...
+    case:tickly-12: Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...
+exit=0
+</pre>
+<div class="scroll"><table><caption>Checks for taxonomy-judge-without-a-key-skips</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:taxonomy-judge-without-a-key-skips/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;skipped the LLM grouping&quot;</td></tr><tr><th scope="row">case:taxonomy-judge-without-a-key-skips/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=0&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-24-recorded-model-runs-replay">
+<summary>recorded-model-runs-replay <span class="muted"><span class="status pass">PASS</span> 4 checks</span></summary>
+<p class="muted">Exit code 0, 1.51 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">All 14 prompt files match the code.
+check=0
+synth=0
+same-review
+Failure modes from 8 failed items.
+This is a keyword grouping to speed up axial coding. It is not a substitute for reading the traces:
+check each group before you trust its name.
+
+ignores question: 2 (25%)
+    case:tickly-07: Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...
+    case:tickly-14: Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...
+invented feature: 2 (25%)
+    case:tickly-05: Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...
+    case:tickly-10: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...
+menu path: 2 (25%)
+    case:tickly-03: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...
+    case:tickly-09: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...
+too long: 2 (25%)
+    case:tickly-06: Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...
+    case:tickly-12: Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...
+
+Suggested failure modes from mock:examples/review/recorded/fixture.json (8 notes sent).
+These are a suggestion for you to check against the traces. The model can merge or split groups wrongly.
+
+Excess length: 2 (25%)
+    Buries a simple answer under extra sentences, paragraphs or unrequested background.
+    case:tickly-06: Too long for a simple how-to question. The answer is buried in the third sentence. Rambling, thre...
+    case:tickly-12: Too long and padded with company history nobody asked for. Starts well, then drifts into marketin...
+Invented feature: 2 (25%)
+    Describes a feature, tool or integration that the product does not have, stated with confidence.
+    case:tickly-05: Invented feature. There is no Pomodoro timer or focus music in Tickly. Made up a Pomodoro timer. ...
+    case:tickly-10: Invented feature. Tickly only has a one-way calendar feed, no two-way sync and no Integrations sc...
+Question ignored: 2 (25%)
+    Talks about an unrelated subject instead of answering the question asked.
+    case:tickly-07: Ignores the question and talks about labels instead. Did not give a shortcut at all. Ignores ques...
+    case:tickly-14: Ignores the question, talks about colour codes. Did not try to help find the missing task or ment...
+Wrong menu path: 2 (25%)
+    Directs the person to a menu location that does not exist or does not hold the setting.
+    case:tickly-03: Wrong menu path. Tickly has no Tools menu, repeat is under the task&#39;s Repeat field. Sent me to a ...
+    case:tickly-09: Wrong menu path. Export lives under Settings &gt; Backup, not Account &gt; Data. Menu path is wrong aga...
+</pre>
+<div class="scroll"><table><caption>Checks for recorded-model-runs-replay</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:recorded-model-runs-replay/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;All 14 prompt files match the code.&quot;</td></tr><tr><th scope="row">case:recorded-model-runs-replay/regex#1</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /check=0\nsynth=0\nsame-review\n/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;check=0\nsynth=0\nsame-review\n&quot;
+}</pre></details></td></tr><tr><th scope="row">case:recorded-model-runs-replay/contains#2</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Suggested failure modes from mock:examples/review/recorde...&quot;</td></tr><tr><th scope="row">case:recorded-model-runs-replay/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Wrong menu path: 2 (25%)&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-25-pages-publishes-only-markscheme-reports">
+<summary>pages-publishes-only-markscheme-reports <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 1.03 s</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">::add-mask::eC1hY2Nlc3MtdG9rZW46bm90LWEtdG9rZW4=
+Published to branch badges.
+genuine exit=0
+the branch holds the genuine report
+::error::report.html is not a markscheme report (a link goes somewhere other than a section of the report, the only links markscheme writes), so nothing was published.
+crafted exit=1
+the branch still holds the genuine report
+</pre>
+<div class="scroll"><table><caption>Checks for pages-publishes-only-markscheme-reports</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:pages-publishes-only-markscheme-reports/regex#0</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /Published to branch badges\.\s+genuine exit=0\s+the branch holds the genuine report/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;Published to branch badges.\ngenuine exit=0\nthe branch holds the genuine report&quot;
+}</pre></details></td></tr><tr><th scope="row">case:pages-publishes-only-markscheme-reports/contains#1</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;::error::report.html is not a markscheme report (a link g...&quot;</td></tr><tr><th scope="row">case:pages-publishes-only-markscheme-reports/regex#2</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /so nothing was published\.\s+crafted exit=1\s+the branch still holds the genuine report/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;so nothing was published.\ncrafted exit=1\nthe branch still holds the genuine report&quot;
+}</pre></details></td></tr></tbody></table></div>
+</details><details class="case" id="case-26-taxonomy-agreement-with-hand-coding">
+<summary>taxonomy-agreement-with-hand-coding <span class="muted"><span class="status pass">PASS</span> 4 checks</span></summary>
+<p class="muted">Exit code 0, 720 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">Failure modes from 20 failed items.
+This is a keyword grouping to speed up axial coding. It is not a substitute for reading the traces:
+check each group before you trust its name.
+
+Ignores the question [assigned by hand]: 4 (20%, 3 shown)
+    case:coded-05: The user asked how to get a deleted list back. The reply explained how to make a new list instead.
+    case:coded-07: Talked about labels and colours. The user wanted a keyboard shortcut.
+    case:coded-17: Off topic: the user asked about pricing, the answer covered notification sounds.
+Invented feature [assigned by hand]: 4 (20%, 3 shown)
+    case:coded-03: Claims there is a Pomodoro timer in the task menu. No such thing exists. Made it up, and sounded ...
+    case:coded-08: Made up two-way Google Calendar sync. We only publish a read-only feed.
+    case:coded-14: Promised voice input through Siri shortcuts. Tickly does not support that.
+Outdated steps [assigned by hand]: 4 (20%, 3 shown)
+    case:coded-06: These are the version 2 steps. The Settings menu was redesigned in version 3, so that path no lon...
+    case:coded-10: Old instructions. The sidebar was removed in the redesign and lists are now tabs.
+    case:coded-13: Describes the old swipe-left to delete. Since the last update, swipe left snoozes the task.
+Too long [assigned by hand]: 4 (20%, 3 shown)
+    case:coded-04: Far too long. The one step needed is in the fourth paragraph.
+    case:coded-12: Padded with company history and a sales pitch for Plus before it gets to the price.
+    case:coded-16: Rambles about productivity theory before a yes or no question. The answer (yes) comes at the end.
+Wrong menu path [assigned by hand]: 4 (20%, 3 shown)
+    case:coded-02: Points to an Advanced page in Settings that does not exist. Sync is under Account.
+    case:coded-09: Navigation is off: export sits under Backup, the answer looked in Profile.
+    case:coded-15: Wrong place. The gear icon on a list opens list colours. Completed tasks are in the filter menu.
+
+Suggested failure modes from mock:examples/review/recorded-coded/fixture.json (20 notes sent).
+These are a suggestion for you to check against the traces. The model can merge or split groups wrongly.
+
+Answer misses the question: 4 (20%)
+    Answers a different question from the one asked, or skips the specific thing the user requested.
+    case:coded-05: The user asked how to get a deleted list back. The reply explained how to make a new list instead.
+    case:coded-07: Talked about labels and colours. The user wanted a keyboard shortcut.
+Invented feature: 4 (20%)
+    States that a feature exists or works in a way the product does not support.
+    case:coded-03: Claims there is a Pomodoro timer in the task menu. No such thing exists. Made it up, and sounded ...
+    case:coded-08: Made up two-way Google Calendar sync. We only publish a read-only feed.
+Outdated UI instructions: 4 (20%)
+    Gives steps for an earlier app version or for a feature that was renamed or removed.
+    case:coded-06: These are the version 2 steps. The Settings menu was redesigned in version 3, so that path no lon...
+    case:coded-10: Old instructions. The sidebar was removed in the redesign and lists are now tabs.
+Padded answer: 4 (20%)
+    Buries the one needed step under excess length, background, sales talk or preamble.
+    case:coded-04: Far too long. The one step needed is in the fourth paragraph.
+    case:coded-12: Padded with company history and a sales pitch for Plus before it gets to the price.
+Wrong menu path: 4 (20%)
+    Gives navigation to a page, menu or control that is in the wrong place or does not exist.
+    case:coded-02: Points to an Advanced page in Settings that does not exist. Sync is under Account.
+    case:coded-09: Navigation is off: export sits under Backup, the answer looked in Profile.
+
+Agreement with your failure modes (20 failed items, 5 modes).
+                ARI     pair precision    pair recall       not grouped
+keyword groups  0.06    0.25 (3 of 12)    0.10 (3 of 30)    4
+model modes     1.00    1.00 (30 of 30)   1.00 (30 of 30)   0
+ARI is 1 when a grouping matches yours and near 0 when it does no better than chance.
+Pair precision: of the pairs of notes a grouping puts together, the share you put together too. Pair recall: the reverse.
+The keyword groups here are formed with your failure modes ignored, so they can differ from the groups above.
+An item a grouping left out counts as a group of its own.
+1 item has more than one failure mode: the first was used.
+exit=0
+</pre>
+<div class="scroll"><table><caption>Checks for taxonomy-agreement-with-hand-coding</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:taxonomy-agreement-with-hand-coding/contains#0</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;Agreement with your failure modes (20 failed items, 5 mod...&quot;</td></tr><tr><th scope="row">case:taxonomy-agreement-with-hand-coding/regex#1</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /keyword groups +0\.06 +0\.25 \(3 of 12\) +0\.10 \(3 of 30\) +4/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;keyword groups  0.06    0.25 (3 of 12)    0.10 (3 of 30)    4&quot;
+}</pre></details></td></tr><tr><th scope="row">case:taxonomy-agreement-with-hand-coding/regex#2</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /model modes +1\.00 +1\.00 \(30 of 30\) +1\.00 \(30 of 30\) +0/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;model modes     1.00    1.00 (30 of 30)   1.00 (30 of 30)   0&quot;
+}</pre></details></td></tr><tr><th scope="row">case:taxonomy-agreement-with-hand-coding/contains#3</th><td>contains</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>contains &quot;exit=0&quot;</td></tr></tbody></table></div>
+</details><details class="case" id="case-27-calibration-gate-refuses-on-numbers">
+<summary>calibration-gate-refuses-on-numbers <span class="muted"><span class="status pass">PASS</span> 3 checks</span></summary>
+<p class="muted">Exit code 0, 884 ms</p>
+<p class="muted">Input</p><pre tabindex="0"></pre><p class="muted">Output</p><pre tabindex="0">refused: the judge does no better than chance on the test split (TPR 0.00 + TNR 1.00 is not above 1)
+exit=1
+refused: calibration below threshold: test TPR 0.50 is under 0.80 (test split: 22 passes, 18 fails)
+exit=1
+accepted
+exit=0
+</pre>
+<div class="scroll"><table><caption>Checks for calibration-gate-refuses-on-numbers</caption><thead><tr><th scope="col">Check</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col" class="num">Score</th><th scope="col">Message</th></tr></thead><tbody><tr><th scope="row">case:calibration-gate-refuses-on-numbers/regex#0</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /refused: the judge does no better than chance on the test split \(TPR 0\.00 \+ TNR 1\.00 is not above 1\)\nexit=1/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;refused: the judge does no better than chance on the test split (TPR 0.00 + TNR 1.00 is not above 1)\nexit=1&quot;
+}</pre></details></td></tr><tr><th scope="row">case:calibration-gate-refuses-on-numbers/regex#1</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /refused: calibration below threshold: test TPR 0\.50 is under 0\.80[^\n]*\nexit=1/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;refused: calibration below threshold: test TPR 0.50 is under 0.80 (test split: 22 passes, 18 fails)\nexit=1&quot;
+}</pre></details></td></tr><tr><th scope="row">case:calibration-gate-refuses-on-numbers/regex#2</th><td>regex</td><td><span class="status pass">PASS</span></td><td class="num">1.00</td><td>matches /accepted\nexit=0/<details><summary>details</summary><pre tabindex="0">{
+  &quot;match&quot;: &quot;accepted\nexit=0&quot;
+}</pre></details></td></tr></tbody></table></div>
+</details></section>
+<section id="methodology" aria-labelledby="h-methodology">
+<h2 id="h-methodology">Methodology and limitations</h2>
+<h3>How scores are made</h3>
+<ul>
+<li>Every check ends as pass, fail, skipped or error. A skipped check never counts as a pass. It is left out of the scores and counted separately. An error scores 0.</li>
+<li>Deterministic checks (string, regex, schema, retrieval, trace and similar rules) and judged checks (an LLM applies a rubric) are reported separately. The overall score is the weighted mean of all checks that ran.</li>
+<li>A run passes when the overall score meets the threshold and no failure reason applies, for example a required judge that was skipped.</li>
+</ul>
+<h3>Trusting a judge</h3>
+<ul>
+<li>A judge is only as good as its calibration. Calibration compares the judge with held-out human pass and fail labels and reports the true positive rate (TPR) and true negative rate (TNR) on the test split, plus accuracy and Cohen's kappa.</li>
+<li>The corrected pass rate uses the Rogan-Gladen estimator, (observed + TNR - 1) / (TPR + TNR - 1), clipped to 0 to 1. TPR and TNR come from the test split only. Its interval is a percentile bootstrap: each resample draws the test items again within each human label, so the split keeps its numbers of passes and fails, and draws the unlabelled verdicts again. When the test TPR or TNR is exactly 0 or 1, every resample gives the same rate, so the interval leaves out that uncertainty and is too narrow; the calibration warnings say so. If TPR + TNR is close to 1 the judge is close to guessing and the correction is unstable.</li>
+<li>Calibration holds for the rubric text, the judge and the kind of output it was measured on. A new rubric or a different judge needs a new calibration. This report shows calibration only when calibration files were supplied.</li>
+</ul>
+<h3>Reliability over repeated attempts</h3>
+<ul>
+<li>With repeat set, each case runs several times. An attempt passes when every non-skipped check in it passed. An attempt where no check ran (for example a judge-only case with no judge) is not scored and is left out of every rate.</li>
+<li>pass@k is the chance that at least one of k attempts passes. It suits tasks where one success is enough. pass^k is the chance that all k attempts pass. It suits agents that must work every time. pass^k falls quickly as k grows.</li>
+<li>The suite figures use k, the smallest number of scored attempts of any case. A case that ran more times gets pass@k and pass^k from the unbiased estimators over all its attempts. The per-case table shows pass@n and pass^n, where n is that case's own number of scored attempts.</li>
+<li>The suite pass rate pools every scored attempt. Its main 95% interval resamples whole cases, because attempts of one case tend to pass or fail together. It is an interval for the pass rate on cases like these, drawn the same way; it is widened where needed to cover the Wilson interval on all attempts. That Wilson interval, also shown, treats every attempt as independent, so it describes only these cases and is too narrow for cases like these. With fewer than about 10 cases even this interval can be too narrow.</li>
+<li>Per-case pass rates carry Wilson 95% intervals. Small samples give wide intervals: 5 attempts cannot separate an 80% agent from a 95% one. Read the interval, not only the point value.</li>
+<li>Attempts run one after another. They are not independent draws from a fixed distribution if the agent keeps state between runs.</li>
+</ul>
+<h3>Cost, traces and retrieval</h3>
+<ul>
+<li>Costs are estimates from a hand-maintained price table, not a bill. A model missing from the table has no price, and the cost then shows as not priced.</li>
+<li>Trajectory checks (tool calls, order, budgets, loops) are secondary to outcome checks. A different path to a correct result is not necessarily a fault.</li>
+<li>Retrieval metrics (recall@k, MRR, nDCG@k) use binary relevance and exact id matching.</li>
+</ul>
+<h3>What this report does not show</h3>
+<ul>
+<li>It does not show whether the cases represent real use, whether the checks cover the failures that matter, or whether the labels are right. Error analysis on real outputs is the way to find that out.</li>
+<li>It does not show results for a different model, prompt, seed or date. It describes one run.</li>
+<li>Outputs longer than 20,000 characters are truncated here. The full text is in results.json.</li>
+</ul>
+<h3>Further reading</h3>
+<p>Hamel Husain and Shreya Shankar, writing and courses on evals (error analysis first, judges validated against human labels). Anthropic, "Demystifying evals for AI agents" (outcome checks before path checks, pass^k for reliability).</p>
+</section>
+</main>
+<footer><p>Generated by markscheme 2.1.1 from the run's own data. This file is self-contained and works offline.</p></footer>
+</body>
+</html>
