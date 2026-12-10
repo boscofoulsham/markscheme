@@ -11,13 +11,13 @@ import { MAX_RESULTS_BYTES } from "./compare/load.ts";
 import { ConfigError, loadSuite } from "./config.ts";
 import { toPromptfooConfig } from "./promptfoo.ts";
 import { MAX_OUTPUT_BYTES, runSuite } from "./runner.ts";
-import { badgeFor, formatPercent, formatScoreAndThreshold, mockJudgeText, passHatKFallback, reliabilityLines } from "./score.ts";
+import { badgeFor, formatPercent, formatScoreAndThreshold, mockJudgeText, passHatKFallback, passHatKGap, reliabilityLines } from "./score.ts";
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
 import { hiddenVariableNames, redactRun, secretValues } from "./secrets.ts";
 import { markdownCell } from "./util/markdown.ts";
-import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
+import type { CliIo, CommandHandler, Judge, RunResult, SuiteReliability, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
 
 export type { CliIo } from "./types.ts";
@@ -271,9 +271,23 @@ export async function writeResults(raw: RunResult, outDir: string, io: CliIo): P
     const score = run.summary.overall === null ? "" : String(Math.round(run.summary.overall * 10000) / 10000);
     appendFileSync(ghOutput, `score=${score}\npassed=${run.passed}\njudge-skipped=${run.summary.judgeSkipped}\n`);
     // v2 outputs only appear for v2 runs, so v1 workflows see exactly the outputs they did before.
-    if (run.reliability) appendFileSync(ghOutput, `pass-hat-k=${Math.round(run.reliability.passHatK * 10000) / 10000}\nrepeat=${run.reliability.k}\n`);
+    if (run.reliability) appendFileSync(ghOutput, `pass-hat-k=${passHatKOutput(run, io)}\nrepeat=${run.reliability.k}\n`);
   }
   return run;
+}
+
+/**
+ * The pass-hat-k action output: pass^k to 4 decimal places when it covers every case, otherwise empty with a warning.
+ * A case that ran once is not in pass^k, so a workflow that gates on pass-hat-k would pass a suite whose single-run
+ * case always fails.
+ */
+function passHatKOutput(run: RunResult, io: CliIo): string {
+  const gap = passHatKGap(run);
+  if (gap !== null) {
+    io.stderr(`markscheme: warning: the pass-hat-k output is empty: ${gap}. Set repeat on the suite, not on single cases, to set it\n`);
+    return "";
+  }
+  return String(Math.round((run.reliability as SuiteReliability).passHatK * 10000) / 10000);
 }
 
 /** Guard in case the copy loop did not already fail a run whose required judge was skipped. */

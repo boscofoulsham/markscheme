@@ -72,7 +72,8 @@ function sumTokens(counts: Iterable<number>): number {
  * - latencyMs is the wall-clock extent of the complete spans (see spanTiming), otherwise durationMs.
  * - Token sums are capped at MAX_TOKEN_COUNT (src/traces/json.ts), so they stay finite whatever the traces say.
  * - With no traces at all, calls and tokens are zero, costUsd is null (we do not know what the agent spent) and latencyMs
- *   is durationMs.
+ *   is durationMs. With traces but no llm span, costUsd is null too: the agent may call models it does not trace, so a
+ *   cost of zero could be false.
  * costIsEstimate is always true.
  */
 export function usageFromTraces(traces: readonly Trace[], durationMs: number): Usage {
@@ -97,7 +98,7 @@ export function usageFromTraces(traces: readonly Trace[], durationMs: number): U
     toolCalls: spans.filter((s) => s.kind === "tool").length,
     inputTokens,
     outputTokens,
-    costUsd: traces.length === 0 || unpriced.size > 0 ? null : cost,
+    costUsd: llm.length === 0 || unpriced.size > 0 ? null : cost,
     costIsEstimate: true,
     latencyMs: spanTiming(spans).extentMs ?? durationMs,
   };

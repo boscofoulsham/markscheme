@@ -96,6 +96,7 @@ Five ideas, each one small and testable. The practice comes from Hamel Husain an
 
 In CI, `judge.require_calibration` refuses a judge that has not been measured. A judged check becomes an error when:
 
+- the judge names no fixed model: `claude-cli` with no model, a Claude Code alias such as `claude-cli:sonnet`, or a model ending in `-latest`, because these move to newer models;
 - the rubric has no calibration, or a stale one (the rubric text or the judge changed);
 - the test TPR or TNR is below your minimum;
 - the test split has fewer than 10 human passes or fewer than 10 human fails, even with no minimums set. A one-class split is refused, because there a judge that always gives the same answer would look perfect;
@@ -388,7 +389,7 @@ The v2 workflow runs each case 3 times, on pull requests and on the default bran
 | `score` | Overall score from 0 to 1 over the checks that ran (empty if nothing ran) |
 | `passed` | `true` if the run met its threshold and any judge requirement |
 | `judge-skipped` | Number of judged checks that were skipped |
-| `pass-hat-k` | Share of cases that passed on every attempt, 0 to 1, when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used `repeat` |
+| `pass-hat-k` | pass^k, 0 to 1, set only when it covers every case: every case ran more than once and has a scored attempt. It is the share of cases that passed on every attempt when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used `repeat`. Also empty, with a warning that says why, when a case ran once or has no scored attempt, because pass^k leaves that case out |
 | `comparison-verdict` | `regression`, `improvement` or `no significant change`. Empty when `compare-to` is not set or no baseline was found |
 
 The action uploads `results.json`, `score.json`, `summary.md`, `report.html`, the trace files in `.markscheme/traces/`, and the comparison files when there is one, as an artefact, and writes the table to the job summary. Download the artefact to `.markscheme` under the same `working-directory`, as the template's judge job does, so that `rejudge` finds the trace files again. The job fails if the suite does not pass, or if the comparison fails under your `fail-on-regression` setting. In mode `rejudge`, exit code 2 means the results did not match the suite file or were refused, or a setting is wrong, and the error line says so.

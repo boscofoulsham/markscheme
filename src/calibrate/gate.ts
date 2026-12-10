@@ -213,6 +213,23 @@ function untrustedSource(report: CalibrationReport, req: CalibrationRequirement)
   );
 }
 
+/**
+ * Null when the judge id names a fixed model, else why it does not. Such a judge answers with whatever model its
+ * provider maps the name to on the day, so a calibration of it says nothing about the model a later run uses:
+ * `claude-cli:default` (the CLI's own default), a claude-cli model with no digit in it (Claude Code's aliases, such as
+ * `sonnet` and `opus`), and any model ending in `-latest`. Mock judges name no model and are handled by source.
+ */
+export function floatingModel(judgeId: string): string | null {
+  if (isMockJudgeId(judgeId)) return null;
+  const colon = judgeId.indexOf(":");
+  const provider = colon === -1 ? judgeId : judgeId.slice(0, colon);
+  const model = colon === -1 ? "" : judgeId.slice(colon + 1);
+  if (provider === "claude-cli" && (model === "" || model === "default")) return "it gives no model, so the claude CLI uses its own default, which changes as the CLI does";
+  if (provider === "claude-cli" && !/\d/.test(model)) return `${model} is a claude CLI alias, which moves to newer models`;
+  if (model.toLowerCase().endsWith("-latest")) return `${model} is an alias that moves to newer models`;
+  return null;
+}
+
 /** The newest report, so a re-run calibration written beside an old one wins. File order breaks ties. */
 function newest(reports: readonly CalibrationReport[]): CalibrationReport {
   return reports.reduce((best, r) => (createdTime(r) > createdTime(best) ? r : best));
@@ -225,8 +242,8 @@ function createdTime(report: CalibrationReport): number {
 }
 
 /**
- * Gate decision for one rubric, in this order: a report for this exact rubric text (by SHA-256 of the trimmed
- * text), a report for this judge id (exact match), a live report of a real judge unless allow_recorded is set (the
+ * Gate decision for one rubric, in this order: a judge id that names a fixed model (see floatingModel), a report for
+ * this exact rubric text (by SHA-256 of the trimmed text), a report for this judge id (exact match), a live report of a real judge unless allow_recorded is set (the
  * newest report for the judge decides; recorded verdicts and mock judges need allow_recorded), rates that agree with
  * the report's own counts, both classes in the test split with at least MIN_PER_CLASS items each (whether or not
  * minimums are set), a judge better than chance, then the test-split TPR and TNR minimums. The minimums are compared
@@ -239,6 +256,13 @@ export function checkCalibration(
   rubric: { text: string; name?: string },
   judgeId: string,
 ): GateAnswer {
+  const floating = floatingModel(judgeId);
+  if (floating !== null) {
+    return {
+      ok: false,
+      reason: `judge ${judgeId} names no fixed model (${floating}), so no calibration can cover it. Give the judge a versioned model name, calibrate with that judge and run with it`,
+    };
+  }
   const hash = rubricSha256(rubric.text);
   const sameText = reports.filter((r) => r.rubric.sha256 === hash);
   if (sameText.length === 0) {

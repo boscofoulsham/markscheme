@@ -79,7 +79,7 @@ outputs:
     description: Number of judged checks that were skipped.
     value: ${{ steps.run.outputs.judge-skipped }}
   pass-hat-k:
-    description: Share of cases that passed on every attempt, from 0 to 1, when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used repeat.
+    description: pass^k from 0 to 1, set only when it covers every case (every case ran more than once and has a scored attempt). It is the share of cases that passed on every attempt when every case has the same number of scored attempts. Otherwise it is the mean pass^k estimate at the smallest of those counts. Empty unless the run used repeat. Also empty, with a warning that says why, when a case ran once or has no scored attempt, because pass^k leaves that case out.
     value: ${{ steps.run.outputs.pass-hat-k }}
   comparison-verdict:
     description: '"regression", "improvement" or "no significant change". Empty when compare-to is not set or no baseline was found.'

@@ -93,14 +93,25 @@ export function mockJudgeText(run: RunResult): string | null {
  */
 export function passHatKFallback(run: RunResult): string | null {
   if (run.badgeMetric !== "pass_hat_k") return null;
+  if (run.reliability === undefined) return "badge: pass_hat_k, but no case has a scored repeated attempt, so the badge shows the overall score";
+  const gap = passHatKGap(run);
+  if (gap === null) return null;
+  return `badge: pass_hat_k, but ${gap}, so the badge shows the overall score. Set repeat on the suite to show pass^k`;
+}
+
+/** Which cases pass^k leaves out. */
+const NOT_COVERED = "the others ran once or have no scored attempt";
+
+/**
+ * Why the run's pass^k does not stand for the whole suite, or null when it covers every case (or the run has no
+ * pass^k). A case that ran once, or has no scored attempt, is not in pass^k, so a suite with a case that always fails
+ * could otherwise read pass^k 100%. The badge, the pass-hat-k action output and the console line all use this.
+ */
+export function passHatKGap(run: RunResult): string | null {
   const r = run.reliability;
   const total = run.cases?.length ?? 0;
-  if (r === undefined) return "badge: pass_hat_k, but no case has a scored repeated attempt, so the badge shows the overall score";
-  if (r.cases >= total) return null;
-  return (
-    `badge: pass_hat_k, but pass^${r.k} covers only ${r.cases} of ${total} cases (the others ran once or have no scored attempt), ` +
-    "so the badge shows the overall score. Set repeat on the suite to show pass^k"
-  );
+  if (r === undefined || r.cases >= total) return null;
+  return `pass^${r.k} covers only ${r.cases} of ${total} cases (${NOT_COVERED})`;
 }
 
 /**
@@ -147,6 +158,13 @@ export function attemptsText(run: RunResult): string {
   return `k = ${r.k} (smallest attempt count over ${cases}, which ran ${fewest} to ${most} times)`;
 }
 
+/** Why a run with traces has no cost estimate (see usageFromTraces). */
+function costGap(u: SuiteReliability["usage"]): string {
+  if (u.unpricedModels?.length) return `no price for ${u.unpricedModels.join(", ")}`;
+  if (u.llmCalls === 0) return "no LLM calls in the traces";
+  return "some attempts have no traces or no LLM calls in them";
+}
+
 /** What was left out of the reliability figures because no check ran; empty when nothing was. */
 export function leftOutText(run: RunResult): string {
   const { skippedAttempts, casesLeftOut } = scoredSuite(run.cases);
@@ -171,17 +189,16 @@ export function reliabilityLines(run: RunResult): string[] {
     : `95% Wilson interval ${pct(r.wilson.lo)} to ${pct(r.wilson.hi)}, attempts treated as independent`;
   const rough = r.cases < FEW_CASES ? `; rough: fewer than ${FEW_CASES} cases` : "";
   const leftOut = leftOutText(run);
+  const total = run.cases?.length ?? 0;
+  const coverage = r.cases < total ? ` (over ${r.cases} of ${total} cases; ${NOT_COVERED})` : "";
   const lines = [
-    `reliability: ${attemptsText(run)}; pass@${r.k} ${pct(r.passAtK)}, pass^${r.k} ${pct(r.passHatK)}; pass rate ${pct(r.passRate)} (${interval}${rough})${leftOut === "" ? "" : `; ${leftOut}`}`,
+    `reliability: ${attemptsText(run)}; pass@${r.k} ${pct(r.passAtK)}, pass^${r.k} ${pct(r.passHatK)}${coverage}; pass rate ${pct(r.passRate)} (${interval}${rough})${leftOut === "" ? "" : `; ${leftOut}`}`,
   ];
   const u = r.usage;
   const tokens = `${u.inputTokens + u.outputTokens} tokens (${u.llmCalls} LLM calls, ${u.toolCalls} tool calls)`;
   const noTraces = u.llmCalls === 0 && u.toolCalls === 0 && u.inputTokens === 0 && u.outputTokens === 0;
   if (u.costUsd !== null) lines.push(`usage: ${tokens}; estimated cost ${money(u.costUsd)}`);
   else if (noTraces) lines.push(`usage: cost not estimated (no traces); ${Math.round(u.latencyMs)} ms of agent time`);
-  else {
-    const why = u.unpricedModels?.length ? `no price for ${u.unpricedModels.join(", ")}` : "some attempts have no traces";
-    lines.push(`usage: ${tokens}; cost not estimated (${why})`);
-  }
+  else lines.push(`usage: ${tokens}; cost not estimated (${costGap(u)})`);
   return lines;
 }
