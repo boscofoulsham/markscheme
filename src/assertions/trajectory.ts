@@ -742,6 +742,7 @@ function toolStartsAfterEnd(tool: { span: TraceSpan; index: number }, failed: { 
  * tool got its arguments before the error, so a model call inside it (a sub-agent run as a tool) cannot have seen it.
  */
 function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; index: number }, byId: ReadonlyMap<string, TraceSpan>, indexById: ReadonlyMap<string, number>): boolean {
+  const failedInAgent = hasAgentAround(failed.span, byId);
   const seen = new Set<string>();
   let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
   while (parent !== undefined && !seen.has(parent.id)) {
@@ -749,8 +750,22 @@ function insideToolStartedBefore(span: TraceSpan, failed: { span: TraceSpan; ind
     const at = { span: parent, index: indexById.get(parent.id) ?? 0 };
     if (parent.kind === "tool" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !toolStartsAfterEnd(at, failed)) return true;
     // An agent running beside the failed span's own agent (two agents in parallel in one trace) got its input before
-    // the error too. A tie goes by trace order: code may start the next agent in the millisecond the error ended.
-    if (parent.kind === "agent" && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd(at, failed)) return true;
+    // the error too. A tie goes by trace order: code may start the next agent in the millisecond the error ended. This
+    // applies only when the failed span is in an agent of its own: a tool error outside any agent span (an app that
+    // traces its own tools, or a parent that was not exported) can be handled by a model call in any agent.
+    if (parent.kind === "agent" && failedInAgent && parent.id !== failed.span.id && !isInside(failed.span, parent.id, byId) && !startsAfterEnd(at, failed)) return true;
+    parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
+  }
+  return false;
+}
+
+/** True when one of the spans around `span`, followed by parentId within the trace, is an agent span. A cycle stops the walk. */
+function hasAgentAround(span: TraceSpan, byId: ReadonlyMap<string, TraceSpan>): boolean {
+  const seen = new Set<string>();
+  let parent = span.parentId === undefined ? undefined : byId.get(span.parentId);
+  while (parent !== undefined && !seen.has(parent.id)) {
+    if (parent.kind === "agent") return true;
+    seen.add(parent.id);
     parent = parent.parentId === undefined ? undefined : byId.get(parent.parentId);
   }
   return false;
