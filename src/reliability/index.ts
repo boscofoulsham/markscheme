@@ -4,6 +4,7 @@
 import { clusteredPassRate, mean, passAtK, passHatK, seededRng, variance, wilson } from "../stats/index.ts";
 import type { ClusterCount } from "../stats/index.ts";
 import { addTokens } from "../traces/json.ts";
+import { llmCallsOf } from "../traces/nested.ts";
 import type { AttemptResult, CaseReliability, CaseResult, SuiteReliability, Trace, TraceSpan, Usage } from "../types.ts";
 import { estimateCostUsd, type CacheTokens } from "./prices.ts";
 
@@ -63,7 +64,8 @@ function sumTokens(counts: Iterable<number>): number {
 
 /**
  * Usage for one attempt.
- * - llmCalls and toolCalls count spans of kind "llm" and "tool". Input and output tokens are summed over llm spans.
+ * - llmCalls and toolCalls count spans of kind "llm" and "tool", except that an LLM call that two instrumentation layers
+ *   recorded as nested llm spans counts once (see src/traces/nested.ts). Input and output tokens are summed over those calls.
  *   inputTokens includes cached tokens; cacheReadTokens and cacheWriteTokens (the cached parts) are summed too and set
  *   only when an llm span reported them.
  * - costUsd is the sum of estimateCostUsd over llm spans, with cache reads and writes priced at the cache rates (an llm
@@ -78,7 +80,7 @@ function sumTokens(counts: Iterable<number>): number {
  */
 export function usageFromTraces(traces: readonly Trace[], durationMs: number): Usage {
   const spans = traces.flatMap((t) => t.spans);
-  const llm = spans.filter((s) => s.kind === "llm");
+  const llm = llmCallsOf(traces).calls;
   const inputTokens = sumTokens(llm.map((s) => s.inputTokens ?? 0));
   const outputTokens = sumTokens(llm.map((s) => s.outputTokens ?? 0));
 

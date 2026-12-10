@@ -1,7 +1,9 @@
 // Trace ingestion: OTel GenAI JSONL (flat lines, OTLP/JSON resourceSpans or the Python SDK's span JSON) and Claude
 // Code / Agent SDK transcripts, normalised to Trace. The format is detected line by line, so one file may mix them.
 // A load whose OTel spans hold no LLM call and no tool call is a problem: see noCallsProblem.
-// A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts. Links that must hold across the
+// A span sent twice (same format, trace id and span id) is counted once: see dedupe.ts. An LLM call that two
+// instrumentation layers recorded as nested LLM spans is counted once by the checks and usage, with a note: see
+// nested.ts. Links that must hold across the
 // files of a load (a subagent's transcript and the parent call that ran it, the tool span of a tool call that a model
 // asked for) are checked in links.ts. A folder in `traces:` that holds more than one Claude Code session is refused:
 // see loadTraces.
@@ -15,6 +17,7 @@ import { CopiedPrefix, TranscriptCollector, isTranscriptLine } from "./claude-co
 import { SpanDeduper, type SpanCopy } from "./dedupe.ts";
 import { isRecord, parseJson, truncateText, type JsonRecord } from "./json.ts";
 import { TraceLinks, type ToolSpanSeen } from "./links.ts";
+import { nestedLlmNotes } from "./nested.ts";
 import { groupTraces, mergeTraces } from "./order.ts";
 import { isFlatSpan, isOtlpEnvelope, spanFromRecord, spansFromEnvelope, type ParsedSpan } from "./otel.ts";
 
@@ -108,8 +111,7 @@ interface JsonLine {
  * a note (see readToolArgs in json.ts). Links that do not hold within the text (a subagent whose lines are not in it,
  * subagent lines with no parent call, a requested tool call with no tool span: see links.ts) are problems too, and a
  * call that the input messages repeat from an earlier turn of the conversation, with no call of this run to match, is
- * a note. This
- * function never throws for bad content. The text is taken as a whole load, so OTel spans with no LLM or tool call
+ * a note. So are LLM spans that record one call twice, as nested LLM spans (see nested.ts). This function never throws for bad content. The text is taken as a whole load, so OTel spans with no LLM or tool call
  * among them are a problem too (see noCallsProblem).
  */
 export function parseTraceText(text: string, file?: string): ParsedTraceText {
@@ -117,7 +119,7 @@ export function parseTraceText(text: string, file?: string): ParsedTraceText {
   const parsed = parseFileText(text, file, new SpanDeduper(), links);
   const report = links.report();
   const result: ParsedTraceText = { traces: parsed.traces, errors: [...parsed.errors, ...report.problems, ...noCallsProblem(parsed.traces)] };
-  const notes = [...(parsed.notes ?? []), ...report.notes];
+  const notes = [...(parsed.notes ?? []), ...report.notes, ...nestedLlmNotes(parsed.traces)];
   if (notes.length > 0) result.notes = notes;
   return result;
 }
@@ -441,6 +443,7 @@ async function readTraceFiles(files: readonly TraceFile[]): Promise<ReadResult> 
   for (const p of report.problems) errors.push(p);
   for (const n of report.notes) notes.push(n);
   const merged = mergeTraces(traces, errors);
+  for (const n of nestedLlmNotes(merged)) notes.push(n);
   return { traces: merged, files: read, errors, notes, sessions };
 }
 
