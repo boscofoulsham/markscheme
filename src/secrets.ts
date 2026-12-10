@@ -6,6 +6,8 @@
 // For an agent you do not trust, run it where no secret exists: a CI job without the judge key or a write token
 // (`markscheme run --defer-judge`), then judge in a separate job that runs no agent code (`markscheme rejudge`).
 
+import type { AttemptResult, CaseResult, CheckResult, RunResult } from "./types.ts";
+
 /** How much of markscheme's own environment the agent gets (suite key run.env). */
 export type AgentEnvMode = "inherit" | "minimal";
 export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
@@ -17,10 +19,11 @@ export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
  */
 const SECRET_NAME_RULES: readonly RegExp[] = [
   // Ends in one of these words, as the whole name or after an underscore: KEY (so API_KEY), KEYS, TOKEN, PASSWORD,
-  // PASSWD, AUTH, PAT (personal access token) or DSN. Digits may follow, with or without an underscore (API_KEY2,
-  // API_KEY_2), or a version (GITHUB_TOKEN_V2). KEYBOARD, MONKEY, PATH and AUTHOR do not match, because the word must
-  // end the name (but for digits or a version) and stand alone or follow an underscore.
-  /(^|_)(KEY|KEYS|TOKEN|PASSWORD|PASSWD|AUTH|PAT|DSN)(_?\d+|_V\d+)?$/i,
+  // PASSWD, AUTH, AUTHKEY (Tailscale's TS_AUTHKEY and TAILSCALE_AUTHKEY), PAT (personal access token) or DSN. Digits
+  // may follow, with or without an underscore (API_KEY2, API_KEY_2), or a version (GITHUB_TOKEN_V2). KEYBOARD, MONKEY,
+  // PATH and AUTHOR do not match, because the word must end the name (but for digits or a version) and stand alone or
+  // follow an underscore.
+  /(^|_)(KEY|KEYS|TOKEN|PASSWORD|PASSWD|AUTH|AUTHKEY|PAT|DSN)(_?\d+|_V\d+)?$/i,
   // KEY as a word with more of the name after it (API_KEY_PROD, STRIPE_KEY_LIVE), unless the next word says where the
   // key is or what it is called (API_KEY_FILE_DIR, SSH_KEY_PATH, GPG_KEY_ID, KEY_VAULT_NAME).
   /(^|_)KEY_(?!(FILE|PATH|DIR|ID|NAME|ARN|URL|URI|ALIAS|TYPE|VAULT|RING|SERVER|STORE)(_|$))/i,
@@ -75,6 +78,7 @@ const HARMLESS_WORDS: readonly RegExp[] = [
   /(^|_)TOKENS?_(LIMIT|BUDGET|COUNT|PER)(?=_|$)/gi,
   /TIKTOKEN|TOKENIZER/gi,
   /(^|_)(SORT|PARTITION|RANGE|FOREIGN)_KEY(?=_|$)/gi,
+  /(^|_)DISTRUSTED_KEYS(?=_|$)/gi,
 ];
 
 /** The name with HARMLESS_WORDS replaced by "_", upper case. */
@@ -123,6 +127,17 @@ const TOKEN_SHAPES: readonly RegExp[] = [
   /pypi-AgE[\w-]{20,}/,
   // A JSON Web Token: three base64url parts joined by ".", the first a JSON header ("eyJ" is base64 for '{"').
   /eyJ[\w-]{5,}\.[\w-]{10,}\.[\w-]{10,}/,
+  // Tailscale auth keys, API access tokens, OAuth clients and webhook secrets: tskey-auth-, tskey-api-,
+  // tskey-client-, tskey-webhook- and so on, then 16 or more letters, digits or "-".
+  /tskey-[a-z]+-[A-Za-z0-9-]{16,}/,
+  // DigitalOcean personal access (dop_v1_), OAuth (doo_v1_) and refresh (dor_v1_) tokens: 64 hex characters.
+  /do[opr]_v1_[a-f0-9]{64}/,
+  // SendGrid API keys: "SG.", a 22-character id, "." and a 43-character secret.
+  /SG\.[\w-]{22}\.[\w-]{43}/,
+  // Grafana service account tokens (glsa_, 32 characters, "_" and an 8-character hex check) and Grafana Cloud access
+  // policy tokens (glc_ and base64).
+  /glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}/,
+  /glc_[A-Za-z0-9+/]{32,}={0,2}/,
 ];
 
 /**
@@ -138,49 +153,140 @@ const CREDENTIAL_HEADER_NAMES =
   /(?:[a-z0-9]+-)*(?:api-?key|auth-token|access-token|security-token|ingestion-key|subscription-key|sf-token)|private-token|job-token|x-honeycomb-team|uptrace-dsn|x-amz-signature|x-goog-signature/;
 
 /**
- * The one rule set for secret values. A variable whose value matches any of these is kept from the agent, whatever its
- * name. In every value and every string markscheme writes, the secret part of each match (group 2) becomes "***" and
+ * The characters of a credential that follows its name (a header, a parameter or Authorization): anything but a
+ * space, a quote or backtick, a bracket of any kind, "<", ">", or the ",", ";", "&" and "#" that separate items of a
+ * header list or query. So a credential never takes in the "`" or ")" that closes a code span or a Markdown link,
+ * and template syntax such as <token>, {token} and `Bearer ${token}` is never taken for a credential.
+ */
+const CREDENTIAL_CHARS = "[^\\s'\"`,;&#<>()[\\]{}]+";
+
+/**
+ * Text that docs and code write where a credential goes: a shell or Windows variable ($TOKEN, %TOKEN%), a name that
+ * starts YOUR_ or MY_ or ends _HERE (YOUR_API_KEY, paste-key-here), a run of x's, stars or dots, one character
+ * repeated, and the words REDACTED and changeme. Any letter case.
+ */
+const PLACEHOLDER = /^\$|^%\w+%$|^(?:your|my)[_-]|[_-]here$|x{4}|\*{3}|\.{3}|…|redacted|change_?me|^(.)\1*$/i;
+
+/** Characters a credential found after its name never has: a space, a bracket of any kind, "<", ">" or a backtick. */
+const NOT_IN_CREDENTIAL = /[\s`(){}[\]<>]/;
+
+/**
+ * One part of a name in code: words that each start with one or more capitals (authHeader, XMLHttpRequest, userID),
+ * all capitals, or all small letters. Every lower-case run after a capital has 2 or more letters, which random
+ * characters seldom have.
+ */
+const NAME_PART = /^[a-z]*(?:[A-Z]+[a-z]{2,})*[A-Z]*$/;
+/** Longer values are not taken for names in code, which also keeps NAME_PART's work small. */
+const MAX_NAME_LENGTH = 100;
+
+/** True when a value without digits is written like a name in code: NAME_PARTs joined by ".", "_" or "-" (process.env.API_KEY). */
+function looksLikeName(value: string): boolean {
+  return value.length <= MAX_NAME_LENGTH && value.split(/[._-]/).every((part) => NAME_PART.test(part));
+}
+
+/**
+ * True when the value found after a credential's name (an Authorization or other credential header, a secret
+ * parameter or a secret JSON field) looks like a credential rather than a placeholder, code or prose. It must have
+ * MIN_SECRET_LENGTH or more characters, no space, bracket, "<", ">" or backtick, and not be a PLACEHOLDER. And it must
+ * have a digit, or both small and capital letters in a pattern that is not a name in code. So "Bearer <token>",
+ * "$TOKEN", "YOUR_API_KEY", "required", "at least 12 characters" and "authHeader" are kept, and "hunter2hunter2",
+ * "k-0123456789" and "dXNlcjpwYXNz" (base64) are credentials.
+ */
+export function looksLikeCredential(value: string): boolean {
+  if (value.length < MIN_SECRET_LENGTH || NOT_IN_CREDENTIAL.test(value) || PLACEHOLDER.test(value)) return false;
+  if (/\d/.test(value)) return true;
+  return /[a-z]/.test(value) && /[A-Z]/.test(value) && !looksLikeName(value);
+}
+
+/** True for any secret part a rule finds: its pattern alone says it is a secret. */
+function always(): boolean {
+  return true;
+}
+
+/** True unless the secret part is a PLACEHOLDER, for rules whose pattern already asks for a credential's shape. */
+function notPlaceholder(secret: string): boolean {
+  return !PLACEHOLDER.test(secret);
+}
+
+/** A secret value rule: where a secret is (pattern) and whether what it found is one (accepts). */
+interface ValueRule {
+  /** Global. Group 1 is the context before the secret, which is kept; group 2 is the secret. */
+  pattern: RegExp;
+  /** True when group 2 of a match is a secret. A match it refuses is left as it is. */
+  accepts: (secret: string) => boolean;
+}
+
+/**
+ * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
+ * whatever its name. In every value and every string markscheme writes, each secret found (group 2) becomes "***" and
  * the context before it (group 1) is kept.
  */
-const SECRET_VALUE_RULES: readonly RegExp[] = [
+const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A URL with a password: scheme://user:password@host. The password stops at the "@" that starts the host (an "@"
   // inside a password must be percent-encoded). The lookbehind makes the match start where the scheme starts.
-  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)([^\s/?#@]+)(?=@)/gi,
+  { pattern: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:]*:)([^\s/?#@]+)(?=@)/gi, accepts: always },
   // A URL with a token as its user name and no password: https://ghp_xxx@github.com/o/r.git, a common git remote in
   // CI. The user name must be 20 or more letters, digits or "_.~%-", with at least one digit, so an ordinary login
   // (git@host, deploy-user@host) is kept.
-  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi,
+  { pattern: /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)((?=[\w.~%-]*\d)[\w.~%-]{20,})(?=@)/gi, accepts: always },
   // A query or form parameter that holds a secret: ?password=..., &token=..., access_token=..., api_key=..., and sig=
   // (the signature of an Azure shared access signature). The name must start the text or follow "?", "&", ";", ",",
-  // a space or a quote. The secret stops at "&", "#", ";", a space or a quote. Names match in lower case only, as
-  // query strings and form bodies write them, so the PWD=/home/... line that `env` prints is kept.
-  /((?:^|[?&;,\s'"])(?:password|passwd|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)([^\s&#;'"<>]+)/g,
+  // a space or a quote. Names match in lower case only, as query strings and form bodies write them, so the
+  // PWD=/home/... line that `env` prints is kept. The value must look like a credential (looksLikeCredential), so
+  // ?token=YOUR_TOKEN is kept.
+  {
+    pattern: new RegExp(
+      `((?:^|[?&;,\\s'"])(?:password|passwd|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)(${CREDENTIAL_CHARS})`,
+      "g",
+    ),
+    accepts: looksLikeCredential,
+  },
   // An HTTP Authorization or Proxy-Authorization header, written "name: value" (HTTP), "name=value" (a header list
   // such as OTEL_EXPORTER_OTLP_HEADERS, where a space may be written %20) or as a quoted key and value (JSON). The
-  // scheme (Bearer, Basic, token, Bot, Digest, Api-Token, ApiKey, sso-key) is kept. The credential stops at a space,
-  // a quote or ",", which separates the items of a header list.
-  /((?<![a-z0-9])(?:proxy-)?authorization['"]?\s*[:=]\s*['"]?(?:(?:bearer|basic|token|bot|digest|api-token|apikey|sso-key)(?:\s+|%20))?)([^\s'",]+)/gi,
+  // scheme (Bearer, Basic, token, Bot, Digest, Api-Token, ApiKey, sso-key) is kept. The credential must look like one
+  // (looksLikeCredential), so "Authorization: Bearer $TOKEN" and "Authorization: required" are kept.
+  {
+    pattern: new RegExp(
+      `((?<![a-z0-9])(?:proxy-)?authorization['"]?\\s*[:=]\\s*['"]?(?:(?:bearer|basic|token|bot|digest|api-token|apikey|sso-key)(?:\\s+|%20))?)(${CREDENTIAL_CHARS})`,
+      "gi",
+    ),
+    accepts: looksLikeCredential,
+  },
   // A header that carries a credential (CREDENTIAL_HEADER_NAMES), in any letter case, written as the Authorization
   // header is. The name must start the text or follow a space, ",", ";", "?", "&", "=" (as in the NAME=value lines
-  // that `env` prints), a quote, "{" or "(". The value stops at a space, ",", ";", "&", "#", a quote, "<" or ">".
-  new RegExp(`((?:^|[\\s,;?&='"{(])(?:${CREDENTIAL_HEADER_NAMES.source})['"]?\\s*[:=]\\s*['"]?)([^\\s,;&#'"<>]+)`, "gi"),
+  // that `env` prints), a quote, "{" or "(". The value must look like a credential (looksLikeCredential).
+  {
+    pattern: new RegExp(`((?:^|[\\s,;?&='"{(])(?:${CREDENTIAL_HEADER_NAMES.source})['"]?\\s*[:=]\\s*['"]?)(${CREDENTIAL_CHARS})`, "gi"),
+    accepts: looksLikeCredential,
+  },
   // A bare Bearer or Basic credential, such as a variable set to "Bearer eyJ...". So that prose ("Bearer of bad news",
   // "Basic information") is kept, the credential must have a digit, "+", "/" or "=", and be 16 or more token
-  // characters after Bearer or 12 or more base64 characters after Basic.
-  /((?<![a-z0-9])bearer(?:\s+|%20))((?=[\w.~+/-]*[\d+/=])[\w.~+/-]{16,}=*)/gi,
-  /((?<![a-z0-9])basic(?:\s+|%20))((?=[a-z0-9+/]*[\d+/=])[a-z0-9+/]{12,}=*)/gi,
+  // characters after Bearer or 12 or more base64 characters after Basic. A PLACEHOLDER is kept.
+  { pattern: /((?<![a-z0-9])bearer(?:\s+|%20))((?=[\w.~+/-]*[\d+/=])[\w.~+/-]{16,}=*)/gi, accepts: notPlaceholder },
+  { pattern: /((?<![a-z0-9])basic(?:\s+|%20))((?=[a-z0-9+/]*[\d+/=])[a-z0-9+/]{12,}=*)/gi, accepts: notPlaceholder },
   // A token in a known format (TOKEN_SHAPES). It must start a run of letters, digits, "_" and "-". The whole token
-  // is the secret.
-  new RegExp(`(?<![\\w-])()(${TOKEN_SHAPES.map((shape) => shape.source).join("|")})`, "g"),
-  // A PEM private key ("-----BEGIN RSA PRIVATE KEY-----" and the like). The secret is everything up to the next "-----".
-  /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)((?:[^-]|-(?!----))+)/gi,
-  // A JSON string field that holds a secret: private_key (a cloud service account file), password, client_secret,
-  // and auth and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG).
-  /("(?:private_key|password|client_secret|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+  // is the secret, unless it is a PLACEHOLDER such as a GitHub prefix followed by x's.
+  { pattern: new RegExp(`(?<![\\w-])()(${TOKEN_SHAPES.map((shape) => shape.source).join("|")})`, "g"), accepts: notPlaceholder },
+  // A PEM private key ("-----BEGIN RSA PRIVATE KEY-----" and the like) or an OpenPGP private key block ("-----BEGIN
+  // PGP PRIVATE KEY BLOCK-----"). The secret is everything up to the next "-----".
+  { pattern: /(-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----)((?:[^-]|-(?!----))+)/gi, accepts: always },
+  // A JSON string field that holds a private key (private_key or privateKey, as in a cloud service account file).
+  { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
+  // A JSON string field that holds another secret, in any letter case and with or without "_": password, secret,
+  // client_secret, token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and
+  // auth and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The value must look like a credential
+  // (looksLikeCredential), so {"password": "at least 12 characters"} and {"token": "<your token>"} are kept.
+  {
+    pattern: /("(?:password|secret|client_?secret|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+    accepts: looksLikeCredential,
+  },
   // A Slack or Discord webhook URL, whose path is the secret.
-  /(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))([^\s"'<>]+)/gi,
+  {
+    pattern: /(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))([^\s"'<>]+)/gi,
+    accepts: always,
+  },
 ];
-const URL_WITH_PASSWORD = SECRET_VALUE_RULES[0] as RegExp;
+const URL_WITH_PASSWORD = (SECRET_VALUE_RULES[0] as ValueRule).pattern;
 
 /**
  * The variables `minimal` mode passes on: what a shell and common tools need to start, find programs, write
@@ -228,18 +334,27 @@ export function hasUrlPassword(value: string): boolean {
   return value.search(URL_WITH_PASSWORD) !== -1;
 }
 
+/** The secrets one value rule finds in `text`: group 2 of each match that the rule accepts. */
+function* secretsFound(text: string, rule: ValueRule): Generator<string> {
+  for (const match of text.matchAll(rule.pattern)) {
+    const secret = match[2] as string;
+    if (rule.accepts(secret)) yield secret;
+  }
+}
+
 /**
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
  * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a token in
- * a known format, a private key, a secret JSON field or a webhook URL.
+ * a known format, a private key, a secret JSON field or a webhook URL. Placeholders and code are not secrets (see
+ * looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
-  return SECRET_VALUE_RULES.some((rule) => value.search(rule) !== -1);
+  return SECRET_VALUE_RULES.some((rule) => secretsFound(value, rule).next().done === false);
 }
 
-/** The secret parts of every match of the value rules in `text`, raw and percent-decoded. */
+/** The secret parts the value rules find in `text`, raw and percent-decoded. */
 function secretParts(text: string): string[] {
-  const parts = SECRET_VALUE_RULES.flatMap((rule) => [...text.matchAll(rule)].map((m) => m[2] as string));
+  const parts = SECRET_VALUE_RULES.flatMap((rule) => [...secretsFound(text, rule)]);
   return parts.flatMap((part) => [part, decodePercent(part)]);
 }
 
@@ -306,16 +421,25 @@ export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly 
 }
 
 /**
+ * Published default passwords that are also ordinary words, so redacting them would rewrite ordinary text ("Use the
+ * postgres image" would become "Use the *** image"). GitHub's docs set POSTGRES_PASSWORD to "postgres" for a service
+ * container, and the postgres image's docs use "mysecretpassword". A variable set to one is still hidden from the
+ * agent, but its whole value is not redacted, as it is public.
+ */
+const PUBLIC_DEFAULT_PASSWORDS: ReadonlySet<string> = new Set(["postgres", "password", "changeme", "mysecretpassword"]);
+
+/**
  * Values to redact (each at least MIN_SECRET_LENGTH characters), longest first, without duplicates: the whole value
- * of every variable with a secret name, and the secret part of every value rule match in any variable (also
- * percent-decoded). These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key
- * agent sockets and file commands, whose values are not secrets.
+ * of every variable with a secret name (unless it is one of PUBLIC_DEFAULT_PASSWORDS), and the secret part of every
+ * value rule match in any variable (also percent-decoded). These are the variables isHiddenFromAgent hides by name or
+ * value, less the hidden settings, key agent sockets and file commands, whose values are not secrets.
  */
 export function secretValues(env: Record<string, string | undefined>): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const found = isSecretName(name) ? [value, ...secretParts(value)] : secretParts(value);
+    const whole = isSecretName(name) && !PUBLIC_DEFAULT_PASSWORDS.has(value);
+    const found = whole ? [value, ...secretParts(value)] : secretParts(value);
     for (const v of found) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
   }
   return [...values].sort((a, b) => b.length - a.length);
@@ -331,15 +455,18 @@ function decodePercent(text: string): string {
 
 /**
  * Replaces every occurrence of each secret with "***", longer secrets first so one that contains another is caught
- * whole. Then replaces the secret part of every value rule match, whoever wrote it: the password or token user name
- * of a URL, the value of a secret parameter, the credential of an Authorization or other credential header, a bare
- * Bearer or Basic credential, a token in a known format, the body of a PEM private key, a secret JSON field and the
- * path of a webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too.
+ * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
+ * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
+ * Basic credential, a token in a known format, the body of a private key, a secret JSON field and the path of a
+ * webhook URL. So a short secret, or one that came from somewhere other than the environment, is hidden too. A
+ * placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is kept.
  */
 export function redactText(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
-  for (const rule of SECRET_VALUE_RULES) out = out.replace(rule, `$1${REDACTED}`);
+  for (const rule of SECRET_VALUE_RULES) {
+    out = out.replace(rule.pattern, (match: string, before: string, secret: string) => (rule.accepts(secret) ? `${before}${REDACTED}` : match));
+  }
   return out;
 }
 
@@ -374,4 +501,38 @@ function redactKeys(keys: readonly string[], secrets: readonly string[]): string
     taken.add(unique);
     return unique;
   });
+}
+
+/**
+ * A run as markscheme writes it (results.json, summaries, reports): every string redacted with redactDeep, except the
+ * names that come from the suite file and the runner, not the agent. These are the suite name, case ids, check ids
+ * and kinds, and trace file paths (the suite's `traces:` paths and the files in the per-case trace folder, which is
+ * named after the case id). Redacting them would gain nothing and would break them: with DB_PASSWORD set to
+ * "analytics", a suite named "analytics-helper" would be stored as "***-helper", which no longer matches its suite
+ * file, so rejudge would refuse the run. Outputs, inputs, messages, details and every other string are redacted.
+ */
+export function redactRun(run: RunResult, secrets: readonly string[]): RunResult {
+  const redacted = redactDeep(run, secrets);
+  return { ...redacted, suite: run.suite, cases: redacted.cases.map((c, i) => withCaseNames(c, run.cases[i] as CaseResult)) };
+}
+
+/** A redacted case with the case id, check ids, check kinds and trace paths of the case it was redacted from. */
+function withCaseNames(redacted: CaseResult, raw: CaseResult): CaseResult {
+  const out: CaseResult = {
+    ...redacted,
+    caseId: raw.caseId,
+    checks: redacted.checks.map((check, j) => {
+      const original = raw.checks[j] as CheckResult;
+      return { ...check, id: original.id, kind: original.kind };
+    }),
+  };
+  if (raw.traceFiles !== undefined) out.traceFiles = raw.traceFiles;
+  if (redacted.attempts !== undefined && raw.attempts !== undefined) {
+    const attempts = raw.attempts;
+    out.attempts = redacted.attempts.map((a, k) => {
+      const traceFiles = (attempts[k] as AttemptResult).traceFiles;
+      return traceFiles === undefined ? a : { ...a, traceFiles };
+    });
+  }
+  return out;
 }

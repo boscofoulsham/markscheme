@@ -14,7 +14,7 @@ import { badgeFor, formatPercent, formatScoreAndThreshold, reliabilityLines } fr
 import { UsageError } from "./errors.ts";
 import { MAX_REPEAT } from "./config.ts";
 import { isInside } from "./runner.ts";
-import { hiddenVariableNames, redactDeep, secretValues } from "./secrets.ts";
+import { hiddenVariableNames, redactRun, secretValues } from "./secrets.ts";
 import { markdownCell } from "./util/markdown.ts";
 import type { CliIo, CommandHandler, Judge, RunResult, WeeklyReport } from "./types.ts";
 import { HARNESS_VERSION } from "./version.ts";
@@ -216,11 +216,13 @@ function shortSummary(run: RunResult, outDir: string, opts: { deferred?: boolean
 
 /**
  * Writes results.json, score.json, summary.md and report.html, plus GitHub step summary and outputs when available.
- * Secrets are replaced with "***" everywhere in the run first: the values of secret-looking environment variables
- * and the password of any URL with a password (see src/secrets.ts). Returns the redacted run, which callers print.
+ * Secrets are replaced with "***" in the run first: the values of secret-looking environment variables and the
+ * secrets the value rules find (see src/secrets.ts). The names the suite file and the runner give (suite name, case
+ * ids, check ids and kinds, trace paths) are kept, so rejudge can match them to the suite file (redactRun). Returns
+ * the redacted run, which callers print.
  */
 export async function writeResults(raw: RunResult, outDir: string, io: CliIo): Promise<RunResult> {
-  const run = redactDeep(raw, secretValues({ ...process.env, ...io.env }));
+  const run = redactRun(raw, secretValues({ ...process.env, ...io.env }));
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "results.json"), `${JSON.stringify(run, null, 2)}\n`);
   writeFileSync(join(outDir, "score.json"), `${JSON.stringify(badgeFor(run), null, 2)}\n`);
