@@ -144,20 +144,29 @@ describe("case scores", () => {
     expect(await cmdCompare([file, file, "--json"], io)).toBe(0);
     expect(JSON.parse(out.join("")).cases[0].baseline.score).toBe(0.5);
   });
-  it("warns when one run scored a case by attempts and the other by checks", () => {
-    const attempts = [true, false].map((passed, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: passed ? 1 : 0, passed }));
-    const base = baseRun({ cases: [theCase("a", [pass]), theCase("b", [pass])] });
-    const cand = baseRun({ cases: [theCase("a", [pass], { attempts }), theCase("b", [pass])] });
-    const warnings = compareRuns(base, cand, opts).warnings;
-    expect(warnings).toContain('1 shared case is scored by attempt pass rate in one run and by check scores in the other ("a"), so its score differences mix two measures');
+  /** A case that ran `n` times and gave the same checks each time, tagged with their attempt as the runner does. */
+  function repeatedSame(caseId: string, checks: Array<Partial<CheckResult>>, n: number): CaseResult {
+    const tagged = Array.from({ length: n }, (_, i) => checks.map((c) => ({ ...c, details: { attempt: i + 1 } }))).flat();
+    const passed = checks.every((c) => c.status === "pass");
+    const attempts = Array.from({ length: n }, (_, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: null, passed }));
+    return theCase(caseId, tagged, { attempts });
+  }
+  it("scores a case that ran several times in one run only by check score in both runs", () => {
+    const threeOfFour = [pass, pass, pass, fail];
+    const base = baseRun({ cases: [theCase("a", threeOfFour), theCase("b", [pass])] });
+    const cand = baseRun({ cases: [repeatedSame("a", threeOfFour, 3), theCase("b", [pass])] });
+    const r = compareRuns(base, cand, opts);
+    // Each attempt fails one check of four, so its pass rate is 0, but both runs have the check score 0.75.
+    expect(r.cases[0]).toMatchObject({ change: "same", measure: "check score", repeatedInOneRun: true, baseline: { score: 0.75, passed: false }, candidate: { score: 0.75, passed: false } });
+    expect(r.repeatedInOneRun).toEqual(["a"]);
+    expect(r.warnings.join("\n")).not.toMatch(/measure/);
   });
-  it("lists at most five mixed cases by name", () => {
-    const attempts = [{ attempt: 1, output: "", exitCode: 0, durationMs: 1, score: 1, passed: true }];
-    const ids = Array.from({ length: 7 }, (_, i) => `c${i}`);
+  it("names the first ten cases that ran several times in one run only", () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `c${i}`);
     const base = baseRun({ cases: ids.map((id) => theCase(id, [pass])) });
-    const cand = baseRun({ cases: ids.map((id) => theCase(id, [pass], { attempts })) });
-    const text = compareRuns(base, cand, opts).warnings.join("\n");
-    expect(text).toContain('("c0", "c1", "c2", "c3", "c4" and 2 more)');
+    const cand = baseRun({ cases: ids.map((id) => repeatedSame(id, [pass], 2)) });
+    const md = renderMarkdown(compareRuns(base, cand, opts), 12, 12);
+    expect(md).toContain('12 cases ran several times in one run and once in the other ("c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9" and 2 more).');
   });
   it("leaves attempts where no check ran out of the attempt pass rate", () => {
     const attempts = [true, null, false, true].map((passed, i) => ({ attempt: i + 1, output: "", exitCode: 0, durationMs: 1, score: passed === null ? null : Number(passed), passed }));

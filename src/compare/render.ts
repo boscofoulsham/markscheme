@@ -2,7 +2,7 @@
 import { formatPercent } from "../score.ts";
 import { markdownCell } from "../util/markdown.ts";
 import type { CaseComparison, CaseOutcome, Comparison, CompareOptions, FailPolicy, NoScoreCause, SkippedJudged } from "./analyse.ts";
-import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, signed } from "./analyse.ts";
+import { ATTEMPT_PASS_RATE, confidenceLevel, formatP, listedIds, signed } from "./analyse.ts";
 import type { JudgingGap } from "./skipped.ts";
 
 /** Escapes untrusted text (case ids, suite names, warnings) for the comparison markdown. */
@@ -120,7 +120,7 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
     for (const x of changed) lines.push(`| ${cell(x.caseId)} | ${cell(describe(x.baseline, x.noScore.baseline, x.judgingGap))} | ${cell(describe(x.candidate, x.noScore.candidate, x.judgingGap))} | ${cell(changeText(x))} |`);
     lines.push("");
   }
-  if (result.usesAttempts) lines.push(attemptRuleLine(), "");
+  if (result.usesAttempts) lines.push(attemptRuleLine(result), "");
   const reliability = reliabilityLine(result);
   if (reliability !== null) lines.push(reliability, "");
   lines.push("### Tests", "", signFlipLine(result), intervalLine(result), mcnemarLine(result), "");
@@ -132,9 +132,25 @@ export function renderMarkdown(result: Comparison, baselineTotal: number, candid
   return `${lines.join("\n")}\n`.replace(/\n{3,}$/, "\n");
 }
 
-/** How a case that ran several times is called passed, so a lower pass rate that is not a regression is explained. */
-function attemptRuleLine(): string {
-  return `Cases that ran several times are scored by their attempt pass rate and count as passed at ${ATTEMPT_PASS_RATE * 100}% or more, so a case that ran several times counts as passed when at least half its attempts passed. A lower pass rate that stays at or above half shows as worsened, not regressed.`;
+/**
+ * How a case that ran several times is scored and called passed, so a lower pass rate that is not a regression is
+ * explained, and so is the check score of a case that ran several times in one run only.
+ */
+function attemptRuleLine(result: Comparison): string {
+  const byPassRate = result.cases.some((c) => c.baseline?.fromAttempts === true || c.candidate?.fromAttempts === true);
+  const sentences = byPassRate
+    ? [
+        `Cases that ran several times are scored by their attempt pass rate and count as passed at ${ATTEMPT_PASS_RATE * 100}% or more, so a case that ran several times counts as passed when at least half its attempts passed. A lower pass rate that stays at or above half shows as worsened, not regressed.`,
+      ]
+    : [`A case that ran several times counts as passed when at least half its attempts passed.`];
+  const mixed = result.repeatedInOneRun;
+  if (mixed.length > 0) {
+    const one = mixed.length === 1;
+    sentences.push(
+      `${one ? "1 case" : `${mixed.length} cases`} ran several times in one run and once in the other (${cell(listedIds(mixed))}). A pass rate cannot be compared with one try, so ${one ? "that case is" : "those cases are"} scored by check score in both runs instead: the mean check score weighted by check weight, over the checks of all attempts in the run that repeated.`,
+    );
+  }
+  return sentences.join(" ");
 }
 
 /** pass^k of both runs, shown whenever both used repeat, so a reliability drop shows even when no case verdict changed. */
@@ -189,7 +205,7 @@ export function toJson(
     options: ctx.options,
     sharedCases: result.shared,
     counts: result.counts,
-    cases: result.cases.map((c) => ({ caseId: c.caseId, change: c.change, baseline: outcome(c.baseline), candidate: outcome(c.candidate), judgingGap: c.judgingGap })),
+    cases: result.cases.map((c) => ({ caseId: c.caseId, change: c.change, measure: c.measure, baseline: outcome(c.baseline), candidate: outcome(c.candidate), judgingGap: c.judgingGap })),
     mcnemar: result.mcnemar,
     signFlip: { ...result.signFlip, pairs: result.scoredPairs },
     bootstrap: { ...result.bootstrap, pairs: result.scoredPairs },
@@ -197,6 +213,7 @@ export function toJson(
     verdict: result.verdict,
     verdictReason: result.verdictReason,
     attemptPassRateThreshold: result.usesAttempts ? ATTEMPT_PASS_RATE : null,
+    repeatedInOneRun: result.repeatedInOneRun,
     reliability: result.reliability,
     warnings: result.warnings,
     skippedJudged: { ...result.skippedJudged, allowSkipped: ctx.allowSkipped },

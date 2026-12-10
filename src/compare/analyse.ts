@@ -33,9 +33,17 @@ export interface CaseOutcome {
 }
 
 /**
+ * What a shared case's score measures, the same in both runs. "pass rate": the share of its attempts that passed,
+ * used when the case ran several times in both runs. "check score": its check scores weighted by check weight, used
+ * otherwise. For a case that ran several times, that is over the checks of all its attempts, as the run summary
+ * counts them. So a case that ran several times in one run and once in the other is scored the same way in both.
+ */
+export type Measure = "pass rate" | "check score";
+
+/**
  * Why a case has no score in a run, over the checks compared: it has no checks, all its checks were skipped, or its
- * checks ran but have weight 0 ("ran with weight 0" when the rest were skipped). With attempts, only the first two
- * apply, as an attempt pass rate does not read weights.
+ * checks ran but have weight 0 ("ran with weight 0" when the rest were skipped). Scored by pass rate, only the first
+ * two apply, as an attempt pass rate does not read weights.
  */
 export type NoScoreCause = "no checks" | "all skipped" | "weight 0" | "ran with weight 0";
 
@@ -49,6 +57,10 @@ export interface CaseComparison {
   judgingGap: JudgingGap | null;
   /** Why the outcome on each side has no score, or null when it has one or the case is not in that run. */
   noScore: { baseline: NoScoreCause | null; candidate: NoScoreCause | null };
+  /** What the score measures (see Measure). For a case in one run only, what that run's own score measures. */
+  measure: Measure;
+  /** True for a shared case that ran several times in one run and once in the other, so it is scored by check score. */
+  repeatedInOneRun: boolean;
 }
 
 /** The shared cases in which one run skipped judged checks that the other run judged. */
@@ -86,7 +98,10 @@ export interface Comparison {
   alpha: number;
   verdict: Verdict;
   verdictReason: string;
+  /** True when a case in either run ran several times, so the 50% attempt rule decides whether it passed. */
   usesAttempts: boolean;
+  /** Shared cases that ran several times in one run and once in the other, in case order (see Measure). */
+  repeatedInOneRun: string[];
   baselineOverall: number | null;
   candidateOverall: number | null;
   baselinePassed: number;
@@ -141,27 +156,50 @@ function deterministicAttemptPasses(c: RunCase, attempts: number): Array<boolean
   return Array.from({ length: attempts }, (_, i) => attemptScore(checks.filter((k) => k.details?.attempt === i + 1).map(asCheckResult)).passed);
 }
 
+/** The number of attempts the case stores; 0 for a case that ran once. */
+function attemptCount(c: RunCase): number {
+  return c.attempts?.length ?? 0;
+}
+
+/** What a case's score measures in a run of its own: the pass rate when it ran several times. */
+function ownMeasure(c: RunCase): Measure {
+  return attemptCount(c) > 0 ? "pass rate" : "check score";
+}
+
 /**
- * Case score and pass status. Several attempts use the pass rate over attempts where a check ran. Otherwise the
- * runner's attemptScore gives them: the mean check score weighted by check weight, as in the run summary, and a pass
- * when every check that ran passed. With judgedLeftOut, only the checks that are not judged count, so a case with a
- * judging gap is scored on the same kind of checks in both runs.
+ * The measure a shared case is compared on, the same in both runs and the same either way round: the attempt pass
+ * rate when it ran several times in both runs, otherwise the check score. A run that used repeat and one that did not
+ * have no pass rate in common, as one try of a case that passes 3 of 4 checks scores 0.75 by checks and 0 as an
+ * attempt. Both have a check score, and a case run several times gives the mean over its attempts' checks, which
+ * estimates the same thing as the check score of one run.
  */
-export function caseOutcome(c: RunCase, judgedLeftOut = false): CaseOutcome {
-  if (c.attempts !== undefined && c.attempts.length > 0) {
-    return fromAttempts(judgedLeftOut ? deterministicAttemptPasses(c, c.attempts.length) : c.attempts.map((a) => a.passed));
-  }
+export function caseMeasure(baseline: RunCase, candidate: RunCase): Measure {
+  return attemptCount(baseline) > 0 && attemptCount(candidate) > 0 ? "pass rate" : "check score";
+}
+
+/**
+ * Case score and pass status. A case that ran several times passes when at least ATTEMPT_PASS_RATE of the attempts
+ * where a check ran passed. Its score is that pass rate, or with measure "check score" the mean score of the checks
+ * of all its attempts, weighted by check weight, from the runner's attemptScore as in the run summary. A case that
+ * ran once gets both from attemptScore: that weighted mean, and a pass when every check that ran passed. measure
+ * defaults to the case's own (ownMeasure) and only matters for a case that ran several times. With judgedLeftOut, only
+ * the checks that are not judged count, so a case with a judging gap is scored on the same kind of checks in both runs.
+ */
+export function caseOutcome(c: RunCase, judgedLeftOut = false, measure: Measure = ownMeasure(c)): CaseOutcome {
   const { score, passed } = attemptScore((judgedLeftOut ? deterministicChecks(c.checks) : c.checks).map(asCheckResult));
+  const attempts = attemptCount(c);
   // When no check ran, score and passed are null: the case has no score and does not pass.
-  return { score, passed: passed === true, fromAttempts: false };
+  if (attempts === 0) return { score, passed: passed === true, fromAttempts: false };
+  const byAttempts = fromAttempts(judgedLeftOut ? deterministicAttemptPasses(c, attempts) : (c.attempts ?? []).map((a) => a.passed));
+  return measure === "pass rate" ? byAttempts : { score, passed: byAttempts.passed, fromAttempts: false };
 }
 
 /**
  * Why the case has no score over the checks compared (see caseOutcome), or null when it has one. With judgedLeftOut,
  * only its checks that are not judged count, and those are never skipped.
  */
-export function noScoreCause(c: RunCase, judgedLeftOut = false): NoScoreCause | null {
-  if (caseOutcome(c, judgedLeftOut).score !== null) return null;
+export function noScoreCause(c: RunCase, judgedLeftOut = false, measure: Measure = ownMeasure(c)): NoScoreCause | null {
+  if (caseOutcome(c, judgedLeftOut, measure).score !== null) return null;
   const checks = judgedLeftOut ? deterministicChecks(c.checks) : c.checks;
   const ran = checks.filter((k) => k.status !== "skipped").length;
   if (checks.length === 0) return "no checks";
@@ -215,9 +253,16 @@ export function classify(baseline: CaseOutcome | null, candidate: CaseOutcome | 
   return "same";
 }
 
+/** One case of one run, scored on the checks and the measure the comparison uses for it. */
+function sideOutcome(c: RunCase | undefined, judgedLeftOut: boolean, measure: Measure): { outcome: CaseOutcome | null; cause: NoScoreCause | null } {
+  if (c === undefined) return { outcome: null, cause: null };
+  return { outcome: caseOutcome(c, judgedLeftOut, measure), cause: noScoreCause(c, judgedLeftOut, measure) };
+}
+
 /**
- * Pairs the cases by id. A shared case with a judging gap is scored in both runs on its checks that are not judged,
- * so a skipped rubric can neither hide a regression nor turn a failed rubric into a fix.
+ * Pairs the cases by id. A shared case is scored on one measure in both runs (caseMeasure), so the same results give
+ * the same score whether or not a run used repeat. A shared case with a judging gap is scored in both runs on its
+ * checks that are not judged, so a skipped rubric can neither hide a regression nor turn a failed rubric into a fix.
  */
 function matchCases(base: ComparableRun, cand: ComparableRun): CaseComparison[] {
   const baseById = new Map(base.cases.map((c) => [c.caseId, c]));
@@ -226,11 +271,14 @@ function matchCases(base: ComparableRun, cand: ComparableRun): CaseComparison[] 
   return ids.map((caseId) => {
     const b = baseById.get(caseId);
     const c = candById.get(caseId);
-    const gap = b === undefined || c === undefined ? null : judgingGap(b.checks, c.checks);
-    const baseline = b === undefined ? null : caseOutcome(b, gap !== null);
-    const candidate = c === undefined ? null : caseOutcome(c, gap !== null);
-    const noScore = { baseline: b === undefined ? null : noScoreCause(b, gap !== null), candidate: c === undefined ? null : noScoreCause(c, gap !== null) };
-    return { caseId, baseline, candidate, change: classify(baseline, candidate), judgingGap: gap, noScore };
+    const shared = b !== undefined && c !== undefined;
+    const gap = shared ? judgingGap(b.checks, c.checks) : null;
+    const measure = shared ? caseMeasure(b, c) : ownMeasure((b ?? c) as RunCase);
+    const baseline = sideOutcome(b, gap !== null, measure);
+    const candidate = sideOutcome(c, gap !== null, measure);
+    const repeatedInOneRun = shared && (attemptCount(b) > 0) !== (attemptCount(c) > 0);
+    const noScore = { baseline: baseline.cause, candidate: candidate.cause };
+    return { caseId, baseline: baseline.outcome, candidate: candidate.outcome, change: classify(baseline.outcome, candidate.outcome), judgingGap: gap, noScore, measure, repeatedInOneRun };
   });
 }
 
@@ -330,13 +378,14 @@ function plural(n: number, one: string, many: string): string {
 }
 
 /**
- * Shared cases with no score over all their checks in the run on `side`, with why; a judging gap does not change
- * this count.
+ * Shared cases with no score over all their checks in the run on `side`, on the measure they are compared on, with
+ * why; a judging gap does not change this count.
  */
 function unscoredWarning(run: ComparableRun, both: readonly CaseComparison[], side: "baseline" | "candidate"): string[] {
-  const shared = new Set(both.map((c) => c.caseId));
+  const measures = new Map(both.map((c) => [c.caseId, c.measure]));
   const causes = run.cases.flatMap((c) => {
-    const cause = shared.has(c.caseId) ? noScoreCause(c) : null;
+    const measure = measures.get(c.caseId);
+    const cause = measure === undefined ? null : noScoreCause(c, false, measure);
     return cause === null ? [] : [{ cause, deterministicOnly: false }];
   });
   const count = causes.length;
@@ -360,16 +409,7 @@ function hiddenRegressionWarning(scored: readonly CaseComparison[]): string[] {
 }
 
 function scoringWarnings(base: ComparableRun, cand: ComparableRun, both: readonly CaseComparison[], scored: readonly CaseComparison[]): string[] {
-  const warnings = [...unscoredWarning(base, both, "baseline"), ...unscoredWarning(cand, both, "candidate"), ...hiddenRegressionWarning(scored)];
-  const mixed = scored.filter((c) => c.baseline?.fromAttempts !== c.candidate?.fromAttempts).map((c) => c.caseId);
-  if (mixed.length > 0) {
-    const shown = mixed.slice(0, 5).map((id) => `"${id}"`).join(", ");
-    const more = mixed.length > 5 ? ` and ${mixed.length - 5} more` : "";
-    warnings.push(
-      `${mixed.length} shared ${plural(mixed.length, "case is", "cases are")} scored by attempt pass rate in one run and by check scores in the other (${shown}${more}), so ${plural(mixed.length, "its", "their")} score differences mix two measures`,
-    );
-  }
-  return warnings;
+  return [...unscoredWarning(base, both, "baseline"), ...unscoredWarning(cand, both, "candidate"), ...hiddenRegressionWarning(scored)];
 }
 
 /** Compares a baseline run with a candidate run. Cases are matched by caseId. */
@@ -400,7 +440,8 @@ export function compareRuns(base: ComparableRun, cand: ComparableRun, opts: Comp
     alpha: opts.alpha,
     verdict,
     verdictReason: reason,
-    usesAttempts: cases.some((c) => c.baseline?.fromAttempts === true || c.candidate?.fromAttempts === true),
+    usesAttempts: [...base.cases, ...cand.cases].some((c) => attemptCount(c) > 0),
+    repeatedInOneRun: cases.filter((c) => c.repeatedInOneRun).map((c) => c.caseId),
     baselineOverall: base.summary.overall,
     candidateOverall: cand.summary.overall,
     // Each run's own passed cases, over all its checks, as in its run summary.
