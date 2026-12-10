@@ -341,6 +341,25 @@ async function cmdRun(args: string[], io: CliIo): Promise<number> {
 /** Files writeResults derives from results.json. */
 const DERIVED_FILES = ["score.json", "summary.md", "report.html"] as const;
 
+function removeDerivedFiles(outDir: string): void {
+  for (const name of DERIVED_FILES) rmSync(join(outDir, name), { force: true });
+}
+
+/**
+ * Runs `check` on the results file that rejudge was given. If the check refuses it and that file is the results.json
+ * in --out, the score, summary and report made from it are removed before the error goes on. They describe results
+ * that rejudge refused, and in CI the agent's job wrote them, so they must not be published as judged. A results
+ * file elsewhere (a mistyped path, say) leaves --out as it was.
+ */
+function checkingResults<T>(resultsPath: string, outDir: string, check: () => T): T {
+  try {
+    return check();
+  } catch (err) {
+    if (resultsPath === join(outDir, "results.json")) removeDerivedFiles(outDir);
+    throw err;
+  }
+}
+
 /** The value of rejudge's --repeat, checked as run checks its own. */
 function parseRepeat(value: string): number {
   const k = Number(value);
@@ -366,13 +385,11 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   });
   if (!values.results) throw new UsageError("rejudge needs --results <results.json>");
   const repeat = values.repeat === undefined ? undefined : parseRepeat(values.repeat);
-  // The out folder may hold the score, summary and report of the run that the agent's job wrote. Remove them first,
-  // so a rejudge that stops early (for example on tampered results) leaves nothing that could be published as judged.
   const outDir = resolve(io.cwd, values.out);
-  for (const name of DERIVED_FILES) rmSync(join(outDir, name), { force: true });
-  const { loadResults, rejudgeRun } = await import("./rejudge/index.ts");
+  const resultsPath = resolve(io.cwd, values.results);
+  const { loadResults, otherChecksLine, planRun, rejudgeRun } = await import("./rejudge/index.ts");
   const { loadCalibrationGate } = await import("./assertions/rubric.ts");
-  const run = loadResults(resolve(io.cwd, values.results), values.results);
+  const run = checkingResults(resultsPath, outDir, () => loadResults(resultsPath, values.results as string));
   const configPath = resolve(io.cwd, values.config);
   if (!existsSync(configPath)) {
     throw new UsageError(`rejudge needs the suite file the results came from, and ${displayPath(configPath, io.cwd)} does not exist: pass --config <suite file>`);
@@ -381,10 +398,15 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const judge = await makeJudge(values.judge ?? config.judge, io, judgeCacheDir(values["judge-cache"], io), values["escalate-to"] ?? config.judgeEscalateTo);
   const gate = config.calibration ? loadCalibrationGate(config.calibration, dirname(configPath)) : undefined;
   const requireJudge = values["require-judge"] || config.requireJudge === true;
+  // Every argument is checked, and the results cover the suite, before anything in --out changes. The out folder may
+  // hold the score, summary and report of the run that the agent's job wrote: remove them now, so that if rejudge
+  // stops before it writes its own, nothing is left that could be published as judged.
+  checkingResults(resultsPath, outDir, () => planRun(run, config, repeat));
+  removeDerivedFiles(outDir);
   // Trace files are read again from the suite folder and the folder that holds results.json, so trajectory checks
   // are re-evaluated too (the lower of the stored and recomputed result counts). A trace file it cannot find there, or a
   // privacy-leak check on a masked output, cannot be checked again and becomes an error unless it already failed.
-  const traceDirs = { suite: dirname(configPath), results: dirname(resolve(io.cwd, values.results)) };
+  const traceDirs = { suite: dirname(configPath), results: dirname(resultsPath) };
   const outcome = await rejudgeRun(run, config, {
     judge,
     requireJudge,
@@ -398,9 +420,7 @@ async function cmdRejudge(args: string[], io: CliIo): Promise<number> {
   const onHidden = outcome.judgedOnHidden === 0 || judge.id === "none" ? "" : `; ${outcome.judgedOnHidden} of them on outputs that hide text as ***`;
   if (outcome.rejudged === 0 && outcome.kept === 0) io.stdout("markscheme: no rubric checks to judge\n");
   else io.stdout(judge.id === "none" ? `markscheme: skipped ${rubricChecks}: no judge${kept}\n` : `markscheme: judged ${rubricChecks} again with ${judge.id}${onHidden}${kept}\n`);
-  const fromFile = outcome.fromResults === 0 ? "" : `; ${outcome.fromResults} taken from results.json`;
-  const notAgain = outcome.notCheckedAgain === 0 ? "" : `; ${outcome.notCheckedAgain} could not be checked again`;
-  io.stdout(`markscheme: checked ${outcome.recomputed} other check${outcome.recomputed === 1 ? "" : "s"} again on the stored outputs${fromFile}${notAgain}\n`);
+  io.stdout(otherChecksLine(outcome));
   if (outcome.unconfirmed > 0) {
     const n = outcome.unconfirmed;
     io.stdout(

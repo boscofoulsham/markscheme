@@ -17,14 +17,16 @@
 // failed stays failed. A recomputed pass is kept: the agent's job writes the stored output, so it could print an
 // output that passes anyway, and hiding text gives it nothing more. A stored pass that fails on the copy becomes an
 // error that says why (see checkOnHiddenOutput), never a silent fail, because the run may have passed it on the full
-// output.
+// output. Privacy-leak checks follow the same rule on an output that is not masked.
 //
-// A masked attempt is one whose stored output the runner masked because a privacy-leak check did not pass. rejudge
-// tells it from the statuses and from the output itself (see looksMasked), as a forged status alone would hide it.
-// The leak is gone from a masked output, so a privacy-leak check cannot be run again on it: a stored fail or error is
-// kept, and any other status becomes an error (see leakNotCheckedAgain). A forged pass therefore never counts.
+// A masked attempt is one whose stored output the runner masked: the runner masks only when one of the attempt's
+// privacy-leak checks failed or ended in an error, so rejudge tells a masked attempt from those stored statuses alone
+// (see outputWasMasked). The leak is gone from a masked output, so a privacy-leak check cannot be run again on it: a
+// stored fail or error is kept, and any other status becomes an error (see leakNotCheckedAgain). Stars in the output
+// are not taken as masking. A stored privacy-leak fail changed to a pass makes the attempt look unmasked, so the check
+// runs again on the masked copy, where the leak is gone, and passes. That gains nothing: the agent's job could as well
+// have printed the masked copy, which passes in the run too.
 
-import { MIN_LEAK_PIECE_CHARS } from "../assertions/memory.ts";
 import { REDACTED } from "../secrets.ts";
 import type { Assertion, CheckResult } from "../types.ts";
 
@@ -73,27 +75,11 @@ export function lowerOf(stored: CheckResult, recomputed: CheckResult): CheckResu
 }
 
 /**
- * The shortest run of stars the runner's masking leaves (see maskSensitive and leakPieceMasker in
- * src/assertions/memory.ts). A match under 16 characters becomes one star per character, a longer one keeps its first
- * and last two characters with 12 stars between them, and a piece of a leak (at least MIN_LEAK_PIECE_CHARS
- * characters) becomes one star per character. No built-in category matches fewer than 5 characters, so every mask
- * they cause holds a run this long. A custom pattern that matches 1 to 3 characters leaves a shorter run.
+ * True when the runner masked this attempt's output: one of its stored privacy-leak checks failed or ended in an
+ * error, the only times the runner masks (see maskLeakedAttempt in src/assertions/memory.ts).
  */
-export const MIN_MASKED_STARS = MIN_LEAK_PIECE_CHARS;
-
-const MASKED_RUN = new RegExp(`\\*{${MIN_MASKED_STARS},}`);
-
-/** True when the output holds a run of at least MIN_MASKED_STARS stars, the shape the runner's masking leaves. */
-export function looksMasked(output: string): boolean {
-  return MASKED_RUN.test(output);
-}
-
-/**
- * True when the runner masked this attempt's output: one of its stored privacy-leak checks did not pass, or the
- * output holds a run of stars the runner's masking leaves. The second catches a stored fail changed to a pass.
- */
-export function outputWasMasked(stored: readonly CheckResult[], output: string): boolean {
-  return stored.some((c) => c.kind === "privacy-leak" && (c.status === "fail" || c.status === "error")) || looksMasked(output);
+export function outputWasMasked(stored: readonly CheckResult[]): boolean {
+  return stored.some((c) => c.kind === "privacy-leak" && (c.status === "fail" || c.status === "error"));
 }
 
 /** The id, kind, weight, judged and (on a repeated case) attempt of a check, with every stored claim dropped. */
@@ -129,7 +115,9 @@ export function notReadAgain(stored: CheckResult, problem: string): CheckResult 
 /**
  * True when the stored output holds "***", the mark that redaction leaves where it removed a secret. Any "***" may be
  * one: a secret taken from the environment is replaced wherever it appears, so the mark can sit anywhere in the text.
- * Masking by a privacy-leak check leaves at least MIN_MASKED_STARS stars, so a masked output usually holds it too.
+ * Honest text holds it too (a Markdown rule such as "****", or "***bold italic***"). That costs nothing: when nothing
+ * was hidden, the stored copy is the text the run checked, so each check gets its run's result again, and only a
+ * stored pass that the text does not support (a forged one) becomes an error.
  */
 export function hidesText(output: string): boolean {
   return output.includes(REDACTED);

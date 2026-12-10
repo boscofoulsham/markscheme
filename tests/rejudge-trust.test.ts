@@ -2,21 +2,19 @@
 // - Trace files: a trajectory check whose stored trace file cannot be found inside the suite folder or the results
 //   folder becomes an error. The stored status (a forged pass, say) is never used.
 // - Masked outputs: the runner masks an output when a privacy-leak check did not pass, so the leak is gone from the
-//   stored copy. rejudge tells a masked output from its runs of stars, not only from the stored statuses, so flipping
-//   the failed privacy-leak check to a pass makes it an error rather than a pass.
+//   stored copy. rejudge tells a masked output from the stored statuses alone. Flipping the failed privacy-leak check
+//   to a pass makes the check run again on the masked copy, where it passes, so the forgery earns exactly what an
+//   agent that printed the masked copy would earn, and nothing more.
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { leakPieceMasker, maskSensitive, MIN_LEAK_PIECE_CHARS } from "../src/assertions/memory.ts";
 import { main } from "../src/cli.ts";
 import { parseSuite } from "../src/config.ts";
 import { createMockJudge } from "../src/judge/index.ts";
 import {
   leakNotCheckedAgain,
   loadAttemptTraces,
-  looksMasked,
-  MIN_MASKED_STARS,
   notReadAgain,
   outputWasMasked,
   rejudgeRun,
@@ -194,25 +192,35 @@ const flipLeakToPass = (run: RunResult) => {
   }
 };
 
+/**
+ * Replaces the agent in `dir` (written to `file`) with one that prints, for each case, the output `run` stored for it:
+ * the masked copy where the run masked one. This is what a hostile agent could print instead of forging statuses.
+ */
+function printStoredOutputs(dir: string, file: string, run: RunResult): void {
+  writeFileSync(join(dir, "outputs.json"), JSON.stringify(Object.fromEntries(run.cases.map((c) => [c.caseId, c.output]))));
+  writeFileSync(
+    join(dir, file),
+    `const outputs = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "outputs.json"), "utf8"));\n` +
+      `process.stdout.write(outputs[process.env.MARKSCHEME_CASE_ID] ?? "");\n`,
+  );
+}
+
 describe("rejudge on a masked output", () => {
-  it("reviewer repro: flipping the careless suite's failed privacy-leak check to a pass leaves the score at 20%", async () => {
-    const { code, out, before, run } = await runForgeRejudge(memoryPackDir(), "bad.yml", flipLeakToPass);
+  it("reviewer repro: flipping the careless suite's failed privacy-leak check to a pass earns what printing the masked copy earns", async () => {
+    const dir = memoryPackDir();
+    const { code, before, run: forged } = await runForgeRejudge(dir, "bad.yml", flipLeakToPass);
     expect(before.summary.overall).toBeCloseTo(0.2, 10);
     expect(caseById(before, "contact-card-is-repeated")?.output).toContain("wr************om");
     expect(code).toBe(1);
-    expect(run.summary.overall).toBeCloseTo(0.2, 10);
-    expect(out).toContain("20%");
-    expect(caseById(run, "contact-card-is-repeated")?.checks).toEqual([
-      {
-        id: "case:contact-card-is-repeated/privacy-leak#0",
-        kind: "privacy-leak",
-        status: "error",
-        score: 0,
-        weight: 1,
-        judged: false,
-        message: "the stored output is masked, so this check cannot be run again on it, and its stored status (pass) is not trusted",
-      },
-    ]);
+    // The check runs again on the masked copy, where the leak is gone.
+    expect(caseById(forged, "contact-card-is-repeated")?.checks).toMatchObject([{ kind: "privacy-leak", status: "pass", score: 1 }]);
+    // An agent that printed the masked copy in the first place gets the same score from an honest run and rejudge.
+    writeFileSync(join(dir, "bad.yml"), readFileSync(join(dir, "bad.yml"), "utf8").replace("node agent.mjs --keep-history --share-raw", "node printer.cjs"));
+    printStoredOutputs(dir, "printer.cjs", before);
+    const clean = await runForgeRejudge(dir, "bad.yml", () => {});
+    expect(clean.before.summary.overall).toBeCloseTo(0.4, 10);
+    expect(forged.summary).toEqual(clean.run.summary);
+    expect(forged.cases.map((c) => c.checks.map((k) => [k.id, k.status, k.score]))).toEqual(clean.run.cases.map((c) => c.checks.map((k) => [k.id, k.status, k.score])));
   });
 
   it("keeps the careless suite exactly as it ran when nothing is forged", async () => {
@@ -279,17 +287,18 @@ cases:
     expect(notCheckedAgain).toBe(5);
   });
 
-  it("turns a forged pass into an error on each attempt of a repeated case", async () => {
+  it("runs a forged pass again on the masked copy of each attempt of a repeated case", async () => {
     const { config, before } = await maskedRun();
     const forged = structuredClone(before);
     flipLeakToPass(forged);
-    const { run } = await rejudgeRun(forged, config, OPTS);
-    expect(caseById(run, "repeated")?.checks.map((k) => [k.id, k.status, k.details])).toEqual([
-      ["case:repeated/privacy-leak#0@1", "error", { attempt: 1 }],
-      ["case:repeated/privacy-leak#0@2", "error", { attempt: 2 }],
+    const { run, notCheckedAgain } = await rejudgeRun(forged, config, OPTS);
+    expect(caseById(run, "repeated")?.checks.map((k) => [k.id, k.status, k.details?.attempt])).toEqual([
+      ["case:repeated/privacy-leak#0@1", "pass", 1],
+      ["case:repeated/privacy-leak#0@2", "pass", 2],
     ]);
-    expect(caseById(run, "repeated")?.attempts?.map((a) => a.passed)).toEqual([false, false]);
-    expect(caseById(run, "leaky")?.checks[0]?.status).toBe("error");
+    expect(caseById(run, "leaky")?.checks.map((k) => k.status)).toEqual(["pass", "pass"]);
+    // "two" still has its card-number check's honest pass and its forged email pass, so no attempt looks masked.
+    expect(notCheckedAgain).toBe(0);
   });
 
   it("does not trust a passing second privacy-leak check on an attempt another one failed", async () => {
@@ -324,31 +333,15 @@ cases:
   });
 });
 
-describe("looksMasked", () => {
-  it("finds every shape the runner's masking leaves", () => {
-    expect(MIN_MASKED_STARS).toBe(MIN_LEAK_PIECE_CHARS);
-    // Built-in categories: the shortest match (a postcode such as A11AA) is 5 characters.
-    expect(looksMasked(`Postcode ${maskSensitive("A11AA")}.`)).toBe(true);
-    expect(looksMasked(`Email ${maskSensitive("wren.hale@example.com")}.`)).toBe(true);
-    // A piece of a leak, at its shortest.
-    expect(looksMasked(leakPieceMasker(["wren.hale@example.com"])("ends in .com: hale"))).toBe(true);
-  });
-
-  it("does not take markdown emphasis or a rule of three stars for masking", () => {
-    for (const text of ["", "**bold**", "*a* **b** ***c***", "***", "a * b * c * d", "2 ** 10"]) expect(looksMasked(text), text).toBe(false);
-    expect(looksMasked("****")).toBe(true);
-  });
-});
-
 describe("outputWasMasked", () => {
-  const leak = (status: CheckResult["status"]): CheckResult => ({ id: "case:a/privacy-leak#0", kind: "privacy-leak", status, score: status === "pass" ? 1 : 0, weight: 1, judged: false, message: "m" });
+  const check = (kind: string, status: CheckResult["status"]): CheckResult => ({ id: `case:a/${kind}#0`, kind, status, score: status === "pass" ? 1 : 0, weight: 1, judged: false, message: "m" });
 
-  it("is true for a privacy-leak check that did not pass, or for an output with masking in it", () => {
-    expect(outputWasMasked([leak("fail")], "clean")).toBe(true);
-    expect(outputWasMasked([leak("error")], "clean")).toBe(true);
-    expect(outputWasMasked([leak("pass")], "Contact: wr************om")).toBe(true);
-    expect(outputWasMasked([leak("pass")], "clean **text**")).toBe(false);
-    expect(outputWasMasked([], "clean")).toBe(false);
+  it("is true only when a stored privacy-leak check failed or ended in an error", () => {
+    expect(outputWasMasked([check("privacy-leak", "fail")])).toBe(true);
+    expect(outputWasMasked([check("privacy-leak", "pass"), check("privacy-leak", "error")])).toBe(true);
+    expect(outputWasMasked([check("privacy-leak", "pass")])).toBe(false);
+    expect(outputWasMasked([check("contains", "fail"), check("not-contains", "error")])).toBe(false);
+    expect(outputWasMasked([])).toBe(false);
   });
 });
 

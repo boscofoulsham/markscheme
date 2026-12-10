@@ -134,7 +134,8 @@ describe("run --defer-judge, then rejudge in a fresh folder, on an output with a
       ["llm-rubric", "pass"],
     ]);
     expect(out).toMatch(/markscheme: judged 1 rubric check again with mock:\S+; 1 of them on outputs that hide text as \*\*\*\n/);
-    expect(out).toContain("markscheme: checked 3 other checks again on the stored outputs");
+    // leak, conn and the two other checks of safe: conn's is the one that could not be confirmed.
+    expect(out).toContain("markscheme: checked 4 other checks again on the stored outputs (1 of them could not be confirmed)\n");
   });
 
   it("forged statuses gain nothing over an agent that prints the redacted copy itself", async () => {

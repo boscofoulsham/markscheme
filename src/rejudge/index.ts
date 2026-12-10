@@ -42,9 +42,7 @@ export {
   HIDDEN_FAILS_ON_COPY,
   hidesText,
   leakNotCheckedAgain,
-  looksMasked,
   lowerOf,
-  MIN_MASKED_STARS,
   notReadAgain,
   outputWasMasked,
   type HiddenOutputCheck,
@@ -80,7 +78,11 @@ export interface RejudgeOutcome {
   judgedOnHidden: number;
   /** llm-rubric checks kept as they were, because the agent's attempt failed before any check ran. */
   kept: number;
-  /** Other checks evaluated again from the stored output, exit code and (for trajectory checks) trace files. */
+  /**
+   * Other checks evaluated again from the stored output, exit code and (for trajectory checks) trace files, and
+   * decided as the lower of the stored and recomputed result. The ones that became errors because they could not be
+   * confirmed are counted in `unconfirmed` instead.
+   */
   recomputed: number;
   /** Trajectory checks whose status was taken from results.json, because rejudgeRun was given no traceDirs. */
   fromResults: number;
@@ -90,15 +92,34 @@ export interface RejudgeOutcome {
    */
   notCheckedAgain: number;
   /**
-   * Checks that passed in the run but fail on a stored output that hides text as "***", so they became errors (see
-   * checkOnHiddenOutput). A check the run failed is never one of them: it stays failed.
+   * Other checks evaluated again that passed in the run but fail on a stored output that hides text as "***", so they
+   * became errors (see checkOnHiddenOutput). A check the run failed is never one of them: it stays failed.
    */
   unconfirmed: number;
+  /** Other checks kept as the errors they were, because the agent's attempt failed before any check ran. */
+  otherKept: number;
   /**
    * Attempts whose usage (tokens, cost, latency) the runner records but rejudge could not work out again, because
    * their trace files could not be read again. Their usage is left out of the rejudged results.
    */
   usageLeftOut: number;
+}
+
+/**
+ * The line markscheme rejudge prints about the checks it does not send to a judge. Its parts add up to every such
+ * check: those evaluated again (with how many of them could not be confirmed), those taken from results.json, those
+ * that could not be checked again, and those kept because the agent's attempt failed.
+ */
+export function otherChecksLine(n: Pick<RejudgeOutcome, "recomputed" | "unconfirmed" | "fromResults" | "notCheckedAgain" | "otherKept">): string {
+  const again = n.recomputed + n.unconfirmed;
+  const all = again + n.fromResults + n.notCheckedAgain + n.otherKept;
+  const checked = again === all ? `checked ${again} other check${again === 1 ? "" : "s"} again` : `checked ${again} of ${all} other check${all === 1 ? "" : "s"} again`;
+  const parts = [`markscheme: ${checked} on the stored outputs`];
+  if (n.unconfirmed > 0) parts[0] += ` (${n.unconfirmed} of them could not be confirmed)`;
+  if (n.fromResults > 0) parts.push(`${n.fromResults} taken from results.json`);
+  if (n.notCheckedAgain > 0) parts.push(`${n.notCheckedAgain} could not be checked again`);
+  if (n.otherKept > 0) parts.push(`${n.otherKept} kept as ${n.otherKept === 1 ? "an error" : "errors"} because the agent's attempt failed`);
+  return `${parts.join("; ")}\n`;
 }
 
 /**
@@ -165,6 +186,7 @@ interface Counts {
   fromResults: number;
   notCheckedAgain: number;
   unconfirmed: number;
+  otherKept: number;
   usageLeftOut: number;
 }
 
@@ -208,16 +230,14 @@ async function decideCheck(slot: Slot, plan: AttemptPlan, ctx: Omit<AssertionCon
 
 /** A check that is not judged: kept, evaluated again, or made an error, with the count it adds to. */
 async function decideOtherCheck(slot: Slot, plan: AttemptPlan, ctx: Omit<AssertionContext, "index">, stored: CheckResult): Promise<[CheckResult, (keyof Counts)[]]> {
-  if (plan.failed) return [stored, []];
+  if (plan.failed) return [stored, ["otherKept"]];
   if (plan.masked && slot.assertion.type === "privacy-leak") return [leakNotCheckedAgain(stored), ["notCheckedAgain"]];
   const trajectory = isTrajectoryType(slot.assertion.type);
   if (trajectory && plan.traces?.status === "no-folders") return [keptFromResults(stored), ["fromResults"]];
   if (trajectory && plan.traces?.status === "unreadable") return [notReadAgain(stored, plan.traces.problem), ["notCheckedAgain"]];
   const recomputed = await evaluateAgain(slot, plan.c, ctx);
-  // A privacy-leak check the run failed made the runner mask the output, and a masked output's privacy-leak checks
-  // were decided above. So on an output that is not masked the run passed it, and "***" elsewhere changes nothing.
-  // (A custom pattern of 1 to 3 characters leaves too few stars to tell; see MIN_MASKED_STARS.)
-  if (!plan.hidden || slot.assertion.type === "privacy-leak") return [lowerOf(stored, recomputed), ["recomputed"]];
+  // A privacy-leak check reaches this point only on an output that is not masked, and is decided like any other.
+  if (!plan.hidden) return [lowerOf(stored, recomputed), ["recomputed"]];
   const decided = checkOnHiddenOutput(stored, recomputed);
   return [decided.check, [decided.confirmed ? "recomputed" : "unconfirmed"]];
 }
@@ -237,12 +257,11 @@ async function decideAttempt(plan: AttemptPlan, counts: Counts, opts: RejudgeOpt
 }
 
 /**
- * True when the checks of this attempt see an output the runner masked. Only a case with a privacy-leak check is ever
- * masked, and a fixed-output case is checked against the suite's own copy, which is never masked.
+ * True when the checks of this attempt see an output the runner masked (see outputWasMasked). A fixed-output case is
+ * checked against the suite's own copy, which is never masked.
  */
-function maskedOutput(slots: readonly Slot[], suiteCase: SuiteCase, stored: StoredAttempt): boolean {
-  if (suiteCase.output !== undefined || !suiteCase.assert.some((a) => a.type === "privacy-leak")) return false;
-  return outputWasMasked(slots.map((s) => s.check), stored.output);
+function maskedOutput(slots: readonly Slot[], suiteCase: SuiteCase): boolean {
+  return suiteCase.output === undefined && outputWasMasked(slots.map((s) => s.check));
 }
 
 /**
@@ -258,7 +277,7 @@ async function planAttempt(slots: Slot[], c: CaseResult, suiteCase: SuiteCase, a
   const failed = slots.length > 0 && slots.every((s) => attemptFailed(s.check));
   // An attempt that failed before its checks ran read no traces in the run, so none are read here either.
   const traces = withTraces && !failed ? await loadAttemptTraces(suiteCase, stored.traceFiles, opts.traceDirs) : null;
-  const masked = maskedOutput(slots, suiteCase, stored);
+  const masked = maskedOutput(slots, suiteCase);
   // A fixed-output case is checked against the suite's own copy, which nothing hides.
   const hidden = suiteCase.output === undefined && (masked || hidesText(stored.output));
   return { slots, c, suiteCase, stored, failed, masked, hidden, traces };
@@ -275,7 +294,17 @@ function usageAgain(plan: AttemptPlan): Usage | null {
 }
 
 async function rejudgeCase({ c, suiteCase, groups }: PlannedCase, opts: RejudgeOptions): Promise<CaseOutcome> {
-  const counts: Counts = { rejudged: 0, judgedOnHidden: 0, kept: 0, recomputed: 0, fromResults: 0, notCheckedAgain: 0, unconfirmed: 0, usageLeftOut: 0 };
+  const counts: Counts = {
+    rejudged: 0,
+    judgedOnHidden: 0,
+    kept: 0,
+    recomputed: 0,
+    fromResults: 0,
+    notCheckedAgain: 0,
+    unconfirmed: 0,
+    otherKept: 0,
+    usageLeftOut: 0,
+  };
   const withTraces = readsTraces(suiteCase, groups.length);
   const perAttempt: CheckResult[][] = [];
   const usage: (Usage | null)[] = [];
@@ -322,6 +351,7 @@ export async function rejudgeRun(run: RunResult, config: SuiteConfig, opts: Reju
     fromResults: total(outcomes, "fromResults"),
     notCheckedAgain: total(outcomes, "notCheckedAgain"),
     unconfirmed: total(outcomes, "unconfirmed"),
+    otherKept: total(outcomes, "otherKept"),
     usageLeftOut: total(outcomes, "usageLeftOut"),
   };
 }
