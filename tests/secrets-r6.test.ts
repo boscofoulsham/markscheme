@@ -423,7 +423,8 @@ describe("S4: Tailscale, DigitalOcean, SendGrid and Grafana token formats", () =
       expect(redactText(`the key is ${token} ok`, []), token).toBe(`the key is ${REDACTED} ok`);
       expect(redactText(`{"k":"${token}"}`, []), token).toBe(`{"k":"${REDACTED}"}`);
       expect(isHiddenFromAgent("SOME_SETTING", token), token).toBe(true);
-      expect(secretValues({ SOME_SETTING: `prefix ${token}` }), token).toEqual([token]);
+      // A token with "=" padding also comes percent-encoded (eleventh round, review 3.1).
+      expect(secretValues({ SOME_SETTING: `prefix ${token}` }), token).toEqual(token.endsWith("=") ? [token.replaceAll("=", "%3D"), token] : [token]);
     }
   });
 

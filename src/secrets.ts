@@ -13,6 +13,13 @@ export type AgentEnvMode = "inherit" | "minimal";
 export const AGENT_ENV_MODES: readonly AgentEnvMode[] = ["inherit", "minimal"];
 
 /**
+ * Names that hold a netrc file's logins, or its path: NETRC at the start or after an underscore (NETRC, as Go and
+ * other tools read it, NETRC_DATA, CI_NETRC). A path is hidden but not redacted (holdsCredentialFilePath); the file's
+ * text itself, with its passwords, is redacted whole.
+ */
+const NETRC_NAME = /(^|_)NETRC/i;
+
+/**
  * The one rule set for secret names. A variable whose name matches any of these is kept from the agent, and its
  * whole value is redacted from everything markscheme writes, unless its last word says it holds a setting
  * (isSecretNamedSetting). Names match in any letter case. The rules are tested on the
@@ -43,9 +50,15 @@ const SECRET_NAME_RULES: readonly RegExp[] = [
   // A service account file in a variable (GCP_SA_JSON). SA must start the name or follow an underscore.
   /(^|_)SA_JSON/i,
   // Password managers and login tools that read a secret from one fixed name: sshpass -e (SSHPASS), the Bitwarden
-  // CLI session key (BW_SESSION) and the 1Password CLI session token (OP_SESSION_<account>).
-  /^(SSHPASS|BW_SESSION)$/i,
+  // CLI session key (BW_SESSION), the 1Password CLI session token (OP_SESSION_<account>), fastlane's Apple ID session
+  // cookies (FASTLANE_SESSION) and the SonarQube scanner's token under its older name (SONAR_LOGIN).
+  /^(SSHPASS|BW_SESSION|FASTLANE_SESSION|SONAR_LOGIN)$/i,
   /^OP_SESSION_/i,
+  // A netrc file's logins (NETRC_NAME).
+  NETRC_NAME,
+  // CREDS as a word (CREDS, GCP_CREDS, DOCKER_CREDS_2, and Jenkins' MY_CREDS_PSW and MY_CREDS_USR from
+  // credentials()). It is short for credentials and, unlike KEY, is seldom part of a name for anything else.
+  /(^|_)CREDS(?=_|\d|$)/i,
   // Headers that the OpenTelemetry OTLP exporter sends with every request (OTEL_EXPORTER_OTLP_HEADERS and its
   // _TRACES_, _METRICS_ and _LOGS_ forms, from the OpenTelemetry specification). They carry the tracing service's API
   // key or Authorization header.
@@ -343,11 +356,12 @@ function assignsCredential(secret: string, before: string, after: string): boole
 
 /**
  * Keys of a config file line whose value is a secret: YAML (client_secret: ...), TOML and INI (aws_secret_access_key
- * = ..., as in ~/.aws/credentials). A fixed list, as for JSON fields, because the name rules would also take in keys
- * of code and config that are not credentials (key, cache_key).
+ * = ..., as in ~/.aws/credentials), Rails (secret_key_base: ...) and key files (passphrase: ...). A fixed list, as for
+ * JSON fields, because the name rules would also take in keys of code and config that are not credentials (key,
+ * cache_key).
  */
 const CONFIG_SECRET_KEYS =
-  "password|passwd|secret|client_?secret|secret_?key|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
+  "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
 
 /**
  * One word of prose or a name: capitals, then small letters, then digits, each part optional (Input, TCP, and,
@@ -512,6 +526,12 @@ const MYSQL_COMMANDS = "mysql|mysqladmin|mysqldump|mysqlimport|mysqlshow|mysqlch
  * password.
  */
 const SSHPASS_OPTIONS = "(?:[ \\t]+(?:-v|-[Pd][ \\t]*[^\\s-]\\S*)){0,4}";
+/**
+ * The netrc fields that may come between "machine <host>" or "login <name>" and "password": up to three login,
+ * account or port fields, each with its value, on the same line or the next lines. The limit keeps the work for each
+ * "machine" or "login" small, so the netrc rule stays linear.
+ */
+const NETRC_FIELDS = "(?:\\s+(?:login|account|port)[ \\t]+\\S+){0,3}";
 
 /**
  * The one rule set for secret values. A variable whose value has a secret any of these find is kept from the agent,
@@ -533,7 +553,7 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // ?token=YOUR_TOKEN and make(token=make_token3(user)) are kept.
   {
     pattern: new RegExp(
-      `((?:^|[?&;,\\s'"])(?:password|passwd|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)(${CREDENTIAL_CHARS})`,
+      `((?:^|[?&;,\\s'"])(?:password|passwd|passphrase|pwd|secret|client_secret|sig|api_?key|(?:access_|refresh_|auth_|private_|id_)?token)=)(${CREDENTIAL_CHARS})`,
       "g",
     ),
     accepts: isCredentialLiteral,
@@ -606,6 +626,33 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     pattern: new RegExp(`((?<![\\w.-])sshpass${SSHPASS_OPTIONS}[ \\t]+-p[ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "g"),
     accepts: isCredentialLiteral,
   },
+  // A secret given to any command as --password, --passwd, --passphrase, --token or --api-key (or --apikey), after a
+  // space or "=" (az login --password ..., vault login --token=..., gpg --passphrase ...). The value must not start with "-" (the next option) and must
+  // be a credential literal (isCredentialLiteral), so `--password "$PASS"` and `--token <token>` are kept.
+  // --password-stdin and --token-file are other options, so they never match.
+  {
+    pattern: new RegExp(`((?:^|[\\s'"])--(?:password|passwd|passphrase|token|api-?key)(?:[ \\t]+|=)['"]?)((?!-)${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
+  // An npm login in an .npmrc line: _authToken, _auth (base64 of "user:password") or _password (base64), at the start
+  // of the line or after the registry's ":" (//registry.npmjs.org/:_authToken=...). The value must be a credential
+  // literal (isCredentialLiteral), so _authToken=${NPM_TOKEN} is kept.
+  {
+    pattern: new RegExp(`((?:^|[\\s:'"])_(?:authToken|auth|password)[ \\t]*=[ \\t]*['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
+  // A password in SQL, in single quotes, in any letter case: PASSWORD '...' (CREATE or ALTER USER ... WITH PASSWORD
+  // '...' in PostgreSQL) and IDENTIFIED BY '...' (MySQL, Oracle). Only the text between the quotes is redacted, and it
+  // must look like a credential (looksLikeCredential).
+  { pattern: /((?<![\w$-])(?:password|identified[ \t]+by)[ \t]+')([^'\s]+)(?=')/gi, accepts: looksLikeCredential },
+  // A netrc password: "password" after "machine <host>" or "login <name>", on the same line or the lines before it in
+  // the same block, with up to three login, account or port fields between (NETRC_FIELDS). Netrc words are in small
+  // letters. The value must be a credential literal (isCredentialLiteral), so prose such as "the login page password
+  // reset" is kept.
+  {
+    pattern: new RegExp(`((?:^|\\s)(?:machine|login)[ \\t]+\\S+${NETRC_FIELDS}\\s+password[ \\t]+)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
   // A token in a known format (TOKEN_SHAPES). It must start a run of letters, digits, "_" and "-". The whole token
   // is the secret, unless it is a PLACEHOLDER such as a GitHub prefix followed by x's.
   { pattern: new RegExp(`(?<![\\w-])()(${TOKEN_SHAPES.map((shape) => shape.source).join("|")})`, "g"), accepts: notPlaceholder },
@@ -630,12 +677,14 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   },
   // A JSON string field that holds a private key (private_key or privateKey, as in a cloud service account file).
   { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
-  // A JSON string field that holds another secret, in any letter case and with or without "_": password, secret,
-  // client_secret, token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and
-  // auth and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The value must look like a credential
+  // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
+  // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
+  // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
+  // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The value must look like a credential
   // (looksLikeCredential), so {"password": "at least 12 characters"} and {"token": "<your token>"} are kept.
   {
-    pattern: /("(?:password|secret|client_?secret|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+    pattern:
+      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
     accepts: looksLikeCredential,
   },
   // A variable set in a shell, a .env file, a Docker Compose file or `env` output: NAME=value or NAME: value, with
@@ -746,8 +795,8 @@ function redactMatches(text: string, rule: ValueRule): string {
  * True when a value holds a secret whatever its name: a URL with a password or a token as its user name, a secret
  * query or form parameter, an Authorization or other credential header, a bare Bearer or Basic credential, a secret
  * connection string part or command line option, a password given to curl, a MySQL tool, a registry login or
- * sshpass, a token in a known format, a private key, a secret JSON field, a secret assignment or config line, or a
- * webhook URL.
+ * sshpass, a --password, --passphrase, --token or --api-key option, an .npmrc login, a SQL or netrc password, a token in a known
+ * format, a private key, a secret JSON field, a secret assignment or config line, or a webhook URL.
  * Placeholders and code are not secrets (see looksLikeCredential).
  */
 export function hasSecretValue(value: string): boolean {
@@ -816,15 +865,15 @@ const CREDENTIAL_FILE_NAMES: ReadonlySet<string> = new Set([
   "CSC_LINK",
   "WIN_CSC_LINK",
 ]);
-
 /**
- * True when a CREDENTIAL_FILE_NAMES variable holds a file path rather than the credential: one line with no "{",
- * that ends in .json or is a path (looksLikePath). Such a value is a setting, so it is not redacted wherever it
- * appears. JSON, base64 and anything else in it is redacted whole.
+ * True when a CREDENTIAL_FILE_NAMES or NETRC_NAME variable holds a file path rather than the credential: one line
+ * with no "{", that ends in .json or is a path (looksLikePath). Such a value is a setting, so it is not redacted
+ * wherever it appears. JSON, base64, netrc text and anything else in it is redacted whole.
  */
 function holdsCredentialFilePath(name: string, value: string): boolean {
   const path = value.trim();
-  return CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) && !/[\n{]/.test(path) && (/\.json$/i.test(path) || looksLikePath(path));
+  const holdsFile = CREDENTIAL_FILE_NAMES.has(name.toUpperCase()) || NETRC_NAME.test(name);
+  return holdsFile && !/[\n{]/.test(path) && (/\.json$/i.test(path) || looksLikePath(path));
 }
 
 /** Names that hold the fingerprints of public OpenPGP keys in many Dockerfiles: GPG_KEY (python), GPG_KEYS (php). */
@@ -926,20 +975,34 @@ export function agentEnvironment(base: NodeJS.ProcessEnv, passthrough: readonly 
 }
 
 /**
+ * The copies of a secret that libraries write without being asked to: as text inside a JSON string (quotes, "\" and
+ * control characters escaped), that JSON text with "/" written "\/" (PHP's json_encode and some older JavaScript),
+ * the secret with "/" written "\/", and the secret percent-encoded (encodeURIComponent) for a URL or form, also with
+ * "+" for a space. A form that is the same as the secret adds nothing, as secretValues keeps each value once.
+ */
+function encodedForms(secret: string): string[] {
+  const inJson = JSON.stringify(secret).slice(1, -1);
+  const inUrl = encodeURIComponent(secret);
+  return [inJson, inJson.replaceAll("/", "\\/"), secret.replaceAll("/", "\\/"), inUrl, inUrl.replaceAll("%20", "+")];
+}
+
+/**
  * Values to redact (each at least MIN_SECRET_LENGTH characters), longest first, without duplicates: the whole value
  * of every variable with a secret name, and that value without the spaces and line breaks around it, as an agent
  * that reads a secret with a trailing newline prints it trimmed. Not when the name is a setting
  * (isSecretNamedSetting), the value is the path in a credential file variable (holdsCredentialFilePath), a list of
  * key fingerprints (holdsKeyFingerprints) or one plain word (isPlainWord: "postgres" in "Use the postgres image").
- * And the secret part of every value rule match in any variable (also percent-decoded). These are the variables isHiddenFromAgent hides by name or value, less the hidden settings, key
- * agent sockets and file commands, and less the whole values of secret-named settings, none of which are secrets.
+ * And the secret part of every value rule match in any variable (also percent-decoded). These are the variables
+ * isHiddenFromAgent hides by name or value, less the hidden settings, key agent sockets and file commands, and less
+ * the whole values of secret-named settings, none of which are secrets. Each comes with the encoded copies that
+ * libraries write by accident (encodedForms: JSON-escaped, "/" as "\/", percent-encoded), where they differ.
  */
 export function secretValues(env: Record<string, string | undefined>): string[] {
   const values = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
     const found = redactsWholeValue(name, value) ? [value, value.trim(), ...secretParts(value)] : secretParts(value);
-    for (const v of found) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
+    for (const v of found.flatMap((secret) => [secret, ...encodedForms(secret)])) if (v.length >= MIN_SECRET_LENGTH) values.add(v);
   }
   return [...values].sort((a, b) => b.length - a.length);
 }
@@ -957,7 +1020,7 @@ function decodePercent(text: string): string {
  * whole. Then replaces each secret the value rules find, whoever wrote it: the password or token user name of a URL,
  * the value of a secret parameter, the credential of an Authorization or other credential header, a bare Bearer or
  * Basic credential, the value of a secret connection string part or command line option, a password on a command
- * line, a token in a known format, the body of a private key, a secret JSON field, the value of a secret assignment or
+ * line, an .npmrc login, a SQL or netrc password, a token in a known format, the body of a private key, a secret JSON field, the value of a secret assignment or
  * config line, and the path of a webhook URL. So a short secret, or one that came from somewhere other than the
  * environment, is hidden too. A placeholder or code where a credential would go ("Bearer <token>", "token=$TOKEN") is
  * kept.

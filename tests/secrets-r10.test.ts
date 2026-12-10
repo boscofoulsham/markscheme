@@ -64,7 +64,7 @@ describe("3.1: git config set through the environment", () => {
     for (const header of [`AUTHORIZATION: basic ${EXTRAHEADER_LOGIN}`, `Authorization: Basic ${EXTRAHEADER_LOGIN}`]) {
       const env = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: header };
       expect(isHiddenFromAgent("GIT_CONFIG_VALUE_0", header)).toBe(true);
-      expect(secretValues(env)).toEqual([EXTRAHEADER_LOGIN]);
+      expect(secretValues(env)).toEqual([EXTRAHEADER_LOGIN.replaceAll("=", "%3D"), EXTRAHEADER_LOGIN]);
       expect(redactText(`git -c http.extraheader="${header}" fetch`, secretValues(env))).toBe(
         `git -c http.extraheader="${header.slice(0, header.length - EXTRAHEADER_LOGIN.length)}${REDACTED}" fetch`,
       );

@@ -129,7 +129,8 @@ describe("3.2: a private key needs a body and its END line", () => {
     for (const [begin, end] of [[BEGIN_RSA, END_RSA], [BEGIN_OPENSSH, END_OPENSSH], [BEGIN_PKCS8, END_PKCS8]] as const) {
       const text = `Here it is:\n${begin}\n${BODY}\n${end}\nAll 12 tests pass.`;
       expect(redactText(text, [])).toBe(`Here it is:\n${begin}${REDACTED}${end}\nAll 12 tests pass.`);
-      expect(secretValues({ DEPLOY_MATERIAL: text })).toEqual([`\n${BODY}\n`]);
+      const body = `\n${BODY}\n`;
+      expect(secretValues({ DEPLOY_MATERIAL: text })).toEqual([body.replaceAll("\n", "%0A"), body.replaceAll("\n", "\\n"), body]);
     }
   });
 

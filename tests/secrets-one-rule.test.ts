@@ -146,9 +146,10 @@ describe("values that hold a secret whatever their name", () => {
   });
 
   it("redacts the secret part of each value and keeps the context", () => {
-    expect(secretValues({ CERT_DATA: PEM })).toEqual([PEM_BODY]);
-    expect(secretValues({ NOTIFY: SLACK })).toEqual(["T0001/B0002/XXXXXXXXXXXXXXXX"]);
-    expect(secretValues({ NOTIFY: DISCORD })).toEqual(["123456789/abcdefABCDEF-token"]);
+    // Each secret part comes with its percent-encoded and JSON-escaped copies (eleventh round, review 3.1).
+    expect(secretValues({ CERT_DATA: PEM })).toEqual([PEM_BODY.replaceAll("\n", "%0A"), PEM_BODY.replaceAll("\n", "\\n"), PEM_BODY]);
+    expect(secretValues({ NOTIFY: SLACK })).toEqual(["T0001%2FB0002%2FXXXXXXXXXXXXXXXX", "T0001\\/B0002\\/XXXXXXXXXXXXXXXX", "T0001/B0002/XXXXXXXXXXXXXXXX"]);
+    expect(secretValues({ NOTIFY: DISCORD })).toEqual(["123456789%2FabcdefABCDEF-token", "123456789\\/abcdefABCDEF-token", "123456789/abcdefABCDEF-token"]);
     expect(redactText(`key ${PEM}`, [])).toBe(`key -----BEGIN RSA PRIVATE KEY-----${REDACTED}-----END RSA PRIVATE KEY-----\n`);
     expect(redactText(`posting to ${SLACK} now`, [])).toBe(`posting to https://hooks.slack.com/services/${REDACTED} now`);
     expect(redactText(`<a href="${DISCORD}">`, [])).toBe(`<a href="https://discord.com/api/webhooks/${REDACTED}">`);
@@ -156,7 +157,9 @@ describe("values that hold a secret whatever their name", () => {
   });
 
   it("redacts the whole value of a secret name as well as the secret part inside it", () => {
-    expect(secretValues({ SLACK_WEBHOOK_URL: SLACK })).toEqual([SLACK, "T0001/B0002/XXXXXXXXXXXXXXXX"]);
+    expect(secretValues({ SLACK_WEBHOOK_URL: SLACK })).toEqual(
+      expect.arrayContaining([SLACK, SLACK.replaceAll("/", "\\/"), "T0001/B0002/XXXXXXXXXXXXXXXX", "T0001%2FB0002%2FXXXXXXXXXXXXXXXX"]),
+    );
     expect(redactText(`url=${SLACK}`, secretValues({ SLACK_WEBHOOK_URL: SLACK }))).toBe(`url=${REDACTED}`);
   });
 

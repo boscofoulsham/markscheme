@@ -247,8 +247,22 @@ function* jsonLines(text: string, label: string, problems: ProblemList): Generat
     }
     const parsed = parseJson(line);
     if (parsed.ok) yield { lineNo, value: parsed.value };
-    else problems.add(`${at}: not valid JSON (${truncateText(parsed.reason, 120)})`);
+    else problems.add(`${at}: not valid JSON (${jsonErrorClass(parsed.reason, line)})`);
   }
+}
+
+/**
+ * Why a trace line is not JSON, as one of three fixed reasons, so the problem never repeats any of the line's text:
+ * Node's own message quotes the start of the line, and a suite's `traces:` path can point at any file, a .env file
+ * included. "cut off before the value ends" when the line ends inside a value (it may have hit a length limit), "text
+ * after the value" when more follows a whole value, and "unexpected character" for anything else.
+ */
+function jsonErrorClass(reason: string, line: string): string {
+  const position = /at position (\d+)/.exec(reason)?.[1];
+  const endsEarly = /Unexpected end of JSON input|Unterminated string/.test(reason) || (position !== undefined && Number(position) >= line.trimEnd().length);
+  if (endsEarly) return "cut off before the value ends";
+  if (/after JSON/.test(reason)) return "text after the value";
+  return "unexpected character";
 }
 
 /**
