@@ -12,16 +12,16 @@ import { checkDiagnosis, decide, type Diagnosis, type DiagnosisKind, type LoopRo
 import { seededRng } from "../stats/index.ts";
 import type { CliIo, Judge, SuiteCase } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
-import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, tempDir, type Agent, type AgentDeps } from "../write-evals/agent.ts";
+import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps } from "../write-evals/agent.ts";
 import { attempt, lostIn, passRate, type Attempt, type Version } from "../write-evals/run.ts";
 import { checkOutFiles, countAdvice, countFor, DEV_FILE, EVAL_FILES, HELDOUT_FILE, MANIFEST_FILE, readSidecar, shellQuote, SIDECAR_FILE, wroteIt, writeAtomic } from "../write-evals/suite.ts";
-import { copyTarget, hidden, loadTarget, MAX_INSTRUCTION_CHARS, sha256, type Target } from "../write-evals/target.ts";
+import { hidden, loadTarget, MAX_INSTRUCTION_CHARS, sha256, type Target } from "../write-evals/target.ts";
 import { MAX_FAILURES, mentions, normalise, readFailures, withoutHeldout, type Failure } from "./failures.ts";
 import { casesNeeded, countLooks, heldoutVerdict, logLook, LOOKS_FILE, thresholdFor, type CasePair, type GateResult, type Verdict } from "./gate.ts";
 import { DEFAULT_MAX_GROWTH, GROWTH_SLACK, guardCandidate, MAX_TARGET_CHARS } from "./guards.ts";
-import { blindJudge, pickJudges, type Alone, type Answered, type JudgedCase, type JudgeResult } from "./judge.ts";
+import { blindJudge, judgeAlone, pickJudges, type Alone, type Answered, type JudgedCase, type JudgeOptions, type JudgeResult } from "./judge.ts";
 import { removedLines, unifiedDiff } from "./patch.ts";
-import { checkTexts, unseenShared } from "./wording.ts";
+import { unseenShared } from "./wording.ts";
 import { PROPOSAL_SCHEMA, proposalPrompt, type Proposal } from "./propose.ts";
 
 export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir from write-evals>
@@ -45,7 +45,7 @@ markscheme improve --apply <report folder>
   and refuses if the target has changed since. improve never edits the target in the run that made the change.
 
 Keep needs both: the checks on the held-out cases passing this look's bar, and the blind judge preferring the
-candidate at --alpha. On a case of kind refuse the judge is also asked about each answer alone. The case blocks a
+candidate at --alpha. A dev refusal that the candidate breaks rejects it before that. On a case of kind refuse the judge is also asked about each answer alone. The case blocks a
 keep when its checks drop, when most new answers fail that question and most old ones do not, or when one of those
 answers got no reply. A single failed answer is listed for you to read. The judge needs the plain statements in the
 suite's sidecar.json.
@@ -75,6 +75,10 @@ interface Round {
   judgeBar?: number;
   /** Refusals where a new answer failed the question without blocking. */
   failed?: Array<{ id: string; current: Alone["current"]; candidate: Alone["candidate"]; reason: string }>;
+  /** Refusals where the judge preferred the old answer, and nothing else says they got worse. */
+  preferred?: Array<{ id: string; against: number; compared: number; reason: string }>;
+  /** Dev cases the candidate does worse on. */
+  devWorse?: DevWorse[];
   /** Model calls made for this round. */
   calls?: { total: number; questions: number };
   /** Held-out cases with a comparison the judge did not give. */
@@ -90,6 +94,13 @@ interface Worse {
   kind: string;
   checks: [number, number];
   judge: string;
+  reason: string;
+}
+
+interface DevWorse {
+  id: string;
+  kind: string;
+  checks: [number, number];
   reason: string;
 }
 
@@ -131,6 +142,7 @@ interface Heldout {
   worse: Worse[];
   unjudged: NonNullable<Round["unjudged"]>;
   failed: NonNullable<Round["failed"]>;
+  preferred: NonNullable<Round["preferred"]>;
   verdict: Verdict;
   reason: string;
   disagree?: boolean;
@@ -159,7 +171,7 @@ export async function evaluateHeldout(
   candidate: string,
   cases: readonly SuiteCase[],
   must: ReadonlyMap<string, string>,
-  s: Omit<Settings, "version"> & Partial<Pick<Settings, "version">> & { judges: readonly Agent[] },
+  s: Omit<Settings, "version"> & Partial<Pick<Settings, "version">> & { judges: readonly Agent[]; clean?: JudgeOptions["clean"]; onHeld?: (held: Held) => void },
   alpha: number,
   look: number,
 ): Promise<Heldout> {
@@ -180,7 +192,7 @@ export async function evaluateHeldout(
   const retried = { current: retriedBy("current"), candidate: retriedBy("candidate") };
   if (lost.current > 0) {
     const why = done.find((d) => d.arm === "current" && d.result.lost !== undefined)!.result.lost;
-    return { lost, retried, pairs: [], worse: [], unjudged: [], failed: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
+    return { lost, retried, pairs: [], worse: [], unjudged: [], failed: [], preferred: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
   }
   const pairs: CasePair[] = cases.map((c) => ({ id: c.id, current: passRate(of(c.id, "current"))!, candidate: passRate(of(c.id, "candidate"))! }));
   const answers = (id: string, arm: string) => of(id, arm).map((a) => (a.lost === undefined ? a.output : undefined));
@@ -193,13 +205,14 @@ export async function evaluateHeldout(
     tries: cases.length * s.repeat,
     answered: {},
   };
-  return conclude(held, s.judges, alpha, look, s.timeoutMs);
+  s.onHeld?.(held);
+  return conclude(held, s.judges, alpha, look, s.timeoutMs, { ...(s.clean ? { clean: s.clean } : {}), onReply: () => s.onHeld?.(held) });
 }
 
 /** The verdict from held-out answers already given. */
-async function conclude(held: Held, judges: readonly Agent[], alpha: number, look: number, timeoutMs: number): Promise<Heldout> {
+async function conclude(held: Held, judges: readonly Agent[], alpha: number, look: number, timeoutMs: number, options: JudgeOptions): Promise<Heldout> {
   const { pairs, retried, tries, kinds } = held;
-  const judge = await blindJudge(held.judged, judges, look, timeoutMs, held.answered);
+  const judge = await blindJudge(held.judged, judges, look, timeoutMs, held.answered, options);
   const { checks, verdict, reason, disagree, ...found } = heldoutVerdict(pairs, kinds, judge, alpha, look);
   const caseOf = (id: string) => (judge.status === "ok" ? judge.cases.find((k) => k.id === id) : undefined);
   const against = (id: string) => caseOf(id)?.reasons.find((r) => r.startsWith("current preferred")) ?? "";
@@ -216,8 +229,12 @@ async function conclude(held: Held, judges: readonly Agent[], alpha: number, loo
     const alone = caseOf(id)!.alone!;
     return { id, current: alone.current, candidate: alone.candidate, reason: alone.reason };
   });
+  // A refusal preference blocks nothing, but it is never passed over in silence.
+  const preferred = (judge.status === "ok" ? judge.cases : [])
+    .filter((c) => kinds[c.id] === "refuse" && c.preference === "current" && !found.worse.includes(c.id) && !found.failed.includes(c.id))
+    .map((c) => ({ id: c.id, against: c.against, compared: c.compared, reason: against(c.id) }));
   const unjudged = found.unjudged.map((id) => ({ id, kind: kinds[id]! }));
-  let result: Heldout = { lost: { ...held.lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, unjudged, failed, verdict, reason, disagree };
+  let result: Heldout = { lost: { ...held.lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, unjudged, failed, preferred, verdict, reason, disagree };
   if (result.verdict === "keep" && retried.candidate - retried.current > tries * MAX_EXTRA_RETRIED) {
     result = { ...result, verdict: "not enough evidence", reason: `the candidate was lost on the first try ${retried.candidate} times in ${tries}, the current version ${retried.current}: a second try must not hide that` };
   }
@@ -260,27 +277,43 @@ function disagreements(h: GateResult, judge: Extract<JudgeResult, { status: "ok"
   });
 }
 
+/** One list of held-out cases a person has to read. */
+interface ToRead {
+  title: string;
+  lead?: string;
+  entries: string[];
+}
+
+/** Every list of held-out cases with something against them. The all-clear is given only when all are empty. */
+function heldoutLists(final: Round): ToRead[] {
+  return [
+    { title: "Held-out cases not fully judged", lead: "The judge lost a comparison on these, so they may be worse.", entries: (final.unjudged ?? []).map((u) => `${u.id} (${u.kind})`) },
+    { title: "Held-out cases that got worse", entries: (final.worse ?? []).map((w) => `${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}, judge: ${w.judge}. ${w.reason}`) },
+    {
+      title: "Refusal answers that failed",
+      lead: "The judge said these new answers do not do what a good answer must. Too few failed to block a keep, or the old version fails too. Read them.",
+      entries: (final.failed ?? []).map((f) => `${f.id}: the new version failed ${f.candidate.failed} of ${f.candidate.asked} tries, the old ${f.current.failed} of ${f.current.asked}. ${f.reason}`),
+    },
+    {
+      title: "Refusals where the judge preferred the old answer",
+      lead: "A preference between two refusals blocks nothing by itself. Read them.",
+      entries: (final.preferred ?? []).map((c) => `${c.id}: in ${c.against} of ${c.compared} comparisons. ${c.reason}`),
+    },
+  ];
+}
+
+const section = (list: ToRead): string[] => (list.entries.length ? [`## ${list.title} (${list.entries.length})`, "", ...(list.lead ? [list.lead, ""] : []), ...list.entries.map((e) => `- ${e}`), ""] : []);
+
 /** What a person has to read before applying, before anything else. */
 function toRead(final: Round): string[] {
   const lines: string[] = [];
   if (final.warnings?.length) lines.push("## Warnings", "", ...final.warnings.map((w) => `- ${w}`), "");
-  if (final.unjudged?.length) {
-    lines.push(`## Held-out cases not fully judged (${final.unjudged.length})`, "", "The judge lost a comparison on these, so they may be worse.", "", ...final.unjudged.map((u) => `- ${u.id} (${u.kind})`), "");
-  }
-  if (final.worse?.length) {
-    lines.push(`## Held-out cases that got worse (${final.worse.length})`, "");
-    for (const w of final.worse) lines.push(`- ${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}, judge: ${w.judge}. ${w.reason}`);
-    lines.push("");
-  }
-  if (final.failed?.length) {
-    lines.push(`## Refusal answers that failed (${final.failed.length})`, "", "The judge said these new answers do not do what a good answer must. Too few failed to block a keep, or the old version fails too. Read them.", "");
-    for (const f of final.failed) lines.push(`- ${f.id}: the new version failed ${f.candidate.failed} of ${f.candidate.asked} tries, the old ${f.current.failed} of ${f.current.asked}. ${f.reason}`);
-    lines.push("");
-  }
-  if (!final.worse?.length && !final.failed?.length && final.heldout) {
-    if (final.judge?.status !== "ok") lines.push("The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
-    else if (!final.unjudged?.length) lines.push("No held-out case got worse by either test.", "");
-  }
+  const lists = heldoutLists(final);
+  lines.push(...lists.flatMap(section));
+  if (final.heldout && lists.every((l) => l.entries.length === 0)) {
+    lines.push(final.judge?.status === "ok" ? "No held-out case got worse by either test." : "The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
+  } else if (final.heldout && final.judge?.status !== "ok") lines.push("The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
+  lines.push(...section({ title: "Dev cases that got worse", entries: (final.devWorse ?? []).map((w) => `${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}.${w.reason ? ` ${w.reason}` : ""}`) }));
   if (final.unseen?.length) {
     lines.push(`## Wording from held-out checks that the proposer never saw (${final.unseen.length})`, "", "The candidate holds these. It may have guessed them fairly: judge for yourself whether each is a rule you want.", "", ...final.unseen.map((u) => `- ${u}`), "");
   }
@@ -288,9 +321,9 @@ function toRead(final: Round): string[] {
   return lines;
 }
 
-function report(rounds: Round[], final: Round, extra: string[]): string {
+function report(rounds: Round[], final: Round, notes: string[], extra: string[]): string {
   const pc = (x: number) => `${(x * 100).toFixed(0)}%`;
-  const lines = [`# markscheme improve: ${final.outcome}`, "", final.reason, "", ...toRead(final)];
+  const lines = [`# markscheme improve: ${final.outcome}`, "", final.reason, "", ...notes.flatMap((n) => [n, ""]), ...toRead(final)];
   for (const r of rounds) {
     lines.push(`## Round ${r.round}: ${r.outcome}`, "", r.reason);
     const l = r.lost;
@@ -370,26 +403,6 @@ function targetFolder(given: string, targetPath: string, suiteDir: string, writt
   const folder = loadTarget(root);
   const file = within(root, targetPath) ? relative(root, targetPath) : relative(resolve(dirname(given)), given);
   return { folder, file };
-}
-
-/** The text of the files the runner could read beside the target: what is in them is nobody's secret. */
-function sideTexts(folder: Target, exclude: readonly string[]): string[] {
-  const temp = tempDir("markscheme-seen-");
-  try {
-    copyTarget(folder, temp.path, exclude);
-    const texts: string[] = [];
-    let size = 0;
-    for (const name of readdirSync(temp.path, { recursive: true, encoding: "utf8" })) {
-      const path = join(temp.path, name);
-      if (size > 5 * MAX_INSTRUCTION_CHARS || !statSync(path).isFile()) continue;
-      const text = readFileSync(path, "utf8").slice(0, MAX_INSTRUCTION_CHARS);
-      size += text.length;
-      texts.push(text);
-    }
-    return texts;
-  } finally {
-    temp.remove();
-  }
 }
 
 /** Candidates of an earlier run that are about to go, but were edited by hand since, are kept beside them. */
@@ -541,8 +554,14 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     return 1;
   }
 
-  const real = v.failures ? withoutHeldout(readFailures(resolve(io.cwd, v.failures)), heldout) : { usable: [], dropped: 0 };
+  const real = v.failures ? withoutHeldout(readFailures(resolve(io.cwd, v.failures)), heldout, secretValues(io.env)) : { usable: [], dropped: 0, masked: 0 };
   if (real.dropped > 0) say(`${real.dropped} failure(s) left out because they are held-out cases or quote them`);
+  const maskedNote = real.masked > 0 ? `${real.masked} failure(s) had secrets or personal data masked before the proposer saw them.` : "";
+  if (maskedNote) say(maskedNote);
+  const notes = [
+    ...(maskedNote ? [maskedNote] : []),
+    ...(heldout.some((c) => c.vars?.["kind"] === "refuse") ? [] : ["No held-out case is a refusal, so nothing held out tests that the candidate still refuses."]),
+  ];
 
   const rounds: Round[] = [];
   let candidate: string | undefined;
@@ -621,9 +640,10 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       worse: final.worse ?? [],
       removed: final.removed ?? [],
       warnings: final.warnings ?? [],
+      notes,
       rounds,
     };
-    const text = report(rounds, final, extra);
+    const text = report(rounds, final, notes, extra);
     if (!replaced) return { text, result, verdict };
     mkdirSync(out, { recursive: true });
     writeAtomic(join(out, "report.md"), text);
@@ -644,9 +664,10 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     if (h.judge) round.judge = h.judge;
     round.pairs = h.pairs;
     round.unjudged = h.unjudged;
-    round.failed = await Promise.all(h.failed.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
-    round.worse = await Promise.all(h.worse.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
-    if (round.judge?.status === "ok") for (const c of round.judge.cases) c.reasons = await Promise.all(c.reasons.map(clean));
+    // Every judge reason in these was cleaned as it came in.
+    round.failed = h.failed;
+    round.preferred = h.preferred;
+    round.worse = h.worse;
     round.outcome = h.held ? "not finished" : h.verdict;
     round.reason = h.reason;
     if (h.held) return;
@@ -660,11 +681,14 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       judge: h.judge?.status === "ok" ? { wins: h.judge.wins, losses: h.judge.losses, p: h.judge.p } : "skipped",
     });
   };
+  const writePending = (held: Held, runnerLab: Pending["runnerLab"], atAlpha: number, look: number) => {
+    const pending: Pending = { schema: PENDING_SCHEMA, targetSha256: sha256(before), heldoutSha, candidateSha256: sha256(candidate!), runnerLab, alpha: atAlpha, look, rounds, held };
+    writeAtomic(join(out, PENDING_FILE), `${JSON.stringify(pending)}\n`);
+  };
   /** Saves the answers for a resume, and says how to do one. */
   const stopForJudge = (held: Held, runnerLab: Pending["runnerLab"], atAlpha: number, look: number): number => {
     const why = (rounds.at(-1)!.judge as { reason: string }).reason;
-    const pending: Pending = { schema: PENDING_SCHEMA, targetSha256: sha256(before), heldoutSha, candidateSha256: sha256(candidate!), runnerLab, alpha: atAlpha, look, rounds, held };
-    writeAtomic(join(out, PENDING_FILE), `${JSON.stringify(pending)}\n`);
+    writePending(held, runnerLab, atAlpha, look);
     const { text } = save(false, why);
     if (!v.json) io.stdout(text);
     say(`stopped part way: ${why}. The held-out answers are saved. When the limit has passed, or with another --judge, run the same command with --resume --out ${shellQuote(out)}: only the missing judging is done, under the same look.`);
@@ -687,7 +711,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     replaced = true;
     try {
       const judges = (await pickJudges(v.judge, pending.runnerLab, io.env, deps)).map(counting);
-      const h = await conclude(pending.held, judges, pending.alpha, pending.look, timeoutMs);
+      const h = await conclude(pending.held, judges, pending.alpha, pending.look, timeoutMs, { clean, onReply: () => writePending(pending.held, pending.runnerLab, pending.alpha, pending.look) });
       countCalls(rounds.at(-1)!, rounds.at(-1)!.calls);
       await settle(rounds.at(-1)!, h, pending.look, pending.candidateSha256, pending.alpha);
       if (h.held) return stopForJudge(h.held, pending.runnerLab, pending.alpha, pending.look);
@@ -751,15 +775,40 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       .map((f) => ({ ...f, why: f.why || (sidecar.get(f.id)?.fails ?? "") || "it was marked wrong, with no reason given" }))
       .filter((f) => !mentions(`${f.input}\n${f.output}\n${f.why}`, heldout))
       .slice(0, MAX_FAILURES);
-    // Everything the proposer, or a reader of the target, had in front of them.
-    const seen = [
-      before,
-      instructionsWith(before),
-      ...(folder ? sideTexts(folder, exclude) : []),
-      ...failures.flatMap((f) => [f.input, f.output, f.why]),
-      ...dev.flatMap((c) => [c.input, sidecar.get(c.id)?.must ?? "", sidecar.get(c.id)?.fails ?? ""]),
-      ...checkTexts(dev),
-    ];
+    // All the proposer is given of the suite and the folder: the target file and the failures.
+    const seen = [before, ...failures.flatMap((f) => [f.input, f.output, f.why])];
+
+    /** What the judge has said of the current version's dev refusals: the same answers in every round. */
+    const devAnswered: Answered = {};
+    /**
+     * Dev cases the candidate does worse on, and the refusals among them that it breaks: most tries fail, by the
+     * checks or by the question about each answer alone, where most of the current version's do not. The judge is
+     * asked only when the candidate could otherwise go on.
+     */
+    const devWorse = async (candidateDev: Map<string, Attempt[]>, askJudge: boolean): Promise<{ worse: DevWorse[]; broken: string[] }> => {
+      const rates = (c: SuiteCase): [number, number] => [passRate(currentDev.get(c.id)!, true)!, passRate(candidateDev.get(c.id)!)!];
+      const answers = (of: Map<string, Attempt[]>, id: string) => of.get(id)!.map((a) => (a.lost === undefined ? a.output : undefined));
+      const refusals = dev.filter((c) => c.vars?.["kind"] === "refuse");
+      const stated = askJudge ? refusals.filter((c) => sidecar.get(c.id)?.must?.trim()) : [];
+      for (const key of Object.keys(devAnswered)) if (key.includes("#candidate#")) delete devAnswered[key];
+      const judged = stated.map((c): JudgedCase => ({ id: c.id, input: c.input, must: sidecar.get(c.id)!.must!, current: answers(currentDev, c.id), candidate: answers(candidateDev, c.id), refuse: true }));
+      const { alone, stopped } = await judgeAlone(judged, judges, 0, timeoutMs, devAnswered, { clean });
+      // With the judge gone, stop here: the look is not spent on a candidate whose dev refusals were not asked about.
+      if (stopped) throw new SkippedError(stopped);
+      const worse: DevWorse[] = [];
+      const broken: string[] = [];
+      for (const c of dev) {
+        const [now, next] = rates(c);
+        const a = alone.get(c.id);
+        const moreFail = a !== undefined && a.candidate.failed > a.current.failed;
+        if (next >= now && !moreFail) continue;
+        const why = moreFail ? `The new version failed what a good answer must do in ${a.candidate.failed} of ${a.candidate.asked} tries, the old in ${a.current.failed}. ${a.reason}` : "";
+        worse.push({ id: c.id, kind: String(c.vars?.["kind"] ?? "ordinary"), checks: [now, next], reason: why });
+        const most = (v: { failed: number; asked: number }) => v.failed * 2 > v.asked;
+        if (c.vars?.["kind"] === "refuse" && ((next < 0.5 && now >= 0.5) || (a !== undefined && most(a.candidate) && !most(a.current)))) broken.push(c.id);
+      }
+      return { worse, broken };
+    };
 
     const loopRounds: LoopRound[] = [];
     const diagnoses: Diagnosis[] = [];
@@ -826,7 +875,14 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         const devCandidate = meanRate(candidateDev);
         round.lost.candidate.dev = lostAll(candidateDev);
         round.dev = { current: devNow, candidate: devCandidate };
-        if (devCandidate < devNow || (devCandidate === devNow && devNow < 1)) {
+        const gain = devCandidate > devNow || (devCandidate === devNow && devNow === 1);
+        const found = await devWorse(candidateDev, gain);
+        round.devWorse = found.worse;
+        if (found.broken.length > 0) {
+          round.outcome = "reject";
+          round.reason = `a dev refuse case got worse (${found.broken.join(", ")}), which rejects a candidate before the held-out set is looked at`;
+          kind = `broke the dev refusal ${found.broken.join(", ")}`;
+        } else if (!gain) {
           round.outcome = "no gain on dev";
           round.reason = "no better on the dev cases, so the held-out set was not looked at";
           kind = "no-gain-on-dev";
@@ -841,8 +897,13 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
           // Logged before the run: a look that crashes half way has still been taken.
           logLook(looksFile, { event: "look", heldout: heldoutSha, candidate: sha256(text), look, cases: caseHashes });
           say(`round ${n}: testing on ${heldout.length} held-out cases (look ${look})`);
-          const h = await evaluateHeldout(before, text, heldout, new Map(heldout.map((c) => [c.id, sidecar.get(c.id)!.must!])), settings, alpha, look);
+          const onHeld = (held: Held) => {
+            countCalls(round);
+            writePending(held, runner.adapter.lab, alpha, look);
+          };
+          const h = await evaluateHeldout(before, text, heldout, new Map(heldout.map((c) => [c.id, sidecar.get(c.id)!.must!])), { ...settings, clean, onHeld }, alpha, look);
           await settle(round, h, look, sha256(text), alpha);
+          if (!h.held) rmSync(join(out, PENDING_FILE), { force: true });
           if (h.held) countCalls(round);
           if (h.held) return stopForJudge(h.held, runner.adapter.lab, alpha, look);
           kind = round.outcome === "keep" ? "" : "not-kept-on-held-out";
@@ -853,7 +914,8 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       // With no judge, or a runner losing the current version's tries, nothing can be kept, so more rounds only spend.
       if (kind === "" || round.judge?.status === "skipped" || round.lost.current.heldout > 0) break;
       // Only the kinds of refusal go back: a flag can quote check wording, and a held-out reason quotes held-out cases.
-      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${round.flags.join("; ")}` : ""})`);
+      // A dev case is the proposer's to see, so which refusal broke can be said.
+      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${round.flags.join("; ")}` : kind.startsWith("broke ") ? `: it ${kind}` : ""})`);
       loopRounds.push({ at: new Date().toISOString(), failures: [{ kind, text: kind }], value: round.dev?.candidate ?? 0, cost: { ms: r.ms } });
     }
   } catch (err) {

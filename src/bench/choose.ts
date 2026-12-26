@@ -174,6 +174,8 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
 
   if (contenders.length === 1) {
     const [only] = contenders as [Candidate];
+    const below = candidates.filter((c) => !pool.includes(c)).map((c) => `${c.arm.id} (${show(c.quality)})`);
+    if (pool.length === 1 && below.length > 0) return pick(only, "weak", null, `${only.arm.id} is the only arm at or above quality ${minQuality} (${show(only.quality)} on ${basis}). Below it: ${below.join(", ")}.${erred}`);
     if (pool.length === 1) return pick(only, "weak", null, `${only.arm.id} is the only arm that qualifies (quality ${show(only.quality)} on ${basis}); there is nothing to compare it with.${erred}`);
     if (pool.every((c) => c === only || beats(here, only.arm.id, c.arm.id))) {
       return pick(only, "clear", null, `${only.arm.id} is clearly better on quality (${show(only.quality)}) than every other qualifying arm on ${basis}.${erred}`);

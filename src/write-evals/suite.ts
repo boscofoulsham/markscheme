@@ -66,6 +66,18 @@ export function splitCases(cases: readonly Case[], holdout: number, seed: number
   const heldout: Case[] = [];
   // A case is held out each time the running share crosses a whole number.
   ordered.forEach((c, i) => (Math.floor((i + 1) * holdout + 0.5) > Math.floor(i * holdout + 0.5) ? heldout : dev).push(c));
+  // Only a held-out refusal tests that the target still refuses: one when there is one, more than half of several.
+  // Each takes the place of another case, one of its own group where there is one, so that the sizes stay.
+  const wanted = Math.floor(cases.filter((c) => c.kind === "refuse").length / 2) + 1;
+  while (heldout.filter((c) => c.kind === "refuse").length < wanted) {
+    const at = dev.findIndex((c) => c.kind === "refuse");
+    if (at < 0) break;
+    const [moved] = dev.splice(at, 1) as [Case];
+    const others = heldout.filter((c) => c.kind !== "refuse");
+    const back = others.find((c) => groupOf(c) === groupOf(moved)) ?? others[0];
+    if (back) dev.push(...heldout.splice(heldout.indexOf(back), 1));
+    heldout.push(moved);
+  }
   return { dev, heldout };
 }
 

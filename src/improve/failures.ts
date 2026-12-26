@@ -3,8 +3,10 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
+import { privacyMasker } from "../assertions/memory.ts";
 import { UsageError } from "../errors.ts";
 import { parseLabels } from "../review/labels.ts";
+import { redactTyped } from "../secrets.ts";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 export const MAX_FAILURES = 20;
@@ -85,10 +87,27 @@ export function mentions(text: string, heldout: readonly Guarded[]): boolean {
   });
 }
 
-/** Drops every failure that is, or quotes, a held-out case, and clips the rest. */
-export function withoutHeldout(failures: readonly Failure[], heldout: readonly Guarded[]): { usable: Failure[]; dropped: number } {
+const maskPersonal = privacyMasker([{ allow: ["@example.com", "@example.org", "@example.net"] }]);
+
+/**
+ * Drops every failure that is, or quotes, a held-out case. Secrets and personal data are then masked in the rest,
+ * before they are clipped so that no cut can leave half of one. `masked` counts the failures that changed.
+ */
+export function withoutHeldout(failures: readonly Failure[], heldout: readonly Guarded[], secrets: readonly string[] = []): { usable: Failure[]; dropped: number; masked: number } {
   const ids = new Set(heldout.map((h) => h.id));
   const inputs = new Set(heldout.map((h) => normalise(h.input)));
   const usable = failures.filter((f) => !ids.has(f.id) && !inputs.has(normalise(f.input)) && !mentions(`${f.input}\n${f.output}\n${f.why}`, heldout));
-  return { usable: usable.map((f) => ({ id: f.id, input: clip(f.input), output: clip(f.output), why: clip(f.why) })), dropped: failures.length - usable.length };
+  let masked = 0;
+  const safe = usable.map((f) => {
+    let changed = false;
+    const mask = (text: string) => {
+      const out = maskPersonal(redactTyped(text, secrets));
+      changed ||= out !== text;
+      return clip(out);
+    };
+    const done = { id: f.id, input: mask(f.input), output: mask(f.output), why: mask(f.why) };
+    if (changed) masked++;
+    return done;
+  });
+  return { usable: safe, dropped: failures.length - usable.length, masked };
 }

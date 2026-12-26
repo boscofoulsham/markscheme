@@ -1,7 +1,7 @@
 // The thing evals are written for: a repo folder, a skill folder or one file. It is only ever read, and agents
 // get a capped copy of it.
 
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { UsageError } from "../errors.ts";
@@ -53,6 +53,30 @@ export function loadTarget(path: string): Target {
   return { kind: "repo", path: full, instructionFiles: files, instructions };
 }
 
+/** The path with every link followed, as far as it exists. */
+function real(path: string): string {
+  const full = resolve(path);
+  try {
+    return realpathSync(full);
+  } catch {
+    const up = dirname(full);
+    return up === full ? full : join(real(up), basename(full));
+  }
+}
+
+/** Reports of improve lying in a folder itself, going by their own mark: they describe held-out results. */
+function reportsIn(folder: string): Set<string> {
+  const marked = (name: string, mark: RegExp) => isFile(join(folder, name)) && mark.test(textOf(join(folder, name)).slice(0, 2000));
+  const found = new Set<string>();
+  if (marked("report.md", /^# markscheme improve:/)) found.add("report.md");
+  if (marked("pending.json", /"markscheme\.improve-pending\//)) found.add("pending.json");
+  if (marked("report.json", /"markscheme\.improve\//)) {
+    // The candidates and the patch have no mark of their own: they are taken with the report they came with.
+    for (const name of readdirSync(folder)) if (/^(report\.json|candidate(-round-\d+)?\.md|candidate\.patch)$/.test(name)) found.add(name);
+  }
+  return found;
+}
+
 /**
  * Copies the target into `dest`. Links, large files, secret-named files, dependency folders and `exclude` (such as
  * the folder the evals are written to) and any folder holding a heldout.yml are left out.
@@ -62,8 +86,8 @@ export function loadTarget(path: string): Target {
  * not left out whole, or the agents would not see the target: only the files markscheme writes there are.
  */
 export function hidden(dir: string, target: string, names: readonly string[]): string[] {
-  const d = resolve(dir);
-  const t = resolve(target);
+  const d = real(dir);
+  const t = real(target);
   return t === d || t.startsWith(d + sep) ? names.map((n) => join(d, n)) : [d];
 }
 
@@ -72,17 +96,20 @@ export function copyTarget(target: Target, dest: string, exclude: readonly strin
     copyFileSync(target.path, join(dest, basename(target.path)));
     return;
   }
-  const hidden = exclude.map((p) => resolve(p));
+  const hidden = exclude.map(real);
+  const root = real(target.path);
+  const reports = reportsIn(root);
   let files = 0;
   let bytes = 0;
   const walk = (from: string, to: string): void => {
     // A folder of generated evals is never copied: an agent given it would see the held-out cases.
     // Nor a report from improve, which describes held-out results.
-    if (from !== target.path && (isFile(join(from, "heldout.yml")) || isFile(join(from, "candidate.patch")))) return;
+    if (from !== root && (isFile(join(from, "heldout.yml")) || isFile(join(from, "candidate.patch")))) return;
     for (const name of readdirSync(from).sort()) {
       const source = join(from, name);
       // Beside a held-out file, everything markscheme wrote there stays out too.
       if (GENERATED.has(name) && isFile(join(from, "heldout.yml"))) continue;
+      if (from === root && reports.has(name)) continue;
       // Backups that improve made are not part of the target.
       if (/\.bak-\d{4}-\d\d-\d\dT/.test(name)) continue;
       if (name === "heldout.yml" || hidden.some((h) => source === h || source.startsWith(h + sep))) continue;
@@ -98,7 +125,7 @@ export function copyTarget(target: Target, dest: string, exclude: readonly strin
       }
     }
   };
-  walk(target.path, dest);
+  walk(root, dest);
 }
 
 /** Replaces the instruction files in a copy, for a broken variant of the target. */

@@ -143,6 +143,13 @@ describe("choose", () => {
     expect(chooseArm(b, { kind: "sort" }).arm).toBe("ok");
   });
 
+  it("does not say there is nothing to compare with when the other arm fell below the minimum", () => {
+    const c = chooseArm(bench(arm("low", zeros(8), 100), arm("ok", ones(8), 100)), { kind: "sort" });
+    expect(c.arm).toBe("ok");
+    expect(c.reason).not.toContain("nothing to compare");
+    expect(c.reason).toMatch(/ok is the only arm at or above quality 0\.8 .*Below it: low \(0\.00\)/);
+  });
+
   it("does not take an arm for faster because it timed out on the slow case", () => {
     const steady = arm("steady", ones(10), 5000);
     const hang = arm("hang", [0, ...ones(9)], 4000);

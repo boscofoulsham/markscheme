@@ -306,6 +306,7 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
       io.stdout(`${dev.length} dev and ${heldout.length} held-out cases written to ${out}\n`);
       if (target) io.stdout(`${manifest.counts.weaknesses} weaknesses (the target fails them now) and ${manifest.counts.guards} guards (it passes them, and needs its instructions to)\n`);
       explain();
+      if (!heldout.some((c) => c.kind === "refuse")) io.stdout("no held-out case is a refusal, so improve will have nothing held out to test that the target still refuses\n");
       for (const f of manifest.targetFails) io.stdout(`${f.id}: ${f.note}\n`);
       if (manifest.targetFailsHeldout) io.stdout(`${manifest.targetFailsHeldout} held-out cases are also failed by the current target\n`);
       if (!target) io.stdout("with no target there are no instructions to remove: only the lazy answer was tried as a broken version\n");

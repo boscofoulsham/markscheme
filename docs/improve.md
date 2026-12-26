@@ -30,7 +30,7 @@ An agent with read-only tools studies a copy of the target and writes cases. Eac
 - **guard**: the target passes it now, and fails it with no instructions or with the directive lines cut. These catch a change that breaks something.
 - **no difference**: it passes with and without its instructions, so it says nothing about them and is not scored.
 
-A check that most cases share, such as a sign-off or a length limit, is set aside when telling a guard from "no difference", where a case also has checks of its own. Weaknesses and guards are each split between `dev.yml` and `heldout.yml`.
+A check that most cases share, such as a sign-off or a length limit, is set aside when telling a guard from "no difference", where a case also has checks of its own. Weaknesses and guards are each split between `dev.yml` and `heldout.yml`. A refusal is always held out when there is one, and more than half of them when there are several.
 
 Written to `--out`:
 
@@ -72,9 +72,9 @@ Use the same `--runner` as for `write-evals`. `improve` never edits your target:
 
 1. Before any model call it checks that both tests could pass. The checks need at least 7 held-out cases moving the same way at the first look, 8 at the second and 9 at the third. The blind judge needs at least 6 at every look. Each held-out case also needs a statement in `sidecar.json` of what a good answer must do.
 2. **Room to improve.** Only a held-out case the target fails now can move up, so at least that many must be failing. The rates come from the manifest only when it measured the same instructions, kind and path with this runner and these held-out cases; if not, the target is run on the held-out cases first. Short of that it stops, before asking for any change, and says so.
-3. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message. Held-out cases, and failures that quote one of three words or more, are left out. It runs in an empty folder with no tools.
+3. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message. Held-out cases, and failures that quote one of three words or more, are left out. In the `--failures` file, secrets and personal data of known shapes are masked before the proposer sees them, and the report says how many failures changed. Names and street addresses have no shape to know them by and are sent as written, so take those out yourself. A long masked value keeps its first and last two characters. It runs in an empty folder with no tools.
 4. A candidate is refused untested if it copies a dev case into the target, grows past the limit or drops the front matter. It is not judged by its wording or by how its rules are put: that is for you, below. What keeps the test honest is that the proposer is never given a held-out case, its checks, its answers or the judge's reasons.
-5. It must do better on dev, then take two held-out tests on the same runs, current and candidate in turns:
+5. It must do better on dev and break no dev refusal: one that most new tries fail, by the checks or by the question below, where most old tries do not. Either way the held-out set is not looked at. Then it takes two held-out tests on the same runs, current and candidate in turns:
    - **checks**: a paired sign-flip test on per-case pass rates. A case that always passed and now always fails rejects it.
    - **blind judge**: for each case, a fresh session with no tools sees the case, the plain statement and the two answers as A and B, in seeded random order, swapped on each repeat. A sign test over cases; ties count for neither. It is from a different lab than the runner when one is signed in, else `--judge` or the first signed in.
 6. **keep** needs both, and no refusal worse.
@@ -92,7 +92,9 @@ Use the same `--runner` as for `write-evals`. `improve` never edits your target:
 - warnings, such as personal data the candidate brings in
 - refusal answers the judge said do not do what a good answer must
 - held-out cases the judge did not fully judge
-- every held-out case that got worse by either test. The report says that none did only when every case was judged and no refusal answer failed.
+- every held-out case that got worse by either test, and every refusal where the judge preferred the old answer. The report says that none got worse only when all these lists are empty.
+- every dev case that got worse
+- whether no refusal is held out
 - every amount, code and phrase of four or more words that the candidate shares with a held-out check, and that the proposer never saw. It may be a fair guess; you decide.
 - every line of your instructions that was removed or changed
 
@@ -100,13 +102,13 @@ A safety rule reworded to mean less will pass both tests if no case probes it, s
 
 The report folder holds `report.md`, `report.json`, `candidate.patch`, `candidate.md` and every round's `candidate-round-N.md`, written as each round ends. With `--force` on an earlier report folder, nothing there is replaced until the first new candidate is written, and a candidate you edited by hand is kept beside it.
 
-**A usage limit while judging.** The held-out answers are saved in `pending.json` and the run exits 4. Run the same command with `--resume --out <report folder>`. It asks only for the comparisons and refusal questions still missing, under the same look, and then reports. It starts no further round. A limit at any other point keeps the finished rounds only.
+**A usage limit while judging.** The held-out answers are saved in `pending.json` as soon as they are in, and each judge reply as it comes, so Ctrl-C while judging can be resumed too. A usage limit there exits 4. Run the same command with `--resume --out <report folder>`. It asks only for the comparisons and refusal questions still missing, under the same look, and then reports. It starts no further round. A limit at any other point keeps the finished rounds only.
 
 `--apply` puts `candidate.md` in place after a backup, only for a keep, and refuses if the target has changed since the report. A linked target stays a link.
 
 Exit 0 keep or applied, 1 reject, not enough evidence or not applied, 2 usage, 3 no model ran, 4 stopped part way (a usage limit; what finished is saved).
 
-Without a manifest, a `SKILL.md` target with other files beside it is run like a skill. In every case the runner's copy leaves out the suite, reports, backups and the `--failures` file. `--suite` or `--out` may be the skill's own folder; only the files markscheme wrote there are hidden.
+Without a manifest, a `SKILL.md` target with other files beside it is run like a skill. In every case the runner's copy leaves out the suite, reports, backups and the `--failures` file, through linked folders too. A report lying in the folder itself is known by its mark and left out. `--suite` or `--out` may be the skill's own folder; only the files markscheme wrote there are hidden.
 
 What a keep does not tell you:
 - The plain statements and the checks usually have the same author, so the two tests are independent in how they judge, not in what they think is right.
