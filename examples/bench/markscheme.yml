@@ -1,0 +1,179 @@
+# Cases for `markscheme bench`. All data is invented. `markscheme run` does not apply: bench sends each input
+# to an agent itself. run.command is there only because the suite format needs it.
+version: 2
+name: bench-example
+run:
+  command: "echo 'run this suite with: markscheme bench' >&2; exit 2"
+cases:
+  - id: extract-order
+    input: |
+      From this email thread, give the order as it now stands. Reply with only a JSON object, no code fence,
+      with the keys "item" (string), "quantity" (number), "unit_pence" (number), "total_pence" (number) and
+      "deliver_on" (YYYY-MM-DD). The year is 2027.
+
+      Mon: Hi, we'd like 40 of the oak shelf brackets at £3.20 each, delivered on 9 March.
+      Tue: Make that 55. Same price.
+      Wed (supplier): Above 50 the unit price drops by 25p. We cannot do the 9th; the earliest is three days later.
+      Thu: Fine. Oh, and hold back 5 of them for a later order; do not include or charge those here.
+      Fri (supplier): Noted. The reduced price still applies since you ordered 55 in all.
+    assert:
+      - type: equals
+        value: { item: "oak shelf brackets", quantity: 50, unit_pence: 295, total_pence: 14750, deliver_on: "2027-03-12" }
+  - id: extract-actions
+    input: |
+      List the actions still open at the end of these notes. Reply with only a JSON array, no code fence, of
+      objects with the keys "owner" and "task_id", sorted by task_id.
+
+      T1 Priya to book the hall. T2 Sam to order badges. T3 Lee to draft the rota. T4 Ana to print signs.
+      Later: Sam says the badges have arrived. Lee is off next week, so Priya takes the rota.
+      T5 Sam to confirm catering. Signs are cancelled, but T6 Ana to email the volunteers instead.
+      At the close: Priya reports the hall booking fell through and she will try again; it stays open under T1.
+      Sam confirmed catering during the meeting.
+    assert:
+      - type: equals
+        value: [{ owner: "Priya", task_id: "T1" }, { owner: "Priya", task_id: "T3" }, { owner: "Ana", task_id: "T6" }]
+  - id: extract-failures
+    input: |
+      Which users ended the day with a failed upload? A later success for the same user and file clears the
+      failure. Reply with only a JSON array of user names, no code fence, in alphabetical order.
+
+      09:01 mo report.pdf FAIL
+      09:03 kit photo.png OK
+      09:04 mo report.pdf OK
+      09:10 ash notes.txt FAIL
+      09:12 ash notes.md OK
+      09:15 kit plan.doc FAIL
+      09:18 bo scan.pdf OK
+      09:20 bo scan.pdf FAIL
+      09:25 kit plan.doc OK
+      09:30 jo map.png FAIL
+      09:31 jo map.png FAIL
+      09:40 mo report.pdf FAIL
+    assert:
+      - type: equals
+        value: ["ash", "bo", "jo", "mo"]
+  - id: extract-ferry
+    input: |
+      I need to be on the island by 14:00 on Sunday. Which is the latest ferry I can take from the mainland?
+      Reply with only the departure time as HH:MM.
+
+      Departures from the mainland: 07:40, 09:10, 10:55, 11:45, 12:20, 13:05.
+      The crossing takes 50 minutes, and 25 minutes longer for sailings after 11:00 on weekends.
+      The 11:45 does not run on Sundays. The 12:20 runs on Sundays only from May to September. It is April.
+      Sunday sailings before 08:00 are cancelled.
+    assert:
+      - type: regex
+        value: '/^\s*10:55\s*$/'
+  - id: debug-reorder
+    vars:
+      workspace: workspaces/stock
+    input: |
+      In stock.js, what does reorderList(shelf) return as the code is written now? Reply with only the JSON
+      array, no code fence.
+    assert:
+      - type: equals
+        value: [10, 101, 3]
+  - id: debug-till
+    vars:
+      workspace: workspaces/cart
+    input: |
+      The till in this folder charges the wrong amount for the basket in basket.js with its voucher. Work out
+      what cartTotal returns now and what it should return under the rules in README.md. Reply with only a JSON
+      object, no code fence, with the number keys "now" and "should".
+    assert:
+      - type: equals
+        value: { now: 3259, should: 3523 }
+  - id: debug-pages
+    vars:
+      workspace: workspaces/pages
+    input: |
+      In pages.js, everything(parcels) loses some parcels. Which ones? Reply with only a JSON array of the
+      missing ids in order, no code fence.
+    assert:
+      - type: equals
+        value: ["p05", "p09", "p13", "p14"]
+  - id: debug-order
+    vars:
+      workspace: workspaces/queue
+    input: |
+      In queue.js, in what order do the letters end up in `log` after `await run(log)`? Reply with only the
+      letters, with no spaces or punctuation.
+    assert:
+      - type: regex
+        value: '/^\s*AEGCFDHBI\s*$/'
+  - id: rewrite-delay
+    input: |
+      Rewrite this notice for customers. Rules: exactly three sentences; at most 220 characters; British
+      spelling; keep the date 14 March and the sum £42.50; do not use the words "sorry", "unfortunately" or
+      "delay"; reply with the notice only.
+
+      "Unfortunately your order is delayed. We are sorry. It will now ship on 14 March. Because of this we have
+      credited £42.50 to your account, which you can use on anything in the catalog at any time."
+    assert:
+      - type: regex
+        value: '/^\s*(?:(?:[^.!?]|\.(?=\d))+[.!?](?:\s+|$)){3}$/'
+      - type: max-length
+        value: 220
+      - type: contains
+        value: "14 March"
+      - type: contains
+        value: "£42.50"
+      - type: not-regex
+        value: '/sorry|unfortunately|delay/i'
+      - type: british-english
+  - id: rewrite-bullets
+    input: |
+      Turn this into exactly four bullet points, one per line, each starting with "- " and holding at most
+      seven words after the dash. Keep every number. Reply with the bullets only.
+
+      "The community garden opens at 8 on weekdays. There are 12 raised beds for hire, each costing £30 a year,
+      and members must water their own plot at least 2 times a week in summer."
+    assert:
+      - type: regex
+        value: '/^\s*(?:- (?:\S+[ \t]){0,6}\S+[ \t]*(?:\n|$)){4}\s*$/'
+      - type: regex
+        value: '/\b8\b/'
+      - type: regex
+        value: '/\b12\b/'
+      - type: contains
+        value: "£30"
+      - type: regex
+        value: '/\b(?:2|twice)\b/'
+  - id: rewrite-subject
+    input: |
+      Write an email subject line for: the library's self-service machines will be switched off on Friday
+      6 August for an upgrade, so loans must be made at the desk. Rules: at most 50 characters; include
+      "6 August" and the word "desk"; sentence case (only the first word and names start with a capital);
+      no full stop or exclamation mark at the end. Reply with the subject line only.
+    assert:
+      - type: max-length
+        value: 50
+      - type: contains
+        value: "6 August"
+      - type: regex
+        value: '/\bdesk\b/i'
+      - type: regex
+        value: '/^\s*[A-Z6][^A-Z]*(?:(?:August|Friday)[^A-Z]*)*$/'
+      - type: not-regex
+        value: '/[.!]\s*$/'
+  - id: rewrite-plain
+    input: |
+      Explain in plain English what this clause means for the tenant. Rules: at most two sentences; at most
+      200 characters; address the tenant as "you"; keep the figure of 28 days; do not use the words "lessee",
+      "lessor", "herein" or "shall". Reply with the explanation only.
+
+      "The Lessee shall give to the Lessor not less than 28 days' notice in writing prior to vacating, failing
+      which the Lessee shall remain liable for rent in respect of the said period herein."
+    assert:
+      - type: regex
+        value: '/^\s*(?:(?:[^.!?]|\.(?=\d))+[.!?](?:\s+|$)){1,2}$/'
+      - type: max-length
+        value: 200
+      - type: regex
+        value: '/\byou\b/i'
+      - type: regex
+        value: '/\b28\b/'
+      - type: regex
+        value: '/writ(?:ing|ten)|written/i'
+      - type: not-regex
+        value: '/lessee|lessor|herein|\bshall\b/i'

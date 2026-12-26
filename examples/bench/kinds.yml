@@ -1,0 +1,13 @@
+# Case id to job kind. A sidecar, so the suite format does not change.
+extract-order: extract
+extract-actions: extract
+extract-failures: extract
+extract-ferry: extract
+debug-reorder: debug
+debug-till: debug
+debug-pages: debug
+debug-order: debug
+rewrite-delay: rewrite
+rewrite-bullets: rewrite
+rewrite-subject: rewrite
+rewrite-plain: rewrite

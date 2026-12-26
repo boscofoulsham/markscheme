@@ -1,0 +1,16 @@
+# Arms for the example suite. An app that is not signed in is reported as skipped, never scored.
+# token_weight (optional) is your own figure for how much usage one token of an arm costs compared with the
+# others; when every tied arm has one, `choose` uses it to find the cheaper arm. None is given here.
+arms:
+  # Three models through one app.
+  - { id: opus, adapter: claude, model: claude-opus-5-6 }
+  - { id: sonnet, adapter: claude, model: claude-sonnet-5-6 }
+  - { id: haiku, adapter: claude, model: claude-haiku-5-5 }
+  # One model at two effort levels.
+  - { id: sonnet-low, adapter: claude, model: claude-sonnet-5-6, effort: low }
+  - { id: sonnet-high, adapter: claude, model: claude-sonnet-5-6, effort: high }
+  # A skill against no skill: compare with "haiku".
+  - { id: haiku-skill, adapter: claude, model: claude-haiku-5-5, skill: skills/check-the-answer }
+  # Other labs. The Gemini arm uses the app's default model.
+  - { id: astra, adapter: codex, model: gpt-6.3-astra }
+  - { id: gemini, adapter: gemini }
