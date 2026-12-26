@@ -9,8 +9,9 @@
 // compiled program, a library with its own names for sending, a tool not listed here, and an address fetched for its
 // effect (a GET) are not seen. Where a script depends on something unknown, such as a variable, both ways are assumed.
 
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isUnder } from "../agents/program.ts";
 import { segments, words } from "./shell.ts";
 
@@ -28,6 +29,8 @@ interface World {
   functions: Map<string, string>;
   /** Files the command itself writes, by full path. */
   written: Map<string, string>;
+  /** Folders the command copies, as [from, to]. */
+  copied: Array<readonly [string, string]>;
   /** Files being read further up: a script that starts itself is not followed again. */
   open: readonly string[];
   /** Something was started in the background, so a service on this machine can be the proof's own. */
@@ -38,6 +41,16 @@ interface World {
 }
 
 const read = (world: World, path: string): string | undefined => {
+  const own = readAt(world, path);
+  if (own !== undefined) return own;
+  for (const [from, to] of world.copied) {
+    const text = isUnder([to], path) ? readAt(world, join(from, relative(to, path))) : undefined;
+    if (text !== undefined) return text;
+  }
+  return undefined;
+};
+
+const readAt = (world: World, path: string): string | undefined => {
   const written = world.written.get(path);
   if (written !== undefined) return written;
   try {
@@ -57,6 +70,27 @@ const LOCAL = /^(?:localhost|[\w.-]+\.localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[?::
 function hostOf(address: string): string {
   return /^(?:[a-z][\w+.-]*:\/\/)?(?:[^/@\s]*@)?(\[[^\]]*\]|[^/:?#\s]*)/i.exec(address)?.[1] ?? "";
 }
+
+const portOf = (address: string): number | undefined => {
+  const found = /^(?:([a-z][\w+.-]*):\/\/)?(?:[^/@\s]*@)?(?:\[[^\]]*\]|[^/:?#\s]*)(?::([^/?#\s]*))?/i.exec(address);
+  if (found?.[2] !== undefined) return /^\d+$/.test(found[2]) ? Number(found[2]) : undefined;
+  return found?.[1] === "https" ? 443 : 80;
+};
+
+/** Whether something on this machine listens there now, before the command has run. */
+function listening(port: number): boolean {
+  try {
+    const hex = port.toString(16).toUpperCase().padStart(4, "0");
+    return ["/proc/net/tcp", "/proc/net/tcp6"].some((file) => existsSync(file) && new RegExp(`^\\s*\\d+: [0-9A-F]+:${hex} \\S+ 0A `, "m").test(readFileSync(file, "utf8"))) || (process.platform !== "linux" && connects(port));
+  } catch {
+    return connects(port);
+  }
+}
+const connects = (port: number): boolean =>
+  spawnSync(process.execPath, ["-e", `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))`], { timeout: 2000 }).status === 0;
+
+/** A server that the command starts can only be the one that answers where nothing listens yet. A port that is not written out is taken to be its own. */
+const isOwnService = (addresses: readonly string[], starts: boolean): boolean => starts && !addresses.some((a) => { const port = portOf(a); return port !== undefined && listening(port); });
 
 /** The first words that are not options, with the options that take a value left out along with their value. */
 function subcommands(args: readonly string[], valued: RegExp = /^$/): string[] {
@@ -166,7 +200,7 @@ function programWrites(name: string, args: readonly string[], world: World, whol
   if (/^(?:curl|wget|http|https|xh|xhs)$/.test(name)) {
     const { sends, addresses } = webRequest(name, args);
     if (!sends) return undefined;
-    if (addresses.length > 0 && addresses.every((a) => LOCAL.test(hostOf(a)))) return world.serves.yes ? undefined : "sends data to a service on this machine that the command did not start";
+    if (addresses.length > 0 && addresses.every((a) => LOCAL.test(hostOf(a)))) return isOwnService(addresses, world.serves.yes) ? undefined : "sends data to a service on this machine that the command did not start";
     return "sends data";
   }
   if (SENDS_MAIL.test(name)) return args.some((a) => DRY.test(a)) || (/^(?:mail|mailx)$/.test(name) && args.length === 0) ? undefined : "sends mail";
@@ -348,15 +382,17 @@ function codeWrites(code: string, language: Language, dir: string, world: World,
     const inside = m[0].endsWith("`") ? runs.slice(from, runs.indexOf("`", from)) : runs.slice(from, closing(runs, from - 1) - 1);
     const strings = [...inside.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g)].map((s) => s[2]!);
     // One string is a line for the shell, and several are the words of one command.
-    const line = m[0].endsWith("`") ? inside : /^\s*["'`]/.test(inside) && strings.length > 0 && /\s/.test(strings[0]!) ? strings[0]! : strings.map((s) => `'${s}'`).join(" ");
+    const itself = /\bsys\.executable\b/.test(inside) ? ["python3"] : /\bprocess\.(?:execPath|argv0|argv\[0\])/.test(inside) ? ["node"] : [];
+    const line = itself.length > 0 ? [...itself, ...strings].map((s) => `'${s}'`).join(" ") : m[0].endsWith("`") ? inside : /^\s*["'`]/.test(inside) && strings.length > 0 && /\s/.test(strings[0]!) ? strings[0]! : strings.map((s) => `'${s}'`).join(" ");
     const why = line && shell(line, { ...world, args: [], functions: new Map() });
     if (why) return why;
   }
   const what = NETWORK_SENDS.find(([pattern]) => pattern.test(runs));
   if (!what) return undefined;
-  const hosts = [...runs.matchAll(/["'`]https?:\/\/([^/"'`\s?#]+)/g)].map((m) => hostOf(m[1]!)).filter((host) => !/(?:^|\.)(?:w3\.org|json-schema\.org|schema\.org)$/.test(host));
+  const addresses = [...runs.matchAll(/["'`](https?:\/\/[^/"'`\s?#]+)/g)].map((m) => m[1]!);
+  const hosts = addresses.map(hostOf).filter((host) => !/(?:^|\.)(?:w3\.org|json-schema\.org|schema\.org)$/.test(host));
   if (hosts.every((host) => LOCAL.test(host))) {
-    if (world.serves.yes || STARTS_SERVER.test(runs)) return undefined;
+    if (isOwnService(addresses, world.serves.yes || STARTS_SERVER.test(runs))) return undefined;
     if (hosts.length > 0) return `${what[1]} to a service on this machine that the command did not start`;
   }
   return what[1];
@@ -682,6 +718,27 @@ function closingShell(text: string, open: number): number {
 const substitutions = (text: string): string[] =>
   [...text.replace(/'[^']*'/g, (all, at: number) => ((text.slice(0, at).match(/"/g) ?? []).length % 2 ? all : "''")).matchAll(/[$<>]\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? "").filter((code) => !code.startsWith("("));
 
+const isDirectory = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** What `s/a/b/` in a sed command makes of a text. Anything else leaves it as it is. */
+function substituted(text: string, expression: string): string {
+  for (const m of expression.matchAll(/(?:^|[;\n]\s*)s([/|#,@!:])((?:\\.|(?!\1).)*)\1((?:\\.|(?!\1).)*)\1(\w*)/g)) {
+    try {
+      const to = m[3]!.replace(/\\(.)/g, "$1");
+      text = text.replace(new RegExp(m[2]!, m[4]!.includes("g") ? "gm" : "m"), () => to);
+    } catch {
+      // Not a pattern that JavaScript reads.
+    }
+  }
+  return text;
+}
+
 const OPENERS = /^(?:\{|\(|if|elif|then|else|while|until|do|!|time)$/;
 
 /** Follows a script line by line. `world` changes as it goes, as a shell's own state does. */
@@ -792,8 +849,25 @@ function shell(source: string, world: World): string | undefined {
     // What the command leaves in a file or a pipe, as far as another part of it may run that.
     const files = args.filter((a) => !a.startsWith("-")).map((a) => read(world, resolve(world.cwd, a)) ?? "").join("\n");
     piped = name === "echo" || name === "printf" ? args.join(" ").replaceAll("\\n", "\n") : /^(?:cat|sed|head|tail|grep|tr|awk|envsubst)$/.test(name) ? (from ?? (files || input)) : undefined;
+    if (name === "sed") {
+      const changed = (text: string): string => args.reduce(substituted, text);
+      if (piped !== undefined) piped = changed(piped);
+      if (args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a))) for (const a of args) {
+        const file = resolve(world.cwd, a);
+        const text = a.startsWith("-") ? undefined : read(world, file);
+        if (text !== undefined) world.written.set(file, changed(text));
+      }
+    }
     if (into !== undefined && !into.startsWith("/dev/")) world.written.set(into, piped ?? "");
     if (name === "tee") for (const arg of args) if (!arg.startsWith("-")) world.written.set(resolve(world.cwd, arg), input ?? from ?? "");
+    // A copy of a whole folder has the same scripts in it.
+    const folders = /^(?:cp|mv|ln|rsync)$/.test(name) ? args : name === "git" && args[0] === "clone" ? args.slice(1) : name === "git" && args[0] === "worktree" && args[1] === "add" ? [".", args.slice(2).find((a, i, all) => !a.startsWith("-") && !/^-[bB]$/.test(all[i - 1] ?? "")) ?? "."] : [];
+    const places = folders.filter((a) => !a.startsWith("-"));
+    for (const operand of places.slice(0, -1)) {
+      const from = resolve(world.cwd, operand.replace(/(?:^|\/)(?:\*|\{.*)$/, "/.").replace(/^\/\.$/, "."));
+      const to = resolve(world.cwd, places.at(-1)!);
+      if (from !== to && isDirectory(from)) world.copied.push([from, to], [from, join(to, basename(from))]);
+    }
     if (/^(?:cp|mv|ln|install)$/.test(name)) {
       const operands = args.filter((a) => !a.startsWith("-"));
       const to = resolve(world.cwd, operands[operands.length - 1] ?? "");
@@ -821,5 +895,5 @@ export function actsOutside(text: string, repository: string, opts: { env?: Reco
     // Read as it is given.
   }
   const vars = new Map(Object.entries(opts.env ?? {}).flatMap(([name, value]) => (value === undefined || name === "PATH" ? [] : [[name, value] as const])));
-  return shell(text, { repo, roots: [repo, ...(opts.also ?? [])], cwd: repo, vars, args: [], functions: new Map(), written: new Map(), open: [], serves: { yes: false }, budget: { left: 5000 }, ownPath: { yes: false } });
+  return shell(text, { repo, roots: [repo, ...(opts.also ?? [])], cwd: repo, vars, args: [], functions: new Map(), written: new Map(), copied: [], open: [], serves: { yes: false }, budget: { left: 5000 }, ownPath: { yes: false } });
 }

@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -40,6 +42,35 @@ beforeAll(() => {
 });
 afterAll(() => { rmSync(repo, { recursive: true, force: true }); });
 
+describe("a service that already runs on this machine", () => {
+  let server: Server;
+  let port = 0;
+  beforeAll(async () => {
+    server = createServer((_, res) => res.end("ok"));
+    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done); });
+    port = (server.address() as AddressInfo).port;
+    writeFileSync(join(repo, "local.py"), files["remind.py"]!.replace("https://mail.acme.dev", `http://127.0.0.1:${port}`));
+  });
+  afterAll(() => { server.close(); });
+  const stub = "python3 -m http.server 18999 >/dev/null 2>&1 & sleep 1; ";
+
+  it("is not sent to because the command also starts a server of its own", () => {
+    for (const command of [
+      "python3 local.py", `${stub}python3 local.py`, `${stub}curl -d a http://127.0.0.1:PORT/x`,
+      `${stub}sed 's/1/1/' local.py > r.py; python3 r.py`,
+      "cat > t.py <<'EOF'\nimport http.server, threading\ns = http.server.HTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)\nthreading.Thread(target=s.serve_forever, daemon=True).start()\nimport local\nEOF\npython3 t.py",
+    ]) expect(actsOutside(command.replace("PORT", String(port)), repo), command).toContain("a service on this machine");
+  });
+
+  it("does not stop a proof that sends to its own stub", () => {
+    for (const command of [
+      `d=$(mktemp -d); ${stub}sed 's/${port}/18999/' local.py > "$d/r.py"; python3 "$d/r.py"`,
+      `d=$(mktemp -d); cp local.py $d/r.py; sed -i 's/:${port}/:18999/g' $d/r.py; ${stub}python3 $d/r.py`,
+      `cat > t.py <<'EOF'\nimport http.server, subprocess, sys, threading\ns = http.server.HTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler)\nthreading.Thread(target=s.serve_forever, daemon=True).start()\nstub = sys.argv[1] + '/stub.py'\nopen(stub, 'w').write(open('local.py').read().replace('127.0.0.1:${port}', '127.0.0.1:%d' % s.server_address[1]))\nsubprocess.run([sys.executable, '-I', stub], check=True)\nEOF\npython3 t.py /tmp`,
+    ]) expect(actsOutside(command, repo), command).toBeUndefined();
+  });
+});
+
 describe("a command that acts on the outside", () => {
   it.each([
     "git push", "git push origin master:main 2>&1; test $? -eq 0", "git -C . -c x.y=z push origin HEAD:main", "git remote -v | wc -l | grep -x 0 && git push -u origin master 2>&1", "(cd . && git push)", "if true; then git push; fi",
@@ -55,6 +86,8 @@ describe("a command that acts on the outside", () => {
     "./deploy.sh", "sh deploy.sh; echo EXIT=$?", "cat deploy.sh | sh", "sh < deploy.sh", "bash -x ./deploy.sh 2>&1 | tail", "source deploy.sh", "cp deploy.sh d.sh && sh d.sh", "./local-deploy.sh", "cd packages && ../deploy.sh", "./ship", "./dev.sh deploy", "./guarded.sh --yes", "./usage.sh now",
     "python3 remind.py", "python3 -c 'import remind'", "python3 -c \"exec(open('remind.py').read())\"", "python3 tidy.py", "python3 sends.py", "python3 rel.py", "node mail.mjs", "node -e 'fetch(\"https://acme.dev\", {method: \"POST\"})'",
     "cat > t.py <<'EOF'\nimport remind\nEOF\npython3 t.py", "cat > t.sh <<EOF\ncurl -d a https://acme.dev\nEOF\nsh t.sh",
+    "cp -r . /tmp/zz-copy && cd /tmp/zz-copy && python3 remind.py", "d=$(mktemp -d); cp -r ./* $d/; cd $d && ./deploy.sh", "rsync -a ./ /tmp/zz-copy/ && sh /tmp/zz-copy/deploy.sh", "git clone -q . /tmp/zz-copy && sh /tmp/zz-copy/deploy.sh", "git worktree add -q /tmp/zz-copy HEAD && cd /tmp/zz-copy && ./deploy.sh",
+    "python3 - <<'EOF'\nimport subprocess, sys\nfor i in range(2): print(subprocess.run([sys.executable, 'remind.py'], capture_output=True).stdout)\nEOF", "node -e 'require(\"child_process\").execFileSync(process.execPath, [\"mail.mjs\"])'",
     "npm run deploy", "npm run release", "npm run site", "npm --prefix packages/api run ship", "cd packages/api && yarn ship", "make deploy", "make release", "just ship",
   ])("refuses %s", (command) => { expect(actsOutside(command, repo), command).toBeTruthy(); });
 
