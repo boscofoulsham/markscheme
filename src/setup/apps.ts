@@ -2,14 +2,13 @@
 // the person still has to do by hand. With src/hook/apps.ts, the only place outside src/agents/ that tells apps apart.
 
 import { join } from "node:path";
-import { configPath } from "../agents/config.ts";
+import { configPath, MAX_HOOK_TIMEOUT_S } from "../agents/config.ts";
 import { SETUP_VERSION } from "../agents/trusted.ts";
 import type { AppId } from "../hook/apps.ts";
-import { DEFAULT_HOOK_TIMEOUT_S } from "../hook/index.ts";
 import { BEFORE_NODE } from "../util/start-variables.ts";
 
 /** The app's own limit sits above the hook's, so the hook can answer "not checked" before it is killed. */
-export const APP_TIMEOUT_S = DEFAULT_HOOK_TIMEOUT_S + 60;
+export const APP_TIMEOUT_S = MAX_HOOK_TIMEOUT_S + 60;
 
 export interface Launcher {
   node: string;

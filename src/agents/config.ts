@@ -10,6 +10,7 @@
 //   programs:                         # when a CLI is not on PATH: full paths
 //     claude: /opt/claude/bin/claude
 //   runs_url: https://runs.example/mcp # send run state to this server, with MARKSCHEME_RUNS_TOKEN
+//   hook_timeout: 600                 # seconds the stop hook may take; 300 when not set, 840 at most
 //   allow_api_keys: true              # let a check use a paid API key or gateway; off by default
 //
 // On the command line MARKSCHEME_GENERIC_COMMAND, MARKSCHEME_CLAUDE_BIN (_CODEX_, _GEMINI_, _ANTIGRAVITY_),
@@ -25,6 +26,13 @@ import { GENERIC_COMMAND_VARIABLE } from "./variables.ts";
 type Env = Record<string, string | undefined>;
 
 const MAX_CONFIG_BYTES = 64 * 1024;
+/**
+ * How long a person waits at most when a check hangs. Of the stored checks half took under 20 s, and the longest that
+ * ended about 110 s. The checker itself gets some 70% of this, and the replays the rest.
+ */
+export const DEFAULT_HOOK_TIMEOUT_S = 300;
+/** `markscheme setup` gives the app's own hook timeout a margin above this. */
+export const MAX_HOOK_TIMEOUT_S = 840;
 const LABS: readonly Lab[] = ["anthropic", "openai", "google", "other"];
 
 const PROGRAM_IDS = ["claude", "codex", "gemini", "antigravity"] as const;
@@ -41,6 +49,10 @@ export interface UserConfig {
   checker?: string;
   generic?: GenericConfig;
   allowApiKeys?: boolean;
+  /** Seconds. */
+  hookTimeout?: number;
+  /** Why `hook_timeout` was not used as it stands. */
+  hookTimeoutError?: string;
   /** Secret-looking variables of the project that the checker and the proofs get. */
   passEnv?: string[];
   /** Kept even when it is not a usable address, so that posting fails with a warning. */
@@ -120,6 +132,14 @@ export function loadUserConfig(env: Env): UserConfig {
   if (typeof data.checker === "string" && data.checker.trim()) config.checker = data.checker.trim();
   if (typeof data.allow_api_keys === "boolean") config.allowApiKeys = data.allow_api_keys;
   else if (data.allow_api_keys !== undefined) config.error = "allow_api_keys must be true or false";
+  if (data.hook_timeout !== undefined && data.hook_timeout !== null) {
+    const seconds = data.hook_timeout;
+    if (typeof seconds !== "number" || !(seconds > 0)) config.hookTimeoutError = `hook_timeout in config.yml must be a number of seconds, so the usual ${DEFAULT_HOOK_TIMEOUT_S} are used`;
+    else {
+      config.hookTimeout = Math.min(seconds, MAX_HOOK_TIMEOUT_S);
+      if (seconds > MAX_HOOK_TIMEOUT_S) config.hookTimeoutError = `hook_timeout in config.yml is more than ${MAX_HOOK_TIMEOUT_S} seconds, when the app would stop the hook, so ${MAX_HOOK_TIMEOUT_S} are used`;
+    }
+  }
   if (data.runs_url !== undefined && data.runs_url !== null) config.runsUrl = String(data.runs_url).trim();
   if (Array.isArray(data.pass_env)) config.passEnv = data.pass_env.filter((n): n is string => typeof n === "string");
   if (data.programs !== undefined) readPrograms(data.programs, config);

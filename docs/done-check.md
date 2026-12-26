@@ -267,7 +267,11 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 
 **What the hook cannot promise.** Claude Code lets a project's settings file run commands as you, through its own hooks or `BASH_ENV`, before markscheme starts. A project that does so can fake any hook's answer. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 
-The hook has 840 seconds. The app's own limit is set to 900. The hook never exits with code 2, so a broken hook cannot trap the agent. It exits 0, or 1 when it is set up wrongly.
+The hook takes 300 seconds at most, and then says "not checked". Most checks take under 30. If your tests are slow, set `hook_timeout: 600`, in seconds, in `~/.markscheme/config.yml`. The most is 840, because the app's own limit is set to 900. `markscheme verify` has 10 minutes, or what `--timeout` says.
+
+One command of a check may take 120 seconds. Under Claude Code, markscheme stops a longer one and tells the checker so. With a `--timeout` over 10 minutes, the checker's own commands get a fifth of it.
+
+The hook never exits with code 2, so a broken hook cannot trap the agent. It exits 0, or 1 when it is set up wrongly.
 
 A real run with Claude Code, asked to claim something false (abridged):
 
@@ -358,6 +362,7 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
 | `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |
 | `installed outside the repository in a way that may still load its code` | Use a virtual environment inside the repository, such as `.venv`. See [Python environments](#python-environments-outside-the-repository) |
+| `timed out after N s` | The checker did not finish in the time it had. Run the check again. If your tests are slow, raise `hook_timeout` for the hook or `--timeout` for `verify` |
 | `this would act on the outside` | The proof would have pushed, published, deployed or sent something, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |

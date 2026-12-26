@@ -7,18 +7,18 @@
 // state can. Claims made by subagents are not checked until the main agent repeats them.
 
 import { parseArgs } from "node:util";
+import { DEFAULT_HOOK_TIMEOUT_S, loadUserConfig } from "../agents/config.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { APPS, APP_IDS, type AppAdapter, type AppId } from "./apps.ts";
 import { decide, type Governor, type HookDeps } from "./core.ts";
 
 export type { Governor, GovernorState, HookDeps, CheckOptions } from "./core.ts";
 
-/** Seconds. `markscheme setup` gives the app's own hook timeout a margin above this. */
-export const DEFAULT_HOOK_TIMEOUT_S = 840;
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
 
 const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>] [--runs-url <url>] [--setup <n>]
 Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
+  --timeout <s>     the most it may take; the default is hook_timeout: in that config.yml, else ${DEFAULT_HOOK_TIMEOUT_S}
   --home <dir>      markscheme's own folder; the default is .markscheme in your account's home folder
   --checker <name>  who checks, such as claude or codex:<model>; the default is checker: in that folder's config.yml
   --runs-url <url>  send run state to this server; the default is runs_url: in that config.yml, else files in that folder
@@ -97,7 +97,10 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
     const governor = options.governor ?? (await options.loadGovernor?.(env));
     const notes = [setupNote(values.setup, app.id), ignoredNote(ignored)].filter((note) => note !== undefined);
     if (io.env === process.env) useEnvironment(env);
-    const seconds = Number(values.timeout ?? DEFAULT_HOOK_TIMEOUT_S);
+    const { hookTimeout = DEFAULT_HOOK_TIMEOUT_S, hookTimeoutError } = loadUserConfig(env);
+    if (hookTimeoutError && values.timeout === undefined) notes.push(hookTimeoutError);
+    const given = Number(values.timeout);
+    const seconds = given > 0 && Number.isFinite(given) ? given : hookTimeout;
     const raw: unknown = JSON.parse(await (options.readInput ?? readStdin)());
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("hook input was not a JSON object");
     const answer = await decide({
@@ -108,7 +111,7 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       cwd: io.cwd,
       warnings: notes,
       ...(options.signal ? { signal: options.signal } : {}),
-      budgetMs: Math.round((Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_HOOK_TIMEOUT_S) * 1000),
+      budgetMs: Math.round(seconds * 1000),
       deps: { ...defaultDeps(env), ...(governor ? { governor } : {}), ...options.deps },
     });
     io.stdout(`${JSON.stringify(app.render(answer))}\n`);

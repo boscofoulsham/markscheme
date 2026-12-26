@@ -226,6 +226,21 @@ describe("stop hook", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("waits 5 minutes at most, or what config.yml or the command says, and stays under the app's own limit", async () => {
+    const budget = async (config: string | undefined, args?: string[]) => {
+      mkdirSync(join(home, ".markscheme"), { recursive: true });
+      writeFileSync(join(home, ".markscheme", "config.yml"), config ?? "");
+      const fake = new Fake();
+      const { out } = await hook(fake, "All tests pass.", { raw: { session_id: `t${config}${args}` }, ...(args ? { args } : {}) });
+      return { seconds: Math.round(fake.calls[0]!.opts.timeoutMs! / 950), said: out.systemMessage ?? "" };
+    };
+    expect(await budget(undefined)).toMatchObject({ seconds: 300 });
+    expect(await budget("hook_timeout: 600\n")).toMatchObject({ seconds: 600 });
+    expect(await budget("hook_timeout: 600\n", ["--timeout", "45"])).toMatchObject({ seconds: 45 });
+    expect(await budget("hook_timeout: 4000\n")).toEqual({ seconds: 840, said: expect.stringContaining("840") });
+    expect(await budget("hook_timeout: soon\n")).toEqual({ seconds: 300, said: expect.stringContaining("hook_timeout") });
+  });
+
   it("never exits 2, on bad input or a bad command line", async () => {
     const io = { stdout: () => {}, stderr: () => {}, env: { HOME: home }, cwd: repo };
     expect(await runHook(["stop", "--app", "claude", "--home", home], io, { readInput: async () => "not json" })).toBe(0);

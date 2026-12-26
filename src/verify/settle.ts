@@ -13,7 +13,7 @@ import { redactTyped, secretValues } from "../secrets.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { parseFindings, type ParsedFindings, type Standing, type TaskFinding } from "./brief.ts";
 import { namesIn, projectEnvironment, standIn, takesAway, withheldNote } from "./environment.ts";
-import { noWeb, whyRefused } from "./guard.ts";
+import { DEFAULT_PROOF_TIMEOUT_MS, noWeb, whyRefused } from "./guard.ts";
 import { actsOutside } from "./outside.ts";
 import { fakeProofReason, judgeReplay, outputContains, runCommand, type CommandOutcome } from "./replay.ts";
 import { LOG_FILE, SESSION_LOG, withoutTyped } from "./session-log.ts";
@@ -23,7 +23,6 @@ import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from 
 type Env = Record<string, string | undefined>;
 
 export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
-export const DEFAULT_PROOF_TIMEOUT_MS = 120_000;
 /** Starts a warning that means a proof could not be run for a reason of this machine's, so nothing is worth storing. */
 export const REPLAY_TROUBLE = "replay incomplete";
 export const TASK_CLAIM = "The task as stated is done";

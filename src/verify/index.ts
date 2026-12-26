@@ -22,7 +22,7 @@ import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
-import { shellGuard } from "./guard.ts";
+import { DEFAULT_PROOF_TIMEOUT_MS, shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
 import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
@@ -339,7 +339,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     delete env[SESSION_LOG];
     if (opts.sessionLog !== undefined) env[SESSION_LOG] = join(root, LOG_FILE);
     const bash = findBinary("bash", opts.env, pathSpellings(repo));
-    const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), bash);
+    const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), bash, Math.max(DEFAULT_PROOF_TIMEOUT_MS, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 5));
     /** The copy for a checker, with the session log beside it. */
     const copyForChecker = async (): Promise<RepoCopy> => {
       const copy = await copyRepo(repo, { root, signal: abort.signal });
