@@ -1,8 +1,8 @@
 # Changelog
 
-Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`: the `v2` tag moves to each v2 release, and `v1` stays where it is.
+Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v3`: the `v3` tag moves to each v3 release. `v1` and `v2` stay where they are, so a workflow that names them does not change.
 
-## Unreleased (3.0.0)
+## 3.0.0 (27 December 2026)
 
 For agents that say "done" when it isn't. v1 and v2 configs, commands and results formats do not change, with one change in behaviour:
 
@@ -20,7 +20,7 @@ New in this version:
   - Run live with Claude only. Codex, Antigravity and Gemini are **not run live**.
   - `markscheme setup`, an MCP server (`markscheme mcp`) and a stop hook.
   - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against commonplace's own stand-in server, not a deployed one.
-  - A check cannot push or deploy: proofs run behind a network wall on Linux, and Docker is out of reach unless you allow it. The Mac wall is **not run live**.
+  - A check cannot push or deploy: on Linux its commands run behind a wall, see only their own programs and cannot reach Docker. The Mac wall is **not run live**.
   - A benchmark of seeded false and true handbacks in `evals/done-check`.
 - **Loop governor** (`markscheme loop`, `loop_check`, see [docs/loop-governor.md](docs/loop-governor.md))
   - Answers continue, diagnose, redesign or stop, and refuses further rounds until a diagnosis is recorded.

@@ -12,7 +12,7 @@
 - **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report. Version 2.1 adds synthetic test inputs, memory checks for stale facts and leaked personal data, model-assisted grouping of failures, and an optional GitHub Pages report.
 - **What it costs to try:** nothing for the evals. Their quick start runs on your machine with no account and no API key. The done check spends some usage on a subscription you already have.
 
-**Status:** v2.1.1 is released, December 2026. The v3 done check and loop governor are unreleased. **Built by Bosco Foulsham.**
+**Status:** v3.0.0 is released, December 2026. The done check, the loop governor and automatic improvement are new in it. **Built by Bosco Foulsham.**
 
 The score badge above comes from this repository grading itself: [`evals/self`](evals/self/markscheme.yml) runs the real CLI on the bundled examples and checks the output, on every push to the default branch.
 

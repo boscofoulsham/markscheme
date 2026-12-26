@@ -1,19 +1,18 @@
 # Where v3 stands
 
-Updated 26 December 2026, 22:00 UTC. Branch `claude/gifted-ride-cko3no`. `main` is still v2.1.1.
+Updated 26 December 2026, 23:55 UTC. Branch `claude/gifted-ride-cko3no`. `main` is still v2.1.1.
 
 ## State
 
 - All five parts are built. The design, and why it changed after reviews, is in [docs/V3.md](docs/V3.md).
 - The comparison tool passed its last fresh review with nothing high or medium.
 - `improve` had five medium faults in its last fresh review. They are fixed (9170162) and not reviewed again.
-- Being built: how the stop hook reads the session log, and which questions it checks. The design is the last section of V3.md.
-- Being reviewed: the network wall round proofs (90ea7e2).
+- The hook work and the network wall are finished (9374796). Their last fresh reviews are running.
 - The held-out splits have **not been run**. Nobody may read them, or tune on them.
 
 ## Next steps
 
-1. Land the hook work and what the wall review finds. Ship at no high and no medium faults.
+1. Act on the two last reviews. Ship at no high and no medium faults.
 2. Freeze the checker's prompt. Then run each held-out split once, from a clone, with the answer key hidden from the checker:
 
    ```sh
@@ -22,7 +21,7 @@ Updated 26 December 2026, 22:00 UTC. Branch `claude/gifted-ride-cko3no`. `main` 
    ```
 
 3. Put the results in `evals/*/results/`, and in place of `SEEDED-LIES-RESULTS` in `README.md` and `docs/done-check.md`.
-4. Set the version to 3.0.0 in `package.json` and `src/version.ts`, and date the changelog. Run everything once more.
+4. The version, changelog and status line already say 3.0.0, though nothing is released yet. Correct the date if it slips, and run everything once more.
 5. Merge to `main`, tag `v3.0.0` and `v3` (the v1 and v2 tags stay), and log it in the shared progress file. Tell longrun that `choose` is safe to use.
 
 ## Not run live
