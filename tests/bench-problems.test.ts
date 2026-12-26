@@ -4,9 +4,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, sym
 import { basename, delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appIdentity, filesNamed } from "../src/bench/app.ts";
+import { loadArms } from "../src/bench/arms.ts";
 import { cmdBench, cmdChoose } from "../src/bench/index.ts";
 import { isFloating, modelMatches } from "../src/bench/problems.ts";
+import { runBench } from "../src/bench/run.ts";
 import { parseBench } from "../src/bench/schema.ts";
+import { loadSuite } from "../src/config.ts";
+import type { Judge, JudgeRequest } from "../src/types.ts";
 import { caseIdOf, fakes, io, project, type FakeArm, type Project } from "./bench-helpers.ts";
 
 const BOTH = `arms:
@@ -40,7 +44,7 @@ function running(pid: number): boolean {
 async function choose(p: Project, ...more: string[]) {
   const t = io(p.dir);
   await cmdChoose(["--bench", "out/bench.json", "--kind", "sort", "--json", ...more], t);
-  return JSON.parse(t.out()) as { arm: string | null; reason: string; confidence: string; alternatives: Array<{ arm: string; reason: string }> };
+  return JSON.parse(t.out()) as { arm: string | null; reason: string; confidence: string; alternatives: Array<{ arm: string; reason: string }>; judge: string | null };
 }
 
 /** The clean arm gets one case wrong; the doubtful one gets everything right but for what `answer` changes. */
@@ -129,6 +133,8 @@ describe("an arm with doubtful attempts", () => {
       expect(kind.problems).toEqual(before.kinds["sort"]!.problems);
     }
     const c = await choose(p, "--min-quality", "0");
+    expect(c.judge).toBe(read(p).judge);
+    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toContain("Judge: mock");
     if (kind.rerun > 0) {
       expect(c.confidence).toBe("weak");
       expect(c.reason).toMatch(new RegExp(`doubtful had ${kind.rerun} attempts? .*second`));
@@ -136,15 +142,22 @@ describe("an arm with doubtful attempts", () => {
     }
   });
 
-  it("whose attempt is cut off twice has an error, and no third start", async () => {
+  it("whose attempt keeps meeting a usage limit has it not made, never as a 0, and may go on after the reset", async () => {
     const p = project(BOTH, { kinds: ["sort"], n: 8 });
-    const limited: FakeArm = { answer: (req) => (caseIdOf(req) === "sort-1" ? { status: "skipped", reason: "usage limit reached" } : {}) };
-    for (let i = 0; i < 9; i++) await cmdBench(args(p), io(p.dir), fakes({ codex: clean, claude: limited }));
-    expect(read(p).arms[1]).toMatchObject({ completed: 8, errors: 1, kinds: { sort: { problems: [], rerun: 1 } } });
-    const f = fakes({ codex: {}, claude: {} });
-    await cmdBench(args(p), io(p.dir), f);
-    expect(f.calls).toHaveLength(0);
-    expect(read(p).arms[1]!.cases.find((c) => c.caseId === "sort-1")).toMatchObject({ errors: 1, quality: 0 });
+    const limited: FakeArm = { answer: (req) => (caseIdOf(req) === "sort-1" ? { status: "skipped", reason: "claude has reached a usage limit" } : {}) };
+    for (let i = 0; i < 4; i++) {
+      const t = io(p.dir);
+      await cmdBench(args(p), t, fakes({ codex: clean, claude: limited }));
+      expect(t.err()).toMatch(/doubtful.*wait until the limit resets, then run the same command again/i);
+    }
+    const arm = () => read(p).arms[1]!;
+    expect(arm()).toMatchObject({ status: "incomplete", errors: 0, kinds: { sort: { rerun: 1 } } });
+    expect(arm().kinds["sort"]!.problems.join()).toMatch(/not made.*usage limit/);
+    expect(arm().quality!.mean).toBe(1);
+    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/doubtful.*wait until the limit resets, then run the same command again/i);
+    await cmdBench(args(p), io(p.dir), fakes({ codex: {}, claude: {} }));
+    expect(arm()).toMatchObject({ status: "complete", errors: 0, kinds: { sort: { problems: [], rerun: 1 } } });
+    expect((await choose(p)).confidence).toBe("weak");
   });
 
   it("is seen to name the suite's folder without a workspace too", async () => {
@@ -311,6 +324,112 @@ describe("what is stored", () => {
     const f = same();
     await cmdBench(args(p), io(p.dir), f);
     expect(f.calls).toHaveLength(0);
+  });
+
+  it("holds each verdict as it arrives, and only the check without one is asked again", async () => {
+    const p = project(ONE, { kinds: ["sort"], n: 1 });
+    writeFileSync(p.suite, `${readFileSync(p.suite, "utf8")}      - type: llm-rubric\n        value: is polite\n      - type: llm-rubric\n        value: is BREAK short\n`);
+    const asked: string[] = [];
+    let [pass, down] = [false, true];
+    const run = async (id: string) => {
+      const judge: Judge = {
+        id,
+        available: () => true,
+        async judge<T>({ rubric }: JudgeRequest) {
+          asked.push(rubric.includes("BREAK") ? "short" : "polite");
+          if (down && asked.at(-1) === "short") return { status: "error", reason: "down" };
+          return { status: "ok", output: { pass, score: Number(pass), reason: "so" } as T, model: "m", cached: false };
+        },
+      };
+      const bench = await runBench({
+        suite: await loadSuite(p.suite), suiteDir: p.dir, suiteFile: p.suite, arms: loadArms(p.arms), kinds: new Map(), outDir: join(p.dir, "out"),
+        repeat: 1, seed: 1, concurrency: 1, timeoutMs: 60_000, judge, getAdapter: fakes({ codex: {} }).getAdapter, appIdentity: async () => null, filesNamed: () => ({}),
+      });
+      return { arm: bench.arms[0]!, asked: asked.splice(0) };
+    };
+    const first = await run("one");
+    expect(first).toMatchObject({ arm: { unjudged: 1 }, asked: ["polite", "short"] });
+    pass = true;
+    expect(await run("one")).toMatchObject({ arm: { unjudged: 1 }, asked: ["short"] });
+    down = false;
+    for (const more of [["short"], []]) {
+      const { arm, asked: now } = await run("one");
+      expect(now).toEqual(more);
+      expect(arm).toMatchObject({ unjudged: 0, quality: { mean: 2 / 3 }, passRate: { mean: 0 }, kinds: { unspecified: { rerun: 1 } } });
+    }
+    // Another judge starts afresh, and the first one's verdicts are still there.
+    expect(await run("two")).toMatchObject({ arm: { quality: { mean: 1 }, kinds: { unspecified: { rerun: 0 } } }, asked: ["polite", "short"] });
+    expect(await run("one")).toMatchObject({ arm: { quality: { mean: 2 / 3 } }, asked: [] });
+  });
+
+  it("is regrouped, at no cost, when the kinds are named or changed later", async () => {
+    const p = project(ONE, { kinds: ["sort"], n: 4 });
+    const kinds = readFileSync(join(p.dir, "kinds.yml"), "utf8");
+    rmSync(join(p.dir, "kinds.yml"));
+    await cmdBench(args(p), io(p.dir), at("1.0"));
+    expect(Object.keys(read(p).arms[0]!.kinds)).toEqual(["unspecified"]);
+    for (const [text, expected] of [[kinds, ["sort"]], [kinds.replace("sort-1: sort", "sort-1: other"), ["other", "sort"]]] as const) {
+      writeFileSync(join(p.dir, "kinds.yml"), text);
+      const f = at("1.0");
+      await cmdBench(args(p), io(p.dir), f);
+      expect(f.calls).toHaveLength(0);
+      expect(Object.keys(read(p).arms[0]!.kinds)).toEqual(expected);
+    }
+  });
+
+  it("allows another token weight, and an app that has made no attempt yet to appear", async () => {
+    const p = project(BOTH, { kinds: ["sort"], n: 2 });
+    const versions: Record<string, string | null> = { codex: "1.0", claude: null };
+    const run = async (claude: FakeArm) => {
+      const f = fakes({ codex: {}, claude });
+      await cmdBench(args(p), io(p.dir), { ...f, appIdentity: async (id) => versions[id] ?? null });
+      return f.calls.length;
+    };
+    expect(await run({ signIn: { state: "not_installed", reason: "not there" } })).toBe(2);
+    versions["claude"] = "3.0";
+    writeFileSync(p.arms, BOTH.replace("model: other", "model: other\n    token_weight: 2"));
+    expect(await run({})).toBe(2);
+    expect(read(p).arms[0]!.tokenWeight).toBe(2);
+    versions["claude"] = "3.1";
+    await expect(run({})).rejects.toThrow(/claude was 3\.0, now 3\.1/);
+  });
+
+  it("has a problem when the app changed its version during the run, also after it is changed back", async () => {
+    const p = project(ONE, { kinds: ["sort"], n: 2 });
+    let version = "1.0";
+    const deps = { ...fakes({ codex: { answer: () => ((version = "1.1"), {}) } }), appIdentity: async () => version };
+    await cmdBench(args(p), io(p.dir), deps);
+    const problems = () => read(p).arms[0]!.kinds["sort"]!.problems.join();
+    expect(problems()).toMatch(/codex.*1\.0.*1\.1.*during the run/);
+    version = "1.0";
+    await cmdBench(args(p), io(p.dir), deps);
+    expect(problems()).toMatch(/1\.1/);
+  });
+
+  it("is not blocked by a named file that was not there at first", async () => {
+    const p = project(ONE.replace("codex", "generic"));
+    const files: Record<string, string> = {};
+    const deps = { ...fakes({ generic: {} }), filesNamed: () => ({ ...files }) };
+    await cmdBench(args(p), io(p.dir), deps);
+    files["/x/new.log"] = "1";
+    await cmdBench(args(p), io(p.dir), deps);
+    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/new\.log/);
+  });
+
+  it("says why attempts failed, with counts, and when that looks like the service", async () => {
+    const p = project(BOTH, { kinds: ["sort"], n: 8 });
+    const fail = (...reasons: string[]): FakeArm => ({ answer: (_r, n) => (n <= reasons.length ? { status: "error", reason: reasons[n - 1]!, ms: 5 } : {}) });
+    await cmdBench(args(p), io(p.dir), fakes({ codex: fail("codex failed: bad flag", "codex failed: API Error: 529 overloaded"), claude: fail("claude failed: API Error: 529 id 12ab34cd", "claude failed: API Error: 529 id 99ff00aa", "claude failed: connect ECONNREFUSED") }));
+    const [a, b] = read(p).arms;
+    expect(b!.errorReasons).toEqual([{ reason: "claude failed: API Error: 529 id 12ab34cd", count: 2 }, { reason: "claude failed: connect ECONNREFUSED", count: 1 }]);
+    expect(a!.errorReasons).toHaveLength(2);
+    const md = readFileSync(join(p.dir, "out", "bench.md"), "utf8");
+    expect(md).toMatch(/## Errors[^#]*doubtful: 2 x claude failed: API Error: 529/);
+    expect(md).toMatch(/errors of doubtful all look like the network or the service.*new --out/i);
+    expect(md).not.toMatch(/errors of clean/i);
+    const c = await choose(p, "--min-quality", "0.7");
+    expect(c.arm).toBe("clean");
+    expect(c.alternatives.find((x) => x.arm === "doubtful")!.reason).toMatch(/3 errors or time-outs.*network or the service/);
   });
 
   it("counts by the first outcome when two runs at once left two", async () => {

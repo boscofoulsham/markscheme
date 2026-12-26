@@ -3,6 +3,7 @@
 import { mean } from "../stats/index.ts";
 import { ALPHA, allPairs, caseValue, comparePairs, tokensComparable, type Metric } from "./analyse.ts";
 import { isPlaceholderModel } from "./arms.ts";
+import { serviceErrors } from "./problems.ts";
 import type { Bench, BenchArm, BenchCase, BenchComparison } from "./schema.ts";
 
 /** Fewer cases of a kind than this is too little to choose on. */
@@ -46,6 +47,8 @@ export interface Choice {
   confidenceQuality: Confidence;
   /** How sure it is that the arm is the fastest, or lowest in tokens, of the tied ones. null when that decided nothing. */
   confidenceCost: Confidence | null;
+  /** The judge whose verdicts were used, or null when no check needed one. */
+  judge: string | null;
   alternatives: Alternative[];
 }
 
@@ -70,6 +73,13 @@ function modelOf(arm: BenchArm): string | null {
 
 function alternative(arm: BenchArm, reason: string, quality: number | null, ms: number | null): Alternative {
   return { arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, quality, ms, reason };
+}
+
+/** Said of an arm that was not picked. */
+function errorsOf(arm: BenchArm, cases: readonly BenchCase[]): string {
+  const n = cases.reduce((sum, c) => sum + c.errors, 0);
+  if (n === 0) return "";
+  return `; it had ${n === 1 ? "1 error or time-out" : `${n} errors or time-outs`}${serviceErrors(arm) ? ", and all its errors look like the network or the service" : ""}`;
 }
 
 /** True when `rows` show x as clearly better than y. */
@@ -102,7 +112,7 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const prefer = opts.prefer ?? "quality";
   const minQuality = opts.minQuality ?? DEFAULT_MIN_QUALITY;
   const out: Alternative[] = [];
-  const none = (reason: string): Choice => ({ schema: "markscheme.choice/v1", kind: opts.kind, arm: null, adapter: null, model: null, effort: null, skill: null, reason, confidence: "none", confidenceQuality: "none", confidenceCost: null, alternatives: out });
+  const none = (reason: string): Choice => ({ schema: "markscheme.choice/v1", kind: opts.kind, arm: null, adapter: null, model: null, effort: null, skill: null, reason, confidence: "none", confidenceQuality: "none", confidenceCost: null, judge: bench.judge, alternatives: out });
 
   const known: Array<{ id: string; kind: string }> = [...bench.cases, ...bench.arms.flatMap((a) => a.cases.map((c) => ({ id: c.caseId, kind: c.kind })))];
   const total = new Set(known.filter((c) => c.kind === opts.kind).map((c) => c.id)).size;
@@ -118,13 +128,13 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
     else if (opts.available && !opts.available.includes(arm.adapter)) why = "not in --available";
     else if (opts.notLab !== undefined && arm.lab === null) why = "its lab is not known, so it could be the excluded one; set generic.lab in config.yml";
     else if (opts.notLab !== undefined && arm.lab === opts.notLab) why = `from the excluded lab ${opts.notLab}`;
-    if (why !== undefined) out.push(alternative(arm, why, null, null));
+    if (why !== undefined) out.push(alternative(arm, why + errorsOf(arm, cases), null, null));
     else {
       candidates.push({ arm: { ...arm, cases }, quality: mean(cases.map((c) => c.quality ?? 0)) ?? 0, ms: mean(cases.flatMap((c) => c.ms ?? [])), errors: cases.reduce((n, c) => n + c.errors, 0), rerun: arm.kinds[opts.kind]!.rerun });
     }
   }
   if (candidates.length === 0) return none(`No arm is free of problems on kind "${opts.kind}" and within the limits given.`);
-  const drop = (c: Candidate, why: string) => out.push(alternative(c.arm, why, c.quality, c.ms));
+  const drop = (c: Candidate, why: string) => out.push(alternative(c.arm, why + errorsOf(c.arm, c.arm.cases), c.quality, c.ms));
 
   const pool = candidates.filter((c) => c.quality >= minQuality - 1e-9);
   for (const c of candidates) if (!pool.includes(c)) drop(c, `quality ${show(c.quality)} is below the minimum of ${minQuality}`);
@@ -156,7 +166,7 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
     const quality = secondStarts.length > 0 ? "weak" : lead;
     for (const c of contenders) if (c !== chosen) drop(c, "not clearly worse on quality, but not the one preferred");
     const { arm } = chosen;
-    return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence: costs === "weak" ? "weak" : quality, confidenceQuality: quality, confidenceCost: costs, alternatives: out };
+    return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence: costs === "weak" ? "weak" : quality, confidenceQuality: quality, confidenceCost: costs, judge: bench.judge, alternatives: out };
   };
   const erred = contenders.filter((c) => c.errors > 0).map((c) => ` ${c.arm.id} had ${c.errors === 1 ? "1 error or time-out" : `${c.errors} errors or time-outs`}.`).join("") +
     secondStarts.map((c) => ` ${c.arm.id} had ${plural(c.rerun, "attempt")} that needed a second start or a second try by the judge, so this is at most weak.`).join("");

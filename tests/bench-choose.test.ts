@@ -23,6 +23,7 @@ function arm(id: string, quality: number[], ms: number, extra: Partial<BenchArm>
     completed: quality.length,
     errors: 0,
     timeouts: 0,
+    errorReasons: [],
     unjudged: 0,
     outside: 0,
     notes: [],

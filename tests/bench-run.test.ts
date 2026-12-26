@@ -104,8 +104,6 @@ describe("bench", () => {
     const second = fakes({ claude: {}, codex: {} });
     expect(await cmdBench(args(p, "--concurrency", "1"), io(p.dir), second)).toBe(0);
     expect(second.calls.map((c) => c.adapter)).toEqual(["codex", "codex", "codex", "codex", "codex"]);
-    // The attempt that was cut off comes last: if the limit is still there, a new one meets it first.
-    expect(second.calls.at(-1)!.req.prompt).toBe(first.calls.filter((c) => c.adapter === "codex").at(-1)!.req.prompt);
     bench = readBench(p.dir);
     expect(bench.arms[1]!.status).toBe("complete");
   });

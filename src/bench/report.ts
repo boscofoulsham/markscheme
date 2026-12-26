@@ -1,6 +1,7 @@
 // bench.md: the figures of bench.json that a person needs. Everything else stays in bench.json.
 
 import { measured, MIN_INTERVAL_CASES } from "./analyse.ts";
+import { atLimit, serviceErrors, WAIT } from "./problems.ts";
 import type { Bench, BenchArm, BenchComparison, Summary } from "./schema.ts";
 
 const fixed = (digits: number) => (x: number) => x.toFixed(digits);
@@ -44,7 +45,7 @@ function largestShowable(unclear: readonly BenchComparison[]): number | null {
   return unclear.some((r) => r.detectable === null) ? null : Math.max(...unclear.map((r) => r.detectable!));
 }
 
-/** At most five sentences: who was measured, what differed, what may have been missed, and what went wrong. */
+/** A few sentences: who was measured, what differed, what may have been missed, and what went wrong. */
 function summary(b: Bench): string[] {
   const scored = b.arms.filter(measured);
   const out: string[] = [];
@@ -76,6 +77,10 @@ function summary(b: Bench): string[] {
   const unjudged = b.arms.reduce((n, a) => n + a.unjudged, 0);
   if (unjudged > 0) wrong.push(`${plural(unjudged, "check")} ${unjudged === 1 ? "was" : "were"} not judged, so those attempts have no score; run the same command again to ask only the judge`);
   if (wrong.length > 0) out.push(`Take care: ${wrong.join("; ")}.`);
+  const limited = b.arms.filter((a) => a.completed < a.planned && atLimit(a.reason)).map((a) => a.id);
+  if (limited.length > 0) out.push(`${joined(limited)} stopped at a usage limit. ${WAIT}.`);
+  const service = b.arms.filter(serviceErrors).map((a) => a.id);
+  if (service.length > 0) out.push(`The errors of ${joined(service)} all look like the network or the service, not the arm. The comparison may need to be run again with a new --out.`);
   const doubtful = scored.filter((a) => problemsOf(a).length > 0).map((a) => a.id);
   if (doubtful.length > 0) out.splice(1, 0, `Do not rely on the figures of ${joined(doubtful)}: see Problems below.`);
   return out;
@@ -124,11 +129,18 @@ export function renderBench(b: Bench): string {
     `Means over cases, with a 95% interval in brackets from ${MIN_INTERVAL_CASES} cases up. Each interval is for its own figure and is not adjusted for looking at many pairs.`,
     TOKEN_CAVEAT,
   ];
+  if (b.judge !== null) out.push("", clean(`Judge: ${b.judge}.`));
   const unproven = [...new Set(scored.filter((a) => a.provenLive === false).map((a) => a.adapter))];
   if (unproven.length > 0) out.push("", `Adapters not yet run live in this project: ${unproven.join(", ")}.`);
 
   const problems = b.arms.flatMap(problemsOf);
   if (problems.length > 0) out.push("", "## Problems", "", "`choose` will not pick an arm for a kind it is listed with here:", "", ...problems.map((p) => `- ${clean(p)}`));
+
+  const failed = b.arms.filter((a) => a.errorReasons.length > 0);
+  if (failed.length > 0) {
+    const why = (a: BenchArm) => a.errorReasons.slice(0, 5).map((e) => `${e.count} x ${e.reason}`).join("; ") + (a.errorReasons.length > 5 ? `; and ${a.errorReasons.length - 5} other reasons` : "");
+    out.push("", "## Errors", "", ...failed.map((a) => `- ${a.id}: ${clean(why(a))}`));
+  }
 
   out.push("", "## Clear differences between pairs", "");
   if (b.comparisons.length === 0) {

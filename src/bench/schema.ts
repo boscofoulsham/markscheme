@@ -63,6 +63,8 @@ const benchArm = z.object({
   completed: count,
   errors: count,
   timeouts: count.default(0),
+  /** Why attempts ended in an error, most frequent first. */
+  errorReasons: z.array(z.object({ reason: text, count })).default([]),
   unjudged: count.default(0),
   /** Attempts whose answer named a path in the suite's, the project's or another attempt's folder. */
   outside: count.default(0),

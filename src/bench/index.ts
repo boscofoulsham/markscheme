@@ -162,7 +162,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
 
 function renderChoice(c: Choice): string {
   const picked = c.adapter === null ? "no choice" : [c.adapter, c.model ?? "default model", ...(c.effort ? [`effort ${c.effort}`] : []), ...(c.skill ? [`skill ${c.skill}`] : [])].join(", ");
-  const lines = [`${c.kind}: ${picked} (confidence ${c.confidence}: quality ${c.confidenceQuality}${c.confidenceCost === null ? "" : `, time or tokens ${c.confidenceCost}`})`, c.reason, ...c.alternatives.map((a) => `  ${a.arm}: ${a.reason}`)];
+  const lines = [`${c.kind}: ${picked} (confidence ${c.confidence}: quality ${c.confidenceQuality}${c.confidenceCost === null ? "" : `, time or tokens ${c.confidenceCost}`})`, c.reason, ...(c.judge === null ? [] : [`Judge: ${c.judge}`]), ...c.alternatives.map((a) => `  ${a.arm}: ${a.reason}`)];
   return `${lines.join("\n")}\n`;
 }
 

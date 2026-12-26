@@ -63,22 +63,24 @@ The same command with the same `--out` picks up where the last run stopped. It o
 
 - **The first outcome of an attempt is final.** An answer, an error, a time-out and an answer by another model all stand. Running failures again until they go away would hide how often an arm fails.
 - It starts attempts that never started, and those that were cut off by Ctrl-C, a usage limit or a lost sign-in. Each start is written down before it happens.
-- **A cut-off attempt gets one more start.** If that is cut off too, it is an error. So wait until a limit has reset before you go on.
-- A judge that failed is asked again about the stored answer. So is another judge that you name with `--judge`. Verdicts already given are kept.
+- **A cut-off attempt gets one more start.** If that is cut off too, it is an error and scores 0.
+- That does not hold for a usage limit or a lost sign-in that the app itself reports. The attempt then counts as not made, which is a problem and never a 0. Wait until the limit resets, then run the same command again.
+- Each verdict of the judge is stored as it arrives and stands. A judge that failed is asked again, only about the checks it gave no verdict on. Another judge that you name with `--judge` is asked about all of them.
 - Second starts, and second tries by the same judge, are counted for each arm and kind: in the report, in `bench.json` (`rerun`) and in the reason `choose` gives. Its confidence is then at most `weak`.
 
 A usage limit stops the arm for that run. `bench` believes it only when the app reports it in its own structured way or in its known words. A generic command that fails has failed, whatever it says.
 
 **One folder holds one comparison.** `comparison.json` records what is compared:
 
-- the suite, its cases, kinds and workspaces;
+- the suite, its cases and workspaces;
 - the arms with their skills;
 - `--repeat`, `--timeout`, `--concurrency` and `--seed`;
 - the version of each app, or the generic command with its program and the files it names by an absolute path.
 
-If anything differs later, `bench` stops before it spends anything, says what changed and asks for a new `--out`. This includes an app that has updated itself or was installed since. It also refuses a folder with results but no such record.
+If anything differs later, `bench` stops before it spends anything, says what changed and asks for a new `--out`. This includes an app that has updated itself. It also refuses a folder with results but no such record.
 
-- A named file that changes while an attempt runs, such as a log, is taken for the agent's own. It is left out of this, and the report says so.
+- **Free to change:** `kinds.yml` and `token_weight`. The stored results are grouped again at no cost. An app whose arms have made no attempt yet may also be installed or updated.
+- A named file that changes while an attempt runs, or that was not there at first, is taken for the agent's own, such as a log. It is left out of this, and the report says so.
 - **Not noticed:** a change in what those files import, in a folder the command names, or behind a relative path.
 - Do not run `bench` twice at once with one `--out`.
 
@@ -92,9 +94,10 @@ If anything differs later, `bench` stops before it spends anything, says what ch
 - an arm with no `model`, or an alias, whose answers came from more than one model;
 - a model or effort setting that the app said it did not use;
 - an answer that names a path in the suite's, the project's or another attempt's folder;
+- an app whose version changed during the run;
 - every attempt ending in an error.
 
-An attempt that errored or timed out is not doubtful. It is a failure and scores 0.
+An attempt that errored or timed out is not doubtful. It is a failure and scores 0. The report and `bench.json` (`errorReasons`) say why, with counts, and `choose` says how many errors an arm it did not pick had. When all of an arm's errors look like the network or the service, the report says so. You may then want to run the comparison again with a new `--out`.
 
 ## Reading the figures
 
@@ -150,6 +153,7 @@ Run `markscheme choose ... --json`. Standard output is one JSON object:
   "confidence": "weak",
   "confidenceQuality": "weak",
   "confidenceCost": "clear",
+  "judge": null,
   "alternatives": [
     { "arm": "sonnet", "adapter": "claude", "model": "claude-sonnet-5-6", "effort": null, "skill": null, "quality": 1, "ms": 5200, "reason": "not clearly worse on quality, but not the one preferred" }
   ]
@@ -167,6 +171,7 @@ Run `markscheme choose ... --json`. Standard output is one JSON object:
 | `model` | string or null | The id to pass to the app. null: use the app's default; `bench` could not tell which model that was. |
 | `effort` | string or null | null: the app's default. |
 | `skill` | string or null | Skill path as written in the arms file, relative to it. |
+| `judge` | string or null | The judge whose verdicts were used. null: no check needed one. |
 | `alternatives[].skill` | string or null | As `skill`. |
 | `alternatives[].quality`, `.ms` | number or null | null for arms left out before scoring. |
 

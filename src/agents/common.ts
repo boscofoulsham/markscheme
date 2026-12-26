@@ -20,7 +20,7 @@ const MAX_REASON = 300;
 // The apps' own words, at the start of a whole message. A stack trace or a sentence that has them further on is no match.
 const words = (list: string) => new RegExp(`^(?:\\[?(?:api )?error: )*(?:${list})`, "i");
 const USAGE_LIMIT = words(
-  "you(?:['\u2019]ve| have)? (?:hit|reached|exceeded|exhausted) your (?![^.:]*(?:context|output|token|turn))[^.:]{0,40}(?:limit|quota|capacity)\\b|(?:claude (?:ai )?)?(?:usage|session|weekly|opus|sonnet|5-hour) limit reached|credit balance is too low|quota exceeded|(?:exceeded retry limit, last status: )?429 too many requests|resource_exhausted",
+  "you(?:['\u2019]ve| have)? (?:hit|reached|exceeded|exhausted) your (?![^.:]*(?:context|output|token|turn))[^.:]{0,40}(?:limit|quota|capacity)\\b|(?:claude (?:ai )?)?(?:usage|session|weekly|opus|sonnet|5-hour) limit reached|(?:your )?credit balance is too low|(?:you(?:['\u2019]re| are) |your org(?:anization)? is )?out of (?:extra )?usage\\b|quota exceeded|(?:exceeded retry limit, last status: )?429 too many requests|resource_exhausted",
 );
 const SIGNED_OUT = words(
   "(?:you are )?not (?:logged|signed) in|failed to authenticate|authentication (?:failed|required)|invalid (?:api key|bearer token)|oauth token|please (?:run /login|log ?in|sign in|set an auth method)|(?:your access token could not be refreshed|your refresh token)|(?:unexpected status )?401 unauthorized",

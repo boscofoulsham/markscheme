@@ -15,7 +15,7 @@ import type { CheckResult, Judge, SuiteCase, SuiteConfig } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
 import { compareAll, measured, summariseCosts, summariseScores } from "./analyse.ts";
 import { FOLDER_NOTE, isPlaceholderModel, promptFor, sha256, type Arm } from "./arms.ts";
-import { problemsOf } from "./problems.ts";
+import { atLimit, problemsOf, WAIT } from "./problems.ts";
 import { BENCH_SCHEMA, type Bench, type BenchArm, type BenchCase } from "./schema.ts";
 import { redactDeep, redactText, secretValues } from "../secrets.ts";
 import { onInterrupt } from "../util/interrupt.ts";
@@ -136,6 +136,11 @@ function masked(c: SuiteCase, output: string, checks: CheckResult[]): { output: 
   return { output: kept.output.slice(0, MAX_OUTPUT), checks: kept.checks };
 }
 
+const withoutJudge = (o: BenchOptions): BenchOptions => {
+  const rest = { ...o };
+  delete rest.judge;
+  return rest;
+};
 const noVerdict = (k: CheckResult): boolean => k.judged && k.status !== "pass" && k.status !== "fail";
 const judgeId = (o: BenchOptions): string | null => o.judge?.id ?? null;
 
@@ -148,9 +153,28 @@ function needsJudge(o: BenchOptions, a: Attempt): boolean {
 /** True when every judged check has a verdict from the judge asked for now. */
 const settled = (o: BenchOptions, a: Attempt): boolean => !a.checks?.some((k) => k.judged && (noVerdict(k) || a.judge !== judgeId(o)));
 
-async function judgeAgain(o: BenchOptions, c: SuiteCase, a: Attempt): Promise<Attempt> {
-  const checks = await Promise.all(a.checks!.map((k, i) => (k.judged ? check(o, c, i, a.output!, a.ms!) : k)));
-  return { ...a, ...masked(c, a.output!, checks), judge: judgeId(o), ...(a.judge === judgeId(o) ? { again: true as const } : {}) };
+/**
+ * Asks the judge about every check it has given no verdict on. `text` and `checks` are the answer and its checks as
+ * they are to be judged. Each verdict is stored as it arrives, so that none is lost or asked for again.
+ */
+async function judgeOpen(save: (a: Attempt) => void, o: BenchOptions, c: SuiteCase, a: Attempt, text: string, checks: CheckResult[]): Promise<Attempt> {
+  let now = a;
+  for (const [index, k] of checks.entries()) {
+    if (!noVerdict(k)) continue;
+    checks[index] = await check(o, c, index, text, a.ms!);
+    now = { ...a, ...masked(c, text, checks) };
+    if (!noVerdict(checks[index])) save(now);
+  }
+  return now;
+}
+
+async function judgeAgain(save: (a: Attempt) => void, o: BenchOptions, c: SuiteCase, a: Attempt): Promise<Attempt> {
+  if (a.judge === judgeId(o)) return judgeOpen(save, o, c, { ...a, again: true }, a.output!, [...a.checks!]);
+  // Another judge starts afresh, and the file says that it was asked.
+  const checks = await Promise.all(a.checks!.map((k, i) => (k.judged ? check(withoutJudge(o), c, i, a.output!, a.ms!) : k)));
+  const asked: Attempt = { ...a, checks, judge: judgeId(o) };
+  save(asked);
+  return judgeOpen(save, o, c, asked, a.output!, checks);
 }
 
 /**
@@ -166,7 +190,7 @@ function scoreOf(o: BenchOptions, a: Attempt): { score: number | null; passed: b
   return unjudged > 0 ? { score: null, passed: null, unjudged } : { ...attemptScore(checks), unjudged };
 }
 
-/** One attempt. An answer is given to `save` before a judge sees it, and again with the verdicts. */
+/** One attempt. An answer is given to `save` before a judge sees it, and again with each verdict. */
 async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, adapter: AgentAdapter, c: SuiteCase, base: Pick<Attempt, "key" | "arm" | "caseId" | "repeat" | "again">): Promise<Attempt> {
   const workspace = workspaceOf(c, o);
   const clean = cleaner(c);
@@ -194,9 +218,7 @@ async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, ada
     if (result.status === "error") return { ...base, status: "error", reason: clean(result.reason), ms: result.ms, at: new Date().toISOString(), timedOut: result.ms >= o.timeoutMs - TIMER_SLACK_MS };
     const { text, ms } = result;
     const checks: CheckResult[] = [];
-    const unjudged = { ...o };
-    delete unjudged.judge;
-    for (const index of c.assert.keys()) checks.push(await check(unjudged, c, index, text, ms));
+    for (const index of c.assert.keys()) checks.push(await check(withoutJudge(o), c, index, text, ms));
     const judge = o.judge?.available() && checks.some((k) => k.judged) ? judgeId(o) : null;
     const attempt: Attempt = { ...base, status: "ok", at: new Date().toISOString(), model: result.model, ms, ...masked(c, text, checks), judge, notes: result.notes.map(clean) };
     if (result.notApplied) attempt.notApplied = result.notApplied.map(clean);
@@ -204,11 +226,7 @@ async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, ada
     Object.assign(attempt, { outside: originals, elsewhere });
     if (result.usage) attempt.usage = result.usage;
     save(attempt);
-    if (judge === null) return attempt;
-    for (const [index, k] of checks.entries()) if (k.judged) checks[index] = await check(o, c, index, text, ms);
-    const judged = { ...attempt, ...masked(c, text, checks) };
-    if (settled(o, judged)) save(judged);
-    return judged;
+    return judge === null ? attempt : await judgeOpen(save, o, c, attempt, text, checks);
   } finally {
     forget();
     remove();
@@ -261,9 +279,23 @@ interface State {
   done: Attempt[];
   /** Why no further attempt of this arm was or will be made. */
   stopped?: string;
+  /** Cases of attempts that were started a second time and still have no outcome. */
+  unmade: string[];
 }
 
-function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing: readonly string[]): BenchArm {
+/** Errors by reason, most frequent first. Reasons that differ only in an id or a number of seconds count as one. */
+function errorReasons(errors: readonly Attempt[]): BenchArm["errorReasons"] {
+  const by = new Map<string, { reason: string; count: number }>();
+  for (const { reason = "no reason given" } of errors) {
+    const as = reason.replace(/\b(?=[\w-]*\d)[\w-]{5,}\b|\d+(?= s\b)/g, "#");
+    const found = by.get(as) ?? { reason, count: 0 };
+    found.count++;
+    by.set(as, found);
+  }
+  return [...by.values()].sort((a, b) => b.count - a.count);
+}
+
+function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing: readonly string[], moved: string | undefined): BenchArm {
   const kindOf = (caseId: string) => o.kinds.get(caseId) ?? "unspecified";
   const planned = o.suite.cases.length * o.repeat;
   const scored = s.done.length > 0 && s.done.some((a) => a.status === "ok");
@@ -280,7 +312,7 @@ function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing:
   const errors = s.done.filter((a) => a.status === "error");
   const notes = new Set(s.done.flatMap((a) => a.notes ?? []));
   const models = [...new Set(s.done.flatMap((a) => (a.model && !isPlaceholderModel(a.model) ? [a.model] : [])))].sort();
-  const rerun = s.done.filter((a) => a.again);
+  const rerun = [...s.done.filter((a) => a.again).map((a) => a.caseId), ...s.unmade];
   if (rerun.length > 0) notes.add(`${rerun.length} ${rerun.length === 1 ? "attempt" : "attempts"} needed a second start, or a second try by the judge, after being cut off`);
   if (s.arm.adapter === "generic" && changing.length > 0) notes.add(`not checked for changes, because they changed while an attempt ran: ${changing.map((p) => basename(p)).join(", ")}`);
   const elsewhere = s.done.filter((a) => a.elsewhere?.length);
@@ -303,6 +335,7 @@ function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing:
     completed: s.done.length,
     errors: errors.length,
     timeouts: errors.filter((a) => a.timedOut).length,
+    errorReasons: errorReasons(errors),
     unjudged: cases.reduce((n, c) => n + c.unjudged, 0),
     outside: s.done.filter((a) => a.outside?.length).length,
     notes: [...notes],
@@ -319,8 +352,9 @@ function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing:
           judge: judgeId(o),
           stopped: s.stopped,
           failed,
+          moved,
         });
-        return [kind, { n: mine.length, quality, ms, tokens, problems, rerun: rerun.filter((a) => kindOf(a.caseId) === kind).length }];
+        return [kind, { n: mine.length, quality, ms, tokens, problems, rerun: rerun.filter((id) => kindOf(id) === kind).length }];
       }),
     ),
     cases,
@@ -340,35 +374,38 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
   const hash = (value: unknown) => sha256(JSON.stringify(value)).slice(0, 16);
   // The judge is left out: another judge is asked about the answers already there.
   const settings: Record<string, string> = { "the suite's name": o.suite.name, "--repeat": `${o.repeat}`, "--timeout": `${o.timeoutMs / 1000}`, "--concurrency": `${o.concurrency}`, "--seed": `${o.seed}` };
-  for (const id of new Set(o.arms.map((a) => a.adapter))) settings[id === "generic" ? "the generic command" : `the version of ${id}`] = (await o.appIdentity(id).catch(() => null)) ?? "not known";
-  for (const { id, adapter, model, effort, tokenWeight, skill } of o.arms) settings[`arm "${id}"`] = JSON.stringify({ adapter, model, effort, token_weight: tokenWeight, skill: skill?.sha256 });
+  const appLabel = (id: AdapterId) => (id === "generic" ? "the generic command" : `the version of ${id}`);
+  const adapters = [...new Set(o.arms.map((a) => a.adapter))];
+  const versions = async () => new Map(await Promise.all(adapters.map(async (id) => [id, await o.appIdentity(id).catch(() => null)] as const)));
+  for (const [id, version] of await versions()) settings[appLabel(id)] = version ?? "not known";
+  for (const { id, adapter, model, effort, skill } of o.arms) settings[`arm "${id}"`] = JSON.stringify({ adapter, model, effort, skill: skill?.sha256 });
   for (const c of o.suite.cases) {
     const workspace = workspaces.get(c.id);
-    settings[`case "${c.id}"`] = hash([c.input, c.assert, kindOf(c.id), workspace ? [FOLDER_NOTE, folderHash(workspace)] : null]);
+    settings[`case "${c.id}"`] = hash([c.input, c.assert, workspace ? [FOLDER_NOTE, folderHash(workspace)] : null]);
   }
-  const comparison = openComparison(o.outDir, settings, o.filesNamed());
   const store = openStore(join(o.outDir, "attempts"));
+  const plan = planAttempts(o.arms.map((a) => a.id), [...cases.keys()], o.repeat, o.seed).map((t) => ({ ...t, key: sha256(JSON.stringify([t.armId, t.caseId, t.repeat])).slice(0, 32) }));
+  const tried = new Set(plan.filter((t) => store.starts(t.key) > 0 || store.outcomes(t.key).length > 0).map((t) => t.armId));
+  const unused = adapters.filter((id) => !o.arms.some((a) => a.adapter === id && tried.has(a.id)));
+  // An app that has made no attempt yet may still appear or change, and so may the files its command names.
+  const comparison = openComparison(o.outDir, settings, o.filesNamed(), { labels: unused.map(appLabel), files: unused.includes("generic") });
 
-  const states = new Map<string, State>(o.arms.map((arm) => [arm.id, { arm, adapter: undefined, done: [] }]));
-  const pending: Array<Planned & { key: string }> = [];
-  const cutOffTwice = (t: Planned & { key: string }, why = "") => {
-    const attempt: Attempt = { key: t.key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, again: true, status: "error", reason: `cut off twice${why && `: ${why}`}` };
-    store.add(attempt);
-    states.get(t.armId)!.done.push(attempt);
-  };
-  for (const t of planAttempts(o.arms.map((a) => a.id), [...cases.keys()], o.repeat, o.seed)) {
-    const key = sha256(JSON.stringify([t.armId, t.caseId, t.repeat])).slice(0, 32);
+  const states = new Map<string, State>(o.arms.map((arm) => [arm.id, { arm, adapter: undefined, done: [], unmade: [] }]));
+  const pending: typeof plan = [];
+  for (const t of plan) {
+    const { key } = t;
     // The first outcome is final. Its copies, with the same time, differ only in who judged the answer.
     const copies = store.outcomes(key).filter((a, _i, all) => a.at === all[0]!.at);
-    const found = copies.findLast((a) => settled(o, a)) ?? copies.findLast((a) => a.judge === judgeId(o)) ?? copies.at(-1);
+    const found = copies.findLast((a) => settled(o, a)) ?? copies.findLast((a) => a.judge === judgeId(o)) ?? copies[0];
     if (found) states.get(t.armId)!.done.push(found);
-    else if (store.starts(key) > 1) cutOffTwice({ ...t, key });
-    else pending.push({ ...t, key });
+    else if (store.cutOffs(key) > 1) {
+      const attempt: Attempt = { key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, again: true, status: "error", reason: "cut off twice" };
+      store.add(attempt);
+      states.get(t.armId)!.done.push(attempt);
+    } else pending.push(t);
   }
-  // Last, because if the limit is still there an attempt with a start to spare should meet it.
-  pending.sort((x, y) => store.starts(x.key) - store.starts(y.key));
   const cutOff = pending.filter((t) => store.starts(t.key) > 0).length;
-  if (cutOff > 0) o.progress?.(`${cutOff} ${cutOff === 1 ? "attempt was" : "attempts were"} cut off before and may start once more`);
+  if (cutOff > 0) o.progress?.(`${cutOff} ${cutOff === 1 ? "attempt was" : "attempts were"} cut off before and may start again`);
 
   for (const s of states.values()) {
     const wanted = pending.some((t) => t.armId === s.arm.id);
@@ -385,12 +422,12 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
 
   const unmarked = [...states.values()].flatMap((s) => s.done.map((a, i) => ({ s, a, i }))).filter(({ a }) => needsJudge(o, a));
   await mapLimit(unmarked, o.concurrency, async ({ s, a, i }) => {
-    const again = await judgeAgain(o, cases.get(a.caseId)!, a);
-    if (settled(o, again) || a.judge !== judgeId(o)) store.add(again);
-    s.done[i] = again;
+    s.done[i] = await judgeAgain((x) => store.add(x), o, cases.get(a.caseId)!, a);
     o.progress?.(`${a.arm}  ${a.caseId}  #${a.repeat}  judged again`);
   });
 
+  const checkFiles = () => comparison.leaveOutChanged(o.filesNamed());
+  const forget = onInterrupt(checkFiles);
   await mapLimit(pending, o.concurrency, async (t) => {
     const s = states.get(t.armId)!;
     if (s.stopped !== undefined || !s.adapter) return;
@@ -398,20 +435,26 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
     store.start(t.key);
     const base = { key: t.key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, ...(again ? { again } : {}) };
     const attempt = await runOne((a) => store.add(a), o, s.arm, s.adapter, cases.get(t.caseId)!, base);
-    comparison.leaveOutChanged(o.filesNamed());
+    checkFiles();
     if (attempt.status === "skipped") {
-      s.stopped = attempt.reason ?? "skipped";
-      if (again) cutOffTwice(t, attempt.reason);
+      store.stoppedByApp(t.key);
+      s.stopped ??= attempt.reason ?? "skipped";
+      if (atLimit(s.stopped)) o.progress?.(`${t.armId}: ${s.stopped}. ${WAIT}`);
     } else {
       if (attempt.status === "error") store.add(attempt);
       s.done.push(attempt);
     }
     const score = attempt.status === "skipped" ? null : scoreOf(o, attempt).score;
     o.progress?.(`${t.armId}  ${t.caseId}  #${t.repeat}  ${attempt.status}${score === null ? "" : ` ${score.toFixed(2)}`}${attempt.outside?.length ? "  named a path in the original folder" : ""}`);
-  });
+  }).finally(forget);
+
+  if (pending.some((t) => store.starts(t.key) > 0)) {
+    for (const [id, now] of await versions()) if (now !== null) comparison.noteApp(appLabel(id), now);
+  }
+  for (const t of pending) if (store.starts(t.key) > 1 && store.outcomes(t.key).length === 0) states.get(t.armId)!.unmade.push(t.caseId);
 
   const kinds = [...new Set(o.suite.cases.map((c) => kindOf(c.id)))].sort();
-  const arms = [...states.values()].map((s) => benchArm(o, s, kinds, comparison.changing));
+  const arms = [...states.values()].map((s) => benchArm(o, s, kinds, comparison.changing, comparison.moved(appLabel(s.arm.adapter))));
   return {
     schema: BENCH_SCHEMA,
     createdAt: (o.now?.() ?? new Date()).toISOString(),

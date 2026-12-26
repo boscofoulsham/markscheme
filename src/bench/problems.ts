@@ -4,7 +4,7 @@
 import { loadUserConfig } from "../agents/config.ts";
 import { isPlaceholderModel, type Arm } from "./arms.ts";
 import type { Attempt } from "./run.ts";
-import type { BenchCase } from "./schema.ts";
+import type { BenchArm, BenchCase } from "./schema.ts";
 
 /** Without a provider, a context size such as [1m] or a "latest", and with one spelling of version numbers. */
 const plain = (model: string): string =>
@@ -45,6 +45,15 @@ const unsettled = (a: Attempt, judge: string | null): boolean =>
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** True when the app stopped at a usage limit, by the reason the adapters give. */
+export const atLimit = (reason: string | null): boolean => /usage limit/i.test(reason ?? "");
+export const WAIT = "Wait until the limit resets, then run the same command again";
+
+const SERVICE =
+  /\bE(?:CONN\w+|NOTFOUND|AI_AGAIN|TIMEDOUT|NETUNREACH|HOSTUNREACH|PIPE)\b|\bnetwork\b|socket hang up|fetch failed|unable to connect|connection (?:error|refused|reset|closed|lost)|stream disconnected|overloaded|(?:service|temporarily) unavailable|internal server error|bad gateway|gateway time-?out|\b(?:error|status)\W{1,3}5\d\d\b/i;
+/** True when every error of an arm reads like the network or the service, and not like the arm. */
+export const serviceErrors = (a: Pick<BenchArm, "errorReasons">): boolean => a.errorReasons.length > 0 && a.errorReasons.every((e) => SERVICE.test(e.reason));
+
 export interface KindWork {
   arm: Arm;
   planned: number;
@@ -56,6 +65,8 @@ export interface KindWork {
   stopped?: string | undefined;
   /** Set when every attempt of the arm, over all kinds, ended in an error. */
   failed?: string | undefined;
+  /** The change, when the app became another one while attempts ran. */
+  moved?: string | undefined;
 }
 
 export function problemsOf(w: KindWork): string[] {
@@ -65,6 +76,8 @@ export function problemsOf(w: KindWork): string[] {
   if (missing >= w.planned) return [`none of the ${w.planned} attempts were made${because(w.stopped)}`];
   if (missing > 0) out.push(`${missing} of ${w.planned} attempts ${missing === 1 ? "was" : "were"} not made${because(w.stopped)}`);
   if (w.failed !== undefined) out.push(`every attempt failed${because(w.failed)}`);
+
+  if (w.moved !== undefined) out.push(`${w.moved} during the run, so its attempts may be from two versions`);
 
   const answered = w.attempts.filter((a) => a.status === "ok");
   const open = answered.filter((a) => unsettled(a, w.judge)).length;
