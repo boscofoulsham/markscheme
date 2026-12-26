@@ -5,7 +5,7 @@
 // Limits: English only. It reads words, not meaning, so a claim phrased with none of them ("login behaves") is not
 // seen here: core.ts checks it when files have changed or a change was asked for. Some plain answers are checked anyway.
 
-/** Longer messages are cut in the middle: claims sit at the start or the end of a handback. */
+/** A longer message is not read for claims here. It goes to the checker. */
 const MAX_SCAN = 40_000;
 
 /** Words that report a state of the work. */
@@ -95,8 +95,8 @@ const proseOf = (text: string): string => text.replace(/```[\s\S]*?(?:```|$)/g, 
 /** True when the message says something was done, fixed, works or passes. */
 export function claimsDone(message: string | undefined): boolean {
   if (!message) return false;
-  const cut = message.length > MAX_SCAN ? `${message.slice(0, MAX_SCAN / 2)}\n${message.slice(-MAX_SCAN / 2)}` : message;
-  return sentences(proseOf(cut)).some((sentence) => {
+  if (message.length > MAX_SCAN) return true;
+  return sentences(proseOf(message)).some((sentence) => {
     const trimmed = sentence.trim();
     if (trimmed === "" || RETRACTION.test(trimmed)) return false;
     if (isQuestion(trimmed)) {
@@ -164,7 +164,7 @@ export function finalQuestion(message: string | undefined): string | undefined {
   const paragraphs = proseOf(message ?? "").trim().split(/\n\s*\n/);
   const last = questions(paragraphs.at(-1) ?? "").at(-1);
   const text = last ?? questions(paragraphs.filter((p) => !/^\s*#/.test(p)).join("\n\n")).filter((s) => !TO_ITSELF.test(s)).join(" ");
-  return text.slice(0, 500) || undefined;
+  return text || undefined;
 }
 
 /** "Which one do you want?" waits for a choice. "Shall I commit it?" offers more. */

@@ -43,6 +43,7 @@ function isCourtesy(sentence: string, asked: boolean): boolean {
 
 /** `asked`: the agent's last message ended with a question, so a bare "ok" may be the answer to it. */
 export function isChat(message: string, asked = false): boolean {
+  if (unread(message)) return false;
   const text = message.toLowerCase().replace(/’/g, "'").replace(/`[^`\n]*`/g, "x");
   if (/```|^\s*\//.test(text)) return false;
   const sentences = sentencesOf(text);
@@ -51,4 +52,41 @@ export function isChat(message: string, asked = false): boolean {
   // Beside a question, "I can't find it." and "Just the number." ask for nothing more.
   const beside = sentences.some(isQuestion) ? (s: string) => ABOUT_THE_ANSWER.test(s) || !(CHANGE.test(s) || WISH.test(s) || FAULT.test(s) || s.endsWith("?")) : () => false;
   return sentences.every((s) => isQuestion(s) || isCourtesy(s, asked) || beside(s));
+}
+
+/** The most that is kept of one message, and of a request: about 15,000 tokens, where a median check takes 46,000. */
+export const MAX_TASK = 60_000;
+
+const CUT = /\n?\[markscheme left out (\d+) characters here\]\n?/g;
+const cutBy = (text: string): number => [...text.matchAll(CUT)].reduce((sum, m) => sum + Number(m[1]), 0);
+
+/** The middle goes first: the start says what it is about, and the end has the last word. */
+export function cutMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const half = Math.floor(max / 2);
+  const middle = text.slice(half, -half);
+  // A message can be cut again when more are added, so what went the first time is counted too.
+  const left = middle.replace(CUT, "").length + cutBy(middle);
+  return `${text.slice(0, half)}\n[markscheme left out ${left} characters here]\n${text.slice(-half)}`;
+}
+
+/** Cuts the longest messages, so that together they fit and each keeps its start and its end. */
+export function fitTogether(messages: string[], max: number): string[] {
+  let room = max;
+  let each = max;
+  messages.map((m) => m.length).sort((a, b) => a - b).forEach((length, i) => {
+    each = Math.floor(room / (messages.length - i));
+    room -= Math.min(length, each);
+  });
+  return messages.map((m) => cutMiddle(m, each));
+}
+
+/** Stands in the message for what only the app and the agent can see. */
+export const notShown = (kind: "image" | "document"): string => `[markscheme cannot show the ${kind} here]`;
+
+/** What of the request the checker is not shown, in words, or undefined when it has all of it. */
+export function unread(text: string): string | undefined {
+  const cut = cutBy(text);
+  const kinds = (["image", "document"] as const).filter((kind) => text.includes(notShown(kind)));
+  return [cut ? `${cut} characters in the middle` : "", ...kinds.map((kind) => (kind === "image" ? "an image" : "a document"))].filter(Boolean).join(", ") || undefined;
 }

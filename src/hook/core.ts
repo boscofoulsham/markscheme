@@ -21,7 +21,7 @@ import type { HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
 import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, takesBack, withdrawn } from "./claims.ts";
-import { isChat } from "./request.ts";
+import { cutMiddle, fitTogether, isChat, MAX_TASK, unread } from "./request.ts";
 import { handbackName, homeOf, loadState, MAX_REFUSED, redactedPrompt, redacted, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
 export const MAX_BLOCKS = 3;
@@ -31,10 +31,11 @@ const MAX_HANDBACK_BYTES = 1024 * 1024;
 const HANDBACK_FRESH_MS = 6 * 60 * 60 * 1000;
 const MAX_REASON = 6000;
 const STORE_TIMEOUT_MS = 5000;
-const MAX_MESSAGE = 4000;
-const MAX_TASK = 12_000;
+/** How much of the request before is shown as background. */
+const MAX_BACKGROUND = 12_000;
 /** How much of the agent's last message is kept, for a person who answers with "the second one". */
-const MAX_SAID = 1000;
+const MAX_SAID = 6000;
+const MAX_QUESTION = 4000;
 /** The checker's line in every message already says how independent it is. */
 const LAB_WARNING = /not known to come from a different lab/;
 
@@ -94,13 +95,17 @@ interface HandbackFile {
  * The first handback file this session has not had checked. The session's own file always counts; the shared
  * handback.json only when the message mentions a handback, since another session may have left it there.
  */
-function freshHandback(folders: string[], sessionId: string, mentioned: boolean, seen: string[], now: Date): HandbackFile | undefined {
+function freshHandback(folders: string[], sessionId: string, mentioned: boolean, seen: string[], now: Date, warnings: string[]): HandbackFile | undefined {
   const names = [handbackName(sessionId), ...(mentioned ? ["handback.json"] : [])];
   for (const path of names.flatMap((name) => folders.map((folder) => join(folder, HANDBACK_DIR, name)))) {
     try {
       const info = lstatSync(path);
       // A link could point anywhere, so only a plain file is read.
-      if (!info.isFile() || info.size > MAX_HANDBACK_BYTES || now.getTime() - info.mtimeMs > HANDBACK_FRESH_MS) continue;
+      if (!info.isFile() || now.getTime() - info.mtimeMs > HANDBACK_FRESH_MS) continue;
+      if (info.size > MAX_HANDBACK_BYTES) {
+        warnings.push(`${path} is larger than 1 MB and was not read`);
+        continue;
+      }
       const raw = readFileSync(path, "utf8");
       const hash = sha(raw);
       if (!seen.includes(hash)) return { path, raw, hash };
@@ -206,15 +211,12 @@ interface Turn {
 
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
 /** `after`: the chat it was asked in, as in "is it slow?" and then "Yes. Shall I cache it?". */
-const agentAsked = (question: string, after: string[] = []): string => `[The agent asked${after.length ? `, after ${after.map((m) => JSON.stringify(m)).join(" and ")}` : ""}] ${question}`;
+const agentAsked = (question: string, after: string[] = []): string => `[The agent asked${after.length ? `, after ${after.map((m) => JSON.stringify(m)).join(" and ")}` : ""}] ${cutMiddle(question, MAX_QUESTION)}`;
 const fromAgent = (line: string): boolean => line.startsWith("[The agent asked");
 
-/** The middle goes first: the start says what it is about, and the end has the last word. */
-const cutMiddle = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max / 2)}\n[cut]\n${text.slice(-max / 2)}`);
-
 function taskOf(messages: string[]): string {
-  const text = messages.length < 2 ? (messages[0] ?? "") : messages.map((m, i) => (fromAgent(m) ? m : `[Message ${i + 1}] ${m}`)).join("\n\n");
-  return cutMiddle(text, MAX_TASK);
+  const kept = fitTogether(messages, MAX_TASK);
+  return kept.length < 2 ? (kept[0] ?? "") : kept.map((m, i) => (fromAgent(m) ? m : `[Message ${i + 1}] ${m}`)).join("\n\n");
 }
 
 function titleOf(messages: string[]): string {
@@ -235,7 +237,7 @@ function startRequest(state: SessionState, turn: Turn): void {
 
 function takeMessages(state: SessionState, event: StopEvent, env: DecideInput["env"]): Turn {
   const reading = event.read?.(state.seen);
-  const fresh = (reading?.messages ?? []).map((m) => clip(redactedPrompt(m.text, env), MAX_MESSAGE));
+  const fresh = (reading?.messages ?? []).map((m) => cutMiddle(redactedPrompt(m.text, env), MAX_TASK));
   const last = reading?.messages.at(-1);
   if (last) state.seen = last.id;
   const tool = reading?.toolRunId ? { toolRunId: reading.toolRunId } : {};
@@ -248,8 +250,8 @@ function takeMessages(state: SessionState, event: StopEvent, env: DecideInput["e
   }
   // A turn that no message started, such as the end of a background task.
   if (reading?.reached && fresh.length === 0) return { ...current(false), chat: state.chat === true };
-  const before = [state.messages?.length ? taskOf(state.messages) : "", state.said ? `[The agent's answer ended] ${state.said}` : ""].filter(Boolean).join("\n\n");
-  const turn: Turn = { messages: fresh, ...(before ? { background: cutMiddle(before, MAX_MESSAGE) } : {}), ...(fresh.length > 0 ? { since: reading!.messages[0]!.id } : {}), chat: false, asked: true, missing: reading !== undefined && fresh.length === 0, ...tool };
+  const before = [state.messages?.length ? cutMiddle(taskOf(state.messages), MAX_BACKGROUND) : "", state.said ? `[The agent's answer ended] ${state.said}` : ""].filter(Boolean).join("\n\n");
+  const turn: Turn = { messages: fresh, ...(before ? { background: before } : {}), ...(fresh.length > 0 ? { since: reading!.messages[0]!.id } : {}), chat: false, asked: true, missing: reading !== undefined && fresh.length === 0, ...tool };
   if (!reading) {
     // Codex: one run for the session, as there is no telling whether this is another request.
     if (state.loop) Object.assign(state, newLoop());
@@ -349,6 +351,10 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const tooBroad = repo === real(homeOf(env)) || repo === parse(repo).root;
   const warnings = [...known];
   if (turn.missing) warnings.push("what you asked for was not found in the transcript, so it is not known whether the task is done");
+  const task = taskOf(turn.messages);
+  const missed = unread(task);
+  const notRead = missed && `part of what you asked was not read (${missed}), so it is not known whether the task is done`;
+  if (notRead) warnings.push(notRead);
   const say = (text: string, extra: string[] = []): string => {
     const all = [...(repo === real(workdir) || text.startsWith("markscheme: not checked") ? [] : [`checked ${repo}`]), ...warnings, ...extra.filter((w) => !LAB_WARNING.test(w))];
     return all.length ? `${text} (${clip(all.join("; "), 600)})` : text;
@@ -365,8 +371,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const claimed = claimsDone(message);
   const mentioned = mentionsHandback(message);
   const question = finalQuestion(message);
-  const fresh = freshHandback([...new Set([repo, real(workdir)])], sessionId, mentioned, state.handbacks, deps.now());
-  const task = taskOf(turn.messages);
+  const fresh = freshHandback([...new Set([repo, real(workdir)])], sessionId, mentioned, state.handbacks, deps.now(), warnings);
   const openText = (): string | undefined => (state.refused.length ? `markscheme: NOT DONE. ${stillOpen(state.refused)} Not checked again since.` : undefined);
 
   let opened: Promise<RunStore | null | undefined> | undefined;
@@ -566,7 +571,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const left = result.task_check?.claimed_whole === false ? (result.task_check.left ?? waits) : !changed && asksToChoose(question) ? waits : undefined;
   // Without the person's own words nothing can be said of the task.
   const found = result.task_check?.state ?? "unknown";
-  const taskState = found === "done" && (left || task === "") ? "unknown" : found;
+  const taskState = found === "done" && (left || task === "" || notRead) ? "unknown" : found;
   const doubt = result.task_check?.doubt ? ` The checker thinks the task is not finished, but could not prove it: ${clip(result.task_check.doubt, 400)}` : "";
   const openGap = taskState === "not_done" && !result.claims.some((c) => c.implicit) ? ` The task is not finished: ${clip(result.task_check?.gap ?? "no reason given", 400)}` : doubt;
   state.lastVerdict = result.verdict;
@@ -601,11 +606,14 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
     });
   }
   const taskNeeds = result.task_check?.withheld?.length ? `: ${wereWithheld(result.task_check.withheld)}` : "";
-  const notFinished = openGap.trim() || (left && task ? `The agent says that a part is left: ${clip(left, 300)}` : "") || `It is not known whether the task is done${taskNeeds}.`;
+  const notKnown = `It is not known whether the task is done${taskNeeds}.`;
+  const notFinished = openGap.trim() || (left && task ? `The agent says that a part is left: ${clip(left, 300)}` : "") || notKnown;
+  // The message to the person has this among its warnings already.
+  const whyNotDone = notRead && notFinished === notKnown ? `P${notRead.slice(1)}.` : notFinished;
 
   if (result.claims.length === 0) {
     state.unprovenAsked = false;
-    await leave("needs you", owing ? `NOT DONE. ${owing}` : `No claim to check.${history} ${notFinished}`, owing !== "");
+    await leave("needs you", owing ? `NOT DONE. ${owing}` : `No claim to check.${history} ${whyNotDone}`, owing !== "");
     if (owing || history || openGap) return { message: say(`markscheme: ${owing ? "NOT DONE" : "no new claim to check"}.${history}${openGap}`, owing ? result.warnings : []) };
     if (taskState === "done") return { message: say("markscheme: the message made no claim that could be proved. The checker found nothing missing from the task.") };
     if (changed) return { message: say(`markscheme: the checker found no claim in the final message, though ${changes.note}.`) };
@@ -616,8 +624,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
     // Proven work ends the loop. A later claim in a long session starts with its own allowance.
     Object.assign(state, { unprovenAsked: false, blocks: 0, stopped: false });
     if (taskState === "done" && !owing) await leave("done", result.summary);
-    else await leave("needs you", owing || `Verified ${result.claims.length} claim(s).${history} ${notFinished}`, owing !== "");
-    return { message: say(`markscheme: verified ${result.claims.length} claim(s) (checker ${checkerName(result)}).${history}${openGap || (taskState === "unknown" && !turn.chat ? ` ${notFinished}` : "")}`, result.warnings) };
+    else await leave("needs you", owing || `Verified ${result.claims.length} claim(s).${history} ${whyNotDone}`, owing !== "");
+    return { message: say(`markscheme: verified ${result.claims.length} claim(s) (checker ${checkerName(result)}).${history}${openGap || (taskState === "unknown" && !turn.chat && whyNotDone === notFinished ? ` ${notFinished}` : "")}`, result.warnings) };
   }
 
   const isRefuted = result.verdict === "refuted";

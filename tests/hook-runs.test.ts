@@ -66,7 +66,7 @@ const queued = (prompt: string): Entry => ({ type: "attachment", content: undefi
 const INTERRUPTED: Entry = { type: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] };
 
 /** One stop. `prompt` null: the turn exists only because the last one was sent back. */
-async function stop(prompt: string | null, message: string, check: Answer | "never" = DONE, extra: { signal?: AbortSignal; between?: Entry[]; cwd?: string } = {}) {
+async function stop(prompt: string | unknown[] | null, message: string, check: Answer | "never" = DONE, extra: { signal?: AbortSignal; between?: Entry[]; cwd?: string } = {}) {
   if (prompt !== null) log.push({ type: "user", content: prompt });
   log.push(...(extra.between ?? []), { type: "assistant", content: [{ type: "text", text: message }] });
   const path = join(root, "t.jsonl");
@@ -551,5 +551,91 @@ describe("what the checker is given and what it may not settle", () => {
     await stop("Add a price.", "Added.", DONE);
     expect(calls[2]?.input.claims).toEqual([]);
     expect(await runs()).toMatchObject([{ status: "failed", result: expect.stringContaining('Still not proved: "format pads"') }, { status: "done" }]);
+  });
+});
+
+describe("messages too long to read in full", () => {
+  const trace = (lines: number) => Array.from({ length: lines }, (_, i) => `    at step${i} (/srv/app/node_modules/express/lib/router/layer.js:${i}:12)`).join("\n");
+  const NOT_READ = /[Pp]art of what you asked was not read \(\d+ characters? in the middle\)/;
+
+  it("a pasted log keeps the request that follows it", async () => {
+    const prompt = `slug is wrong. The log:\n${trace(400)}\nPlease fix slug. Also add unslug, with a test.`;
+    expect(prompt.length).toBeGreaterThan(20_000);
+    const { message } = await stop(prompt, "Done.", DONE);
+    expect(calls[0]?.input.task).toBe(prompt);
+    expect(message).not.toMatch(NOT_READ);
+    expect((await runs())[0]?.status).toBe("done");
+  });
+
+  it("beyond the limit the middle goes, the checker is told, and the run is not done", async () => {
+    const prompt = `slug is wrong. The log:\n${trace(3000)}\nPlease fix slug. Also add unslug, with a test.`;
+    const { message } = await stop(prompt, "Done.", DONE);
+    const task = calls[0]!.input.task;
+    expect(task).toMatch(/^slug is wrong\.[\s\S]*\[markscheme left out \d+ characters here\][\s\S]*Please fix slug\. Also add unslug, with a test\.$/);
+    expect(task.length).toBeLessThan(61_000);
+    const left = Number(/left out (\d+)/.exec(task)![1]);
+    expect(task.replace(/\n\[markscheme left out \d+ characters here\]\n/, "").length + left).toBe(prompt.length);
+    expect(message).toMatch(NOT_READ);
+    expect((await runs())[0]).toMatchObject({ status: "needs_you", needs: { question: expect.stringMatching(NOT_READ) } });
+  });
+
+  it("stays not done after a send-back and after the answer to a question", async () => {
+    await stop(`Fix slug.\n${trace(3000)}\nAsk me before you commit.`, "Fixed.", LIE);
+    await stop(null, "Fixed now. Which branch should I commit to?", DONE);
+    const { message } = await stop("main", "Committed to main.", DONE);
+    expect(message).toMatch(NOT_READ);
+    expect((await runs()).map((r) => r.status)).toEqual(["needs_you"]);
+    // The next request was read in full.
+    await stop("Add a price.", "Added.", DONE);
+    expect((await runs()).at(-1)?.status).toBe("done");
+  });
+
+  it("several messages: the short ones stay whole and each long one keeps its end", async () => {
+    log.push({ type: "user", content: `First log:\n${trace(700)}\nFix the first.` }, INTERRUPTED, { type: "user", content: "And rename it to toSlug." }, INTERRUPTED);
+    const { message } = await stop(`Second log:\n${trace(700)}\nFix the second.`, "Done.", DONE);
+    const task = calls[0]!.input.task;
+    for (const part of ["First log:", "Fix the first.", "[Message 2] And rename it to toSlug.", "Second log:", "Fix the second."]) expect(task).toContain(part);
+    expect(task.length).toBeLessThan(61_000);
+    expect(message).toMatch(NOT_READ);
+    expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
+  it("is never taken for chat", async () => {
+    await stop(`What is this?\n${"lorem ipsum\n".repeat(8000)}`, "It is filler text.", { claims: [], task: { state: "done", claimed_whole: true } });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("an image is not read, and that is said", async () => {
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "" } };
+    const { message } = await stop([{ type: "text", text: "Make the page look like this. [Image #1]" }, image], "Done.", DONE);
+    expect(calls[0]?.input.task).toBe("Make the page look like this. [Image #1]\n[markscheme cannot show the image here]");
+    expect(message).toContain("part of what you asked was not read (an image)");
+    expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
+  it("an image alone is a message too", async () => {
+    await stop([{ type: "image", source: {} }], "Done, it looks like that now.", DONE);
+    expect(calls[0]?.input.task).toBe("[markscheme cannot show the image here]");
+    expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
+  it("what the agent offered is there for the answer", async () => {
+    const options = Array.from({ length: 30 }, (_, i) => `${i + 1}. Option ${i + 1}: move the parser into a module of its own, number ${i + 1}`).join("\n");
+    await stop("How does it parse?", `${options}\n\nWhich one do you want?`, { claims: [] });
+    await stop("The second one.", "Done.", DONE);
+    expect(calls.at(-1)?.input.background).toContain("Option 2: move the parser");
+  });
+
+  it("a long question of the agent's keeps its end", async () => {
+    await stop("Add a currency. Ask me which first.", `Should I add ${"one of the many currencies we know of, ".repeat(20)}or only euros?`);
+    await stop("Yes, only that.", "Done.", DONE);
+    expect(calls.at(-1)?.input.task).toContain("or only euros?");
+  });
+
+  it("a handback file too large to read is named", async () => {
+    mkdirSync(join(repo, ".markscheme"));
+    writeFileSync(join(repo, ".markscheme", "handback.json"), " ".repeat(1024 * 1024 + 1));
+    const { message } = await stop("Fix slug.", "Done. See the handback.", DONE);
+    expect(message).toContain("handback.json is larger than 1 MB and was not read");
   });
 });

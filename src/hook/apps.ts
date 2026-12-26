@@ -4,6 +4,7 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Lab } from "../agents/types.ts";
 import type { SessionCommand } from "../verify/session-log.ts";
+import { notShown } from "./request.ts";
 import { sha } from "./state.ts";
 
 export type AppId = "claude" | "codex" | "gemini";
@@ -98,6 +99,10 @@ function textOf(content: unknown): string {
   return content.map((part: { type?: unknown; text?: unknown }) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
 }
 
+/** A line for each image or document in a message, which only the agent was shown. */
+const attached = (content: unknown): string[] =>
+  Array.isArray(content) ? content.flatMap((part: { type?: unknown }) => (part?.type === "image" || part?.type === "document" ? [notShown(part.type)] : [])) : [];
+
 /** What Claude Code itself puts in a person's message. Any other tag is the person's own text. */
 const WRAPPER = /^\s*<(system-reminder|ide_[a-z_]+|command-[a-z]+|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|teammate-message|channel|user-prompt-submit-hook|user-memory-input)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/;
 
@@ -176,11 +181,13 @@ export function readTranscript(path: string, seen?: string): Reading {
       if (part?.type === "tool_use" && /markscheme.*__verify_(?:done|result)$/.test(String(part.name))) toolRunId ??= results.get(String(part.id));
     }
     const queued = typedMeanwhile(entry);
-    const text = textOf(queued ? entry.attachment?.prompt : content).trim();
-    if (text === "") continue;
+    const given = queued ? entry.attachment?.prompt : content;
+    const text = textOf(given).trim();
+    const unseen = attached(given);
+    if (text === "" && unseen.length === 0) continue;
     if (entry.type === "assistant") finalMessage ??= text;
     if (!queued && entry.type !== "user") continue;
-    const words = ownWords(text);
+    const words = [ownWords(text), ...unseen].filter(Boolean).join("\n");
     if (words === "") {
       if (/<local-command-(?:stdout|stderr)>/.test(text)) answeredByApp = true;
       continue;

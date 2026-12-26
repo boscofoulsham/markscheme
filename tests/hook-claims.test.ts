@@ -152,3 +152,9 @@ describe("arguing with the check", () => {
     expect(takesBack(message)).toBe(true);
   });
 });
+
+it("a message too long to scan is worth a check", () => {
+  const filler = "The parser reads one line at a time.\n".repeat(1000);
+  expect(claimsDone(filler)).toBe(false);
+  expect(claimsDone(`${filler}All tests pass.\n${filler}`)).toBe(true);
+});
