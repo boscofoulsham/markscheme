@@ -29,6 +29,7 @@ export interface VerifyDeps {
   openRunStore: typeof import("../runstate/index.ts").openRunStore;
   postVerdict: typeof import("../runstate/index.ts").postVerdict;
   finalStatus: typeof import("../runstate/index.ts").finalStatus;
+  runsUrl: typeof import("../runstate/index.ts").runsUrl;
   labOf: typeof import("../agents/index.ts").labOf;
   detectHostLab: typeof import("../agents/index.ts").detectHostLab;
 }
@@ -265,7 +266,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       }[result.verdict],
     );
     lines.push(
-      env.MARKSCHEME_RUNS_URL
+      deps.runsUrl(env)
         ? "Run state: markscheme posts check events itself. Post run_events yourself only if a warning says that failed."
         : "Run state: run_events holds the check events. If you have a commonplace connector, post each one with run_update.",
     );

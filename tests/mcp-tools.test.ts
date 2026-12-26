@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createVerifyTools, type VerifyDeps, type VerifyToolOptions } from "../src/mcp/verify-tools.ts";
 import { registerTool, ToolTable, type ToolContext } from "../src/mcp/tools.ts";
 import { toolTable } from "../src/mcp/index.ts";
-import { finalStatus } from "../src/runstate/index.ts";
+import { finalStatus, runsUrl } from "../src/runstate/index.ts";
 import type { HandbackInput, VerifyResult } from "../src/verify/types.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "mcp-tools-"));
@@ -32,6 +32,7 @@ function fake(over: Partial<Record<keyof VerifyDeps, unknown>> = {}): VerifyDeps
     settleFindings: async ({ checker }: any) => ({ ...result("verified"), checker }),
     openRunStore: () => ({ id: "local" }),
     finalStatus,
+    runsUrl,
     postVerdict: async () => ({ runId: "run-new", warnings: ["posted late"] }),
     labOf: (t?: string) => (t?.includes("codex") ? "openai" : undefined),
     detectHostLab: () => undefined,

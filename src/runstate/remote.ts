@@ -32,16 +32,17 @@ interface Reply {
   error?: { message?: unknown };
 }
 
-function parseUrl(raw: string): URL | string {
+/** The address, or why it cannot be used. */
+export function parseRunsUrl(raw: string): URL | string {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    return "MARKSCHEME_RUNS_URL is not a URL";
+    return "the run server address (MARKSCHEME_RUNS_URL or runs_url) is not a URL";
   }
-  if (url.username || url.password) return "MARKSCHEME_RUNS_URL must not hold a login; use MARKSCHEME_RUNS_TOKEN";
+  if (url.username || url.password) return "the run server address (MARKSCHEME_RUNS_URL or runs_url) must not hold a login; use MARKSCHEME_RUNS_TOKEN";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname))) {
-    return "MARKSCHEME_RUNS_URL must use https (http is allowed for localhost only)";
+    return "the run server address (MARKSCHEME_RUNS_URL or runs_url) must use https (http is allowed for localhost only)";
   }
   return url;
 }
@@ -96,8 +97,8 @@ export class CommonplaceRunStore implements RunStore {
   private session: Promise<string | undefined> | undefined;
   private nextId = 1;
 
-  constructor(env: Record<string, string | undefined>, options: { timeoutMs?: number } = {}) {
-    this.url = parseUrl(env.MARKSCHEME_RUNS_URL?.trim() ?? "");
+  constructor(url: string, env: Record<string, string | undefined>, options: { timeoutMs?: number } = {}) {
+    this.url = parseRunsUrl(url);
     this.token = env.MARKSCHEME_RUNS_TOKEN?.trim() || undefined;
     this.secrets = [...secretValues(env), ...(this.token ? [this.token] : [])];
     this.clean = cleaner(env);

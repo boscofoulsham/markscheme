@@ -1,6 +1,7 @@
 // Run state (contract A): where verdicts are posted, and `markscheme runs` to read the local ones.
 
 import { parseArgs } from "node:util";
+import { loadUserConfig } from "../agents/config.ts";
 import { UsageError } from "../errors.ts";
 import type { CommandHandler } from "../types.ts";
 import { LocalRunStore } from "./local.ts";
@@ -11,18 +12,24 @@ export { markschemeHome } from "./home.ts";
 export { NoSuchRunError } from "./local.ts";
 export { finalStatus, markChecking, postVerdict, type Posted, type PostOptions } from "./post.ts";
 
+/** The run server: MARKSCHEME_RUNS_URL, then runs_url in config.yml. The hook and the MCP server drop a variable no one pinned. */
+export function runsUrl(env: Record<string, string | undefined>): string | undefined {
+  return env.MARKSCHEME_RUNS_URL?.trim() || loadUserConfig(env).runsUrl || undefined;
+}
+
 /**
- * The commonplace store when MARKSCHEME_RUNS_URL is set, else the local one. Never throws for a bad setting: the
+ * The commonplace store when there is a run server, else the local one. Never throws for a bad setting: the
  * store's calls fail instead, so that a typo cannot stop a check.
  */
 export function openRunStore(env: Record<string, string | undefined>, options: { timeoutMs?: number } = {}): RunStore {
-  return env.MARKSCHEME_RUNS_URL?.trim() ? new CommonplaceRunStore(env, options) : new LocalRunStore(env);
+  const url = runsUrl(env);
+  return url ? new CommonplaceRunStore(url, env, options) : new LocalRunStore(env);
 }
 
 const HELP = `Usage: markscheme runs [--json]
 
 Lists the runs kept on this machine (under ~/.markscheme/runs, or MARKSCHEME_HOME) with their check results.
-Runs posted to MARKSCHEME_RUNS_URL are on that server, not here.
+Runs posted to MARKSCHEME_RUNS_URL, or runs_url in config.yml, are on that server, not here.
 `;
 
 /** Claims and evidence are agent text: no control characters may reach the terminal. */

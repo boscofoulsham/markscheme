@@ -18,14 +18,14 @@ export { serve } from "./server.ts";
 export { createVerifyTools } from "./verify-tools.ts";
 
 const HELP = `Usage: markscheme mcp [--repo <dir>] [--checker <spec>] [--model <m>] [--effort <e>] [--timeout <seconds>]
-                      [--home <dir>]
+                      [--home <dir>] [--runs-url <url>]
 
 A Model Context Protocol server on stdin and stdout with the tools verify_done, verify_result, verify_brief and
 verify_submit. An MCP client starts it; it is not meant to be typed at. The options are for the person who sets
 up the client: the agent calling the tools cannot choose its own checker. "markscheme setup" writes them.
 
-The app that starts the server can pass on variables that a repository set, so those that choose a checker are ignored
-here. Settings come from config.yml in --home, which is ~/.markscheme of your account unless you say otherwise.
+The app that starts the server can pass on variables that a repository set, so those that choose a checker or a
+run server are ignored here. Settings come from config.yml in --home, which is ~/.markscheme of your account unless you say otherwise.
 `;
 
 export async function loadVerifyDeps(): Promise<VerifyDeps> {
@@ -46,6 +46,7 @@ export async function loadVerifyDeps(): Promise<VerifyDeps> {
     openRunStore: runstate.openRunStore,
     postVerdict: runstate.postVerdict,
     finalStatus: runstate.finalStatus,
+    runsUrl: runstate.runsUrl,
     labOf: agents.labOf,
     detectHostLab: agents.detectHostLab,
   };
@@ -105,6 +106,7 @@ export const cmdMcp: CommandHandler = async (args, io) => {
       effort: { type: "string" },
       timeout: { type: "string" },
       home: { type: "string" },
+      "runs-url": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -114,7 +116,7 @@ export const cmdMcp: CommandHandler = async (args, io) => {
   }
   const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
   if (seconds !== undefined && !(seconds > 0 && seconds <= 86_400)) throw new UsageError("--timeout must be a number of seconds");
-  const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}) });
+  const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}), ...(values["runs-url"] ? { runsUrl: values["runs-url"] } : {}) });
   const note = ignoredNote(ignored);
   if (note) io.stderr(`markscheme mcp: ${note}\n`);
   const options: VerifyToolOptions = {

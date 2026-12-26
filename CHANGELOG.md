@@ -8,13 +8,19 @@ For agents that say "done" when it isn't. v1 and v2 configs, commands and result
 
 - **Done check** (`markscheme verify`, see [docs/done-check.md](docs/done-check.md))
   - An independent checker tries to prove or refute each claim in a handback, and markscheme replays its proofs.
-  - Adapters for Claude Code, Codex, Gemini CLI and a command of your own. No API key: keys are removed unless `MARKSCHEME_ALLOW_API_KEYS=1`.
-  - Run live with Claude only. Codex and Gemini are **not run live**.
+  - Adapters for Claude Code, Codex, Antigravity, Gemini CLI and a command of your own. No API key: keys are removed unless `MARKSCHEME_ALLOW_API_KEYS=1`.
+  - Run live with Claude only. Codex, Antigravity and Gemini are **not run live**.
   - `markscheme setup`, an MCP server (`markscheme mcp`) and a stop hook.
   - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against a fake only.
   - A benchmark of seeded false and true handbacks in `evals/done-check`.
 - **Loop governor** (`markscheme loop`, `loop_check`, see [docs/loop-governor.md](docs/loop-governor.md))
   - Answers continue, diagnose, redesign or stop, and refuses further rounds until a diagnosis is recorded.
+- **Evals written for you** (`markscheme write-evals`, see [docs/improve.md](docs/improve.md))
+  - Writes realistic cases with a held-out set for a repo, a skill or a goal, and sets aside cases that do not tell good from bad.
+- **Automatic improvement** (`markscheme improve`)
+  - Proposes a change from real failures. Keeps it only when the checks and a blind judge both prefer it on held-out cases.
+- **Comparisons** (`markscheme bench` and `choose`, see [docs/bench.md](docs/bench.md))
+  - Compares apps, models, effort levels and skills on quality, time and tokens, with a live run over six Claude setups in `examples/bench/results`.
 - **Live judge runs**: `calibrate` has been run through a signed-in Claude CLI (see `examples/calibration/live`).
 
 ## 2.1.1

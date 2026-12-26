@@ -318,6 +318,16 @@ describe("bench", () => {
     expect(stored).not.toContain("invented.person");
   });
 
+  it("redacts secrets before an attempt is stored", async () => {
+    const p = project(ONE, { n: 1, kinds: ["sort"] });
+    const key = `sk_live_${"4eC39HqLyjWDarjtT1zdp7dc"}`;
+    await cmdBench(args(p), io(p.dir), fakes({ claude: { answer: () => ({ text: `the key is ${key}` }) } }));
+    const dir = join(p.dir, "out", "attempts");
+    const stored = readdirSync(dir).map((n) => readFileSync(join(dir, n), "utf8")).join("");
+    expect(stored).toContain("the key is");
+    expect(stored).not.toContain(key);
+  });
+
   it("takes a folder as the suite, and lists every flag in its help", async () => {
     const p = project(TWO, { n: 1 });
     expect(await cmdBench(["--suite", p.dir, "--arms", p.arms, "--out", "out"], io(p.dir), fakes({ claude: {}, codex: {} }))).toBe(0);

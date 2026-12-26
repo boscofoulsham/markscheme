@@ -80,16 +80,30 @@ On the command line the order is `--checker`, then `MARKSCHEME_CHECKER`, then `c
 
 With no model named, the CLI's own default model is used, which may be a large one.
 
-A program inside the repository is never run as the checker, even when it comes first on `PATH`.
+A program inside the repository is never run as the checker, even when it comes first on `PATH`. The same holds for the agents and the `claude-cli` judge in the other commands, where the repository is the one you are in.
+
+`--fresh` checks again when a verdict for the same work is already stored.
+
+### What a checker can reach
+
+A check gives the checker a shell, so it can read and write anywhere you can. `write-evals` asks for less when it only has files to read, and the CLIs differ in how far they hold to that:
+
+| CLI | When it may only read |
+|---|---|
+| Claude Code | Reads only inside the working folder. Checked live |
+| Codex | Cannot write, but can read any file you can. `read-only` limits writing, not reading |
+| Antigravity | Its rules refuse writing and commands, but let it read any file you can. Not run live |
+| Gemini CLI | Google says its file tools stay in the workspace. Not run live |
 
 ## Settings
 
-The stop hook and the MCP server ignore the variables that can change a verdict, and say so when one is set, because a repository can set variables for them. They read `~/.markscheme/config.yml` in your account's home, and the `--home` and `--checker` flags that `setup` writes. In the file:
+The stop hook and the MCP server ignore the variables that can change a verdict, and `MARKSCHEME_RUNS_URL`, because a repository can set variables for them. They say so when one is set. They read `~/.markscheme/config.yml` in your account's home, and the `--home`, `--checker` and `--runs-url` flags that `setup` writes. In the file:
 
 ```yaml
 allow_api_keys: true            # the same as MARKSCHEME_ALLOW_API_KEYS=1
 programs:                       # full paths of CLIs that are not on PATH
   claude: /opt/claude/bin/claude
+runs_url: https://runs.example/mcp   # the same as MARKSCHEME_RUNS_URL
 ```
 
 On the command line, the variables outrank the file.
@@ -101,9 +115,9 @@ On the command line, the variables outrank the file.
 | `MARKSCHEME_HOME` | Where config, verdicts, hook state, loops and runs are kept. Default `~/.markscheme` |
 | `MARKSCHEME_GENERIC_COMMAND` | The command for the `generic` checker |
 | `MARKSCHEME_RUNS_URL` | Send run state to a commonplace server instead of local files. `https`, or `http` on localhost |
-| `MARKSCHEME_RUNS_TOKEN` | Bearer token for that server |
+| `MARKSCHEME_RUNS_TOKEN` | Bearer token for that server. The hook and the MCP server read this one too |
 | `MARKSCHEME_CLAUDE_BIN`, `MARKSCHEME_CODEX_BIN`, `MARKSCHEME_GEMINI_BIN`, `MARKSCHEME_ANTIGRAVITY_BIN` | Path to a CLI that is not on `PATH` |
-| `MARKSCHEME_CHECKING` | Set by markscheme for checker processes and replays. The hook does nothing when it is set |
+| `MARKSCHEME_CHECKING` | Set by markscheme for checker processes and replays. The hook does not check when it is set, and says so |
 
 ### Any other CLI: the generic checker
 
@@ -135,16 +149,25 @@ Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes 
 | Gemini CLI | `~/.gemini/settings.json` | Trust the folder (`/permissions`). In an untrusted folder Gemini turns MCP servers off |
 | Antigravity | `~/.gemini/config/mcp_config.json` | Ask the agent to call `verify_done`: this adds the MCP server only, there is no stop hook yet |
 
-`--home <dir>` and `--checker <spec>` are written into the hook and MCP commands. Without them, `MARKSCHEME_HOME` and `MARKSCHEME_CHECKER` are written if you have them set when you run `setup`.
+These `setup` options are written into the hook and MCP commands. Without one, its variable is written if you have it set when you run `setup`.
 
-For Codex, the MCP server is given only `MARKSCHEME_RUNS_URL` and `MARKSCHEME_RUNS_TOKEN` from the environment. `setup` never changes a markscheme entry that is already in `config.toml`: it says when you have to replace one by hand.
+| Option | Variable | What it does |
+|---|---|---|
+| `--home <dir>` | `MARKSCHEME_HOME` | Where markscheme keeps its settings, verdicts and runs |
+| `--checker <spec>` | `MARKSCHEME_CHECKER` | Who checks |
+| `--runs-url <url>` | `MARKSCHEME_RUNS_URL` | The server that run state is sent to, with your `MARKSCHEME_RUNS_TOKEN` |
+
+If you used `MARKSCHEME_RUNS_URL` with an older setup, run `setup` again. Until then the hook and the MCP server keep run state in local files.
+
+For Codex, the MCP server is given only `MARKSCHEME_RUNS_TOKEN` from the environment. `setup` never changes a markscheme entry that is already in `config.toml`: it says when you have to replace one by hand.
 
 ## The stop hook
 
 The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 
 - **Nothing claimed:** the agent finishes at once, and nothing is spent. A filter reads the last message for words such as done, fixed or passes. It reads English only.
-- **Claims** come from the final message, and from `.markscheme/handback.json` if the agent wrote a new one.
+- **Claims** come from the final message, and from a new handback file: the session's own `.markscheme/handback-<id>.json`, which the hook names when it sends the agent back, or `.markscheme/handback.json` if the message mentions a handback.
+- **Refused earlier:** a claim that was refused is checked again with every later one, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and the run is not set to `done`.
 - **Refuted:** the agent is sent back with the claim, the command and what it printed.
 - **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
 - **Verified:** it finishes, with a line saying who checked.
@@ -301,7 +324,7 @@ Each run is `~/.markscheme/runs/<id>.json`, with its events in `<id>.events.json
 
 A `verify` with no `run_id` ends its own run: `done` if the claims are verified and the task is done, `needs_you` if the check was skipped or the task is not known to be done, otherwise `failed`. With a `run_id`, the run is left `running`. Under the hook, a run is `done` only after a verified check.
 
-With `MARKSCHEME_RUNS_URL` set, markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
+With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSCHEME_RUNS_URL`), markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
 
 ## Limits
 

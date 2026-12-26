@@ -5,16 +5,15 @@
 // CLAUDE.md, and a timeout kills the whole process group.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
+import { launchPath, labProgram, type Program } from "../agents/program.ts";
 import type { Judge, JudgeRequest, JudgeResponse, JudgeUsage } from "../types.ts";
 import { buildSystemPrompt, validateAgainstSchema, wrapMaterial } from "./prompt.ts";
 
 export const CLAUDE_BIN_ENV_VAR = "MARKSCHEME_CLAUDE_BIN";
 export const CLAUDE_MAX_BUDGET_ENV_VAR = "MARKSCHEME_CLAUDE_MAX_BUDGET_USD";
-export const DEFAULT_CLAUDE_BIN = "claude";
 export const DEFAULT_CLAUDE_CLI_TIMEOUT_MS = 120_000;
 /** Stdout beyond this size is treated as a failure rather than buffered without limit. */
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
@@ -33,27 +32,12 @@ export interface ClaudeCliJudgeOptions {
   timeoutMs?: number;
 }
 
-function binaryName(env: Env): string {
-  return env[CLAUDE_BIN_ENV_VAR]?.trim() || DEFAULT_CLAUDE_BIN;
-}
-
-function isExecutableFile(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** The same lookup as the done check's: never a program from the current repository, and `programs:` in config.yml counts. */
+const claudeProgram = (env: Env): Program => labProgram("claude CLI", "claude", CLAUDE_BIN_ENV_VAR, env);
 
 /** True when the binary is an existing executable path, or can be found on PATH. Never spawns. */
 export function claudeBinaryAvailable(env: Env = process.env): boolean {
-  const bin = binaryName(env);
-  if (bin.includes("/") || bin.includes("\\")) return isExecutableFile(bin);
-  const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-  const extensions = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD").split(";") : [""];
-  return dirs.some((dir) => extensions.some((ext) => isExecutableFile(join(dir, bin + ext))));
+  return claudeProgram(env).find() !== undefined;
 }
 
 /**
@@ -79,6 +63,11 @@ export function buildClaudeArgs(req: JudgeRequest, model: string | undefined, en
   const budget = env[CLAUDE_MAX_BUDGET_ENV_VAR]?.trim();
   if (budget) args.push("--max-budget-usd", budget);
   return args;
+}
+
+function notFound(program: Program): string {
+  const { reason } = program.missing();
+  return reason === "claude CLI is not installed" ? NOT_FOUND : reason;
 }
 
 type RunResult =
@@ -194,7 +183,9 @@ function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model:
  * file. The CLI runs with that folder as its working directory, so no project settings or CLAUDE.md are found.
  * The folder is removed afterwards, whatever happened.
  */
-async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, env: Env, timeoutMs: number): Promise<RunResult> {
+async function runInPrivateFolder(program: Program, req: JudgeRequest, model: string | undefined, env: Env, timeoutMs: number): Promise<RunResult> {
+  const bin = program.find();
+  if (bin === undefined) return { kind: "not-found" };
   let dir: string;
   try {
     dir = await mkdtemp(join(tmpdir(), "markscheme-judge-"));
@@ -205,7 +196,7 @@ async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, 
     const promptFile = join(dir, "system-prompt.txt");
     await writeFile(promptFile, buildSystemPrompt(req.rubric), { encoding: "utf8", mode: 0o600, flag: "wx" });
     const args = [...buildClaudeArgs(req, model, env), "--system-prompt-file", promptFile];
-    return await run(binaryName(env), args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, env, dir);
+    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, { ...env, PATH: launchPath(bin, env, program.avoid) }, dir);
   } catch (err) {
     return { kind: "failed", reason: `could not prepare the claude CLI call (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   } finally {
@@ -219,14 +210,15 @@ async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, 
  */
 export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
   const env = opts.env ?? process.env;
+  const program = claudeProgram(env);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS;
   return {
     id: `claude-cli:${opts.model ?? "default"}`,
-    available: () => claudeBinaryAvailable(env),
+    available: () => program.find() !== undefined,
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
-      const ran = await runInPrivateFolder(req, opts.model, env, timeoutMs);
+      const ran = await runInPrivateFolder(program, req, opts.model, env, timeoutMs);
       switch (ran.kind) {
-        case "not-found": return { status: "skipped", reason: NOT_FOUND };
+        case "not-found": return { status: "skipped", reason: notFound(program) };
         case "timeout": return { status: "error", reason: `claude CLI timed out after ${Math.round(timeoutMs / 1000)} s` };
         case "failed": return { status: "error", reason: ran.reason };
         case "exited": {

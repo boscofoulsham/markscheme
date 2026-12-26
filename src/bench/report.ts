@@ -124,7 +124,18 @@ export function renderBench(b: Bench): string {
     out.push("Fewer than two arms have results, so there is nothing to compare.");
   } else {
     const clear = b.comparisons.filter(isClear);
-    if (clear.length > 0) out.push(table(["cases of", "measure", "pair", "shared cases", "difference", "adjusted p"], clear.map(comparisonRow)), "");
+    const main = clear.filter((c) => c.scope === "all" || c.metric === "quality");
+    if (main.length > 0) out.push(table(["cases of", "measure", "pair", "shared cases", "difference", "adjusted p"], main.map(comparisonRow)), "");
+    if (main.some((c) => c.metric !== "quality" && c.lo !== null && c.hi !== null && c.lo < 0 && c.hi > 0)) {
+      out.push("Where an interval crosses zero, nearly every case leans the same way but a few large ones decide the mean, so its size is uncertain.", "");
+    }
+    const inKinds = [...new Set(clear.map((c) => c.scope))].filter((s) => s !== "all").flatMap((scope) =>
+      (["ms", "tokens"] as const).flatMap((metric) => {
+        const rows = clear.filter((c) => c.scope === scope && c.metric === metric);
+        return rows.length ? [`- ${clean(scope)}, ${metric === "ms" ? "faster" : "fewer tokens"}: ${leads(rows)}`] : [];
+      }),
+    );
+    if (inKinds.length > 0) out.push("Time and tokens within one kind:", "", ...inKinds, "");
     const count = (metric: BenchComparison["metric"]) => {
       const rows = b.comparisons.filter((c) => c.metric === metric && c.verdict !== "not comparable");
       return `${rows.filter((c) => !isClear(c)).length} of ${rows.length} for ${MEASURES[metric]}`;

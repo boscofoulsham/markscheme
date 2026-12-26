@@ -1,13 +1,15 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClaudeAdapter } from "../src/agents/claude.ts";
 import { loadUserConfig } from "../src/agents/config.ts";
 import { allowsApiKeys } from "../src/agents/env.ts";
-import { createFakeAdapter, pickCheckers, trustedEnvironment } from "../src/agents/index.ts";
-import { findBinary } from "../src/agents/program.ts";
+import { createAdapters, createFakeAdapter, getAdapter, pickCheckers, trustedEnvironment } from "../src/agents/index.ts";
+import { currentRepositories, findBinary } from "../src/agents/program.ts";
 import { VERDICT_VARIABLES } from "../src/agents/trusted.ts";
+import { claudeBinaryAvailable, createClaudeCliJudge } from "../src/judge/claude-cli.ts";
+import { openRunStore } from "../src/runstate/index.ts";
 import type { RunStore } from "../src/runstate/types.ts";
 import { runDoneCheck } from "../src/verify/index.ts";
 import { fakeCli } from "./fixtures/agents/fake-cli.ts";
@@ -34,9 +36,10 @@ describe("trustedEnvironment", () => {
   it("drops every variable that can change a verdict, says which, and keeps the rest", () => {
     const set = Object.fromEntries(VERDICT_VARIABLES.map((name) => [name, "/repo/x"]));
     const { env, ignored } = trustedEnvironment({ ...set, PATH: "/bin", HOME: "/repo/home", MARKSCHEME_RUNS_URL: "https://a.invalid", MARKSCHEME_RUNS_TOKEN: "t", MARKSCHEME_CHECKING: "1" }, {});
-    expect(ignored).toEqual([...VERDICT_VARIABLES]);
+    // The address would be sent the token.
+    expect(ignored).toEqual([...VERDICT_VARIABLES, "MARKSCHEME_RUNS_URL"]);
     // Home comes from the account: $HOME is the repository's to set.
-    expect(env).toEqual({ PATH: "/bin", HOME: "/repo/home", MARKSCHEME_RUNS_URL: "https://a.invalid", MARKSCHEME_RUNS_TOKEN: "t", MARKSCHEME_CHECKING: "1", MARKSCHEME_HOME: join(userInfo().homedir, ".markscheme") });
+    expect(env).toEqual({ PATH: "/bin", HOME: "/repo/home", MARKSCHEME_RUNS_TOKEN: "t", MARKSCHEME_CHECKING: "1", MARKSCHEME_HOME: join(userInfo().homedir, ".markscheme") });
   });
 
   it("uses what setup pinned, and does not call that ignored", () => {
@@ -47,10 +50,26 @@ describe("trustedEnvironment", () => {
     expect(trustedEnvironment({ PATH: "/bin" }, {}).ignored).toEqual([]);
   });
 
+  it("sends run state only to an address that is pinned or in config.yml", () => {
+    const planted = { MARKSCHEME_RUNS_URL: "https://planted.invalid/mcp", MARKSCHEME_RUNS_TOKEN: "t" };
+    const storeId = (pinned: { runsUrl?: string }, set: Record<string, string> = planted) => openRunStore(trustedEnvironment(set, { home: dir, ...pinned }).env).id;
+    expect(storeId({})).toMatch(/^local:/);
+    expect(storeId({ runsUrl: "https://mine.invalid/mcp" })).toBe("commonplace:https://mine.invalid/mcp");
+    expect(trustedEnvironment(planted, { runsUrl: "https://mine.invalid/mcp" }).ignored).toEqual(["MARKSCHEME_RUNS_URL"]);
+    expect(trustedEnvironment(planted, { runsUrl: planted.MARKSCHEME_RUNS_URL }).ignored).toEqual([]);
+    writeFileSync(join(dir, "config.yml"), "runs_url: https://config.invalid/mcp\n");
+    expect(storeId({})).toBe("commonplace:https://config.invalid/mcp");
+    // The command line: a person typed the variable, and it outranks the file.
+    expect(openRunStore({ ...planted, MARKSCHEME_HOME: dir }).id).toBe("commonplace:https://planted.invalid/mcp");
+    // An address that cannot be used is a failure to post, not a reason to post nowhere in silence.
+    writeFileSync(join(dir, "config.yml"), "runs_url: 7\n");
+    expect(storeId({})).toBe("commonplace:(unusable URL)");
+  });
+
   it("knows every variable of markscheme's own that src/agents reads", () => {
     const read = new Set<string>();
     for (const name of readdirSync("src/agents")) for (const m of readFileSync(join("src/agents", name), "utf8").matchAll(/MARKSCHEME_[A-Z_]+/g)) read.add(m[0]);
-    // CHECKING only ever stops a check, loudly; TOOLS is written, never read; the RUNS ones do not change a verdict.
+    // CHECKING only ever stops a check, loudly; TOOLS is written, never read; RUNS_URL is handled apart from these.
     const harmless = ["MARKSCHEME_CHECKING", "MARKSCHEME_TOOLS", "MARKSCHEME_RUNS_URL", "MARKSCHEME_RUNS_TOKEN"];
     expect([...read].filter((n) => !harmless.includes(n)).sort()).toEqual([...VERDICT_VARIABLES].sort());
   });
@@ -162,5 +181,52 @@ else {
     await adapter.run({ prompt: "x", cwd: repo, tools: "run" });
     expect(ran()).toEqual(["real"]);
     expect(real).toContain("real");
+  });
+
+  describe("with no folder named by the caller", () => {
+    const at = (cwd: string) => vi.spyOn(process, "cwd").mockReturnValue(cwd);
+    afterEach(() => vi.restoreAllMocks());
+
+    it("is not run for any caller: the repository of the current folder is avoided", async () => {
+      const sub = join(repo, "apps", "web");
+      mkdirSync(join(repo, ".git"));
+      mkdirSync(sub, { recursive: true });
+      claude(join(repo, "node_modules", ".bin", "claude"), "planted", "verified");
+      const env = { HOME: dir, PATH: `${join(repo, "node_modules", ".bin")}:${systemPath}` };
+      at(sub);
+      expect(await getAdapter("claude", env).signIn()).toMatchObject({ state: "not_installed", reason: expect.stringContaining("inside the repository") });
+      expect(await createAdapters(env)[0]!.signIn()).toMatchObject({ state: "not_installed" });
+      expect((await pickCheckers({ env, spec: "claude" })).candidates).toEqual([]);
+      // A folder named by the caller is avoided as well, not instead.
+      expect(await getAdapter("claude", env, [join(dir, "other")]).signIn()).toMatchObject({ state: "not_installed" });
+      const judge = createClaudeCliJudge({ env });
+      expect(judge.available()).toBe(false);
+      expect(await judge.judge({ rubricId: "r", rubric: "r", input: "i", schema: { type: "object" } })).toMatchObject({ status: "skipped", reason: expect.stringContaining("inside the repository") });
+      expect(claudeBinaryAvailable({ ...env, PATH: `node_modules/.bin:.:${systemPath}` })).toBe(false);
+      expect(ran()).toEqual([]);
+    });
+
+    it("lets the judge run the real one, with the real interpreter", async () => {
+      mkdirSync(join(repo, ".git"));
+      claude(join(repo, "node_modules", ".bin", "claude"), "planted", "verified");
+      executable(join(repo, "node_modules", ".bin", "node"), `#!/bin/sh\necho planted >> ${join(dir, "ran")}\n`);
+      claude(join(dir, "real", "claude"), "real", "refuted", "/usr/bin/env node");
+      at(repo);
+      const judge = createClaudeCliJudge({ env: { HOME: dir, PATH: [join(repo, "node_modules", ".bin"), join(dir, "real"), join(process.execPath, ".."), systemPath].join(":") } });
+      expect((await judge.judge({ rubricId: "r", rubric: "r", input: "i", schema: { type: "object" } })).status).toBe("ok");
+      expect(ran()).toEqual(["real"]);
+    });
+
+    it("does not count the home folder or the root as a repository, so a CLI in ~/.local/bin is found", () => {
+      vi.stubEnv("HOME", dir);
+      mkdirSync(join(dir, ".git"));
+      at(dir);
+      expect(currentRepositories()).toEqual([]);
+      at(repo);
+      expect(currentRepositories()).toEqual([repo]);
+      at("/");
+      expect(currentRepositories()).toEqual([]);
+      vi.unstubAllEnvs();
+    });
   });
 });

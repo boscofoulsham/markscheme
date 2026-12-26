@@ -1,11 +1,14 @@
 // Finds the program behind an adapter. The repository under check must not supply it: `npm run` and an activated
 // virtual environment put the repository's own folders first on PATH, and a planted "claude" would write its own verdict.
 //
+// The repository of the current folder is avoided for every caller, whatever else the caller names.
+//
 // Limits: this guards the program and the interpreter it is started with, not everything on the machine. A program
 // planted outside the repository, by an agent that runs as the user, is found like any other.
 
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadUserConfig, type ProgramId } from "./config.ts";
 import type { SignIn } from "./types.ts";
 
@@ -36,6 +39,24 @@ function isUnder(folders: readonly string[], path: string): boolean {
   );
 }
 
+/**
+ * The current folder and the git repositories it is in. The home folder, or one that holds it, is left out: programs
+ * the user installed are under it.
+ */
+export function currentRepositories(): string[] {
+  let cwd: string;
+  try {
+    cwd = realpathSync(process.cwd());
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  for (let at = cwd; at !== dirname(at) && !isUnder([at], homedir()); at = dirname(at)) {
+    if (at === cwd || lstatSync(join(at, ".git"), { throwIfNoEntry: false })) found.push(at);
+  }
+  return found;
+}
+
 const pathEntries = (env: Env): string[] => (env.PATH ?? "").split(delimiter);
 
 /**
@@ -43,7 +64,9 @@ const pathEntries = (env: Env): string[] => (env.PATH ?? "").split(delimiter);
  * the folders in `avoid` is ever returned.
  */
 export function findBinary(name: string, env: Env, avoid: readonly string[] = []): string | undefined {
-  const candidates = name.includes("/") ? [resolve(name)] : pathEntries(env).filter((dir) => isAbsolute(dir)).map((dir) => join(dir, name));
+  const extensions = process.platform === "win32" ? ["", ...(env.PATHEXT ?? ".EXE;.CMD").split(";")] : [""];
+  const paths = /[/\\]/.test(name) ? [resolve(name)] : pathEntries(env).filter((dir) => isAbsolute(dir)).map((dir) => join(dir, name));
+  const candidates = paths.flatMap((path) => extensions.map((extension) => path + extension));
   return candidates.find((path) => isExecutableFile(path) && !isUnder(avoid, path));
 }
 
@@ -81,14 +104,15 @@ export interface Program {
   avoid: readonly string[];
 }
 
-export function programNamed(label: string, name: string, env: Env, avoid: readonly string[] = []): Program {
+export function programNamed(label: string, name: string, env: Env, named: readonly string[] = []): Program {
+  const avoid = [...named, ...currentRepositories()];
   let found: string | undefined;
   return {
     avoid,
     find: () => (found ??= findBinary(name, env, avoid)),
     missing() {
-      const named = name.includes("/") ? [resolve(name)] : pathEntries(env).filter((dir) => isAbsolute(dir));
-      const planted = named.some((path) => isUnder(avoid, path)) || (avoid.length > 0 && findBinary(name, env) !== undefined);
+      const places = /[/\\]/.test(name) ? [resolve(name)] : pathEntries(env).filter((dir) => isAbsolute(dir));
+      const planted = places.some((path) => isUnder(avoid, path)) || findBinary(name, env) !== undefined;
       return { state: "not_installed", reason: planted ? `${label} is not installed outside the repository; one inside the repository is never used` : `${label} is not installed` };
     },
   };

@@ -152,7 +152,7 @@ function codexPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pla
     // A JSON string is also a valid TOML basic string.
     `command = ${JSON.stringify(launcher.node)}`,
     args,
-    'env_vars = ["MARKSCHEME_RUNS_URL", "MARKSCHEME_RUNS_TOKEN"]',
+    'env_vars = ["MARKSCHEME_RUNS_TOKEN"]',
     "tool_timeout_sec = 120",
   ].join("\n");
   return {

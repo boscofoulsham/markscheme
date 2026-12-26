@@ -4,7 +4,7 @@
 [![CI](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml/badge.svg)](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-**Agents say "done" when it isn't.** The markscheme done check takes what an agent claims and has a second agent prove or refute each claim by running things. It runs as a command, an MCP tool, or a stop hook that sends the agent back. It works on a signed-in Claude Code, Codex or Gemini CLI with no API key. So far only Claude has been run live. [Try it in 5 minutes](#the-done-check-agents-say-done-when-it-isnt).
+**Agents say "done" when it isn't.** The markscheme done check takes what an agent claims and has a second agent prove or refute each claim by running things. It runs as a command, an MCP tool, or a stop hook that sends the agent back. It works on a signed-in Claude Code, Codex, Antigravity (Google) or Gemini CLI with no API key. So far only Claude has been run live. [Try it in 5 minutes](#the-done-check-agents-say-done-when-it-isnt).
 
 **And evals that tell you whether to trust the score.** Most eval tools only score outputs. markscheme also calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories in real trace formats (OpenTelemetry GenAI, the Vercel AI SDK, OpenInference, OpenLLMetry and Claude Code). And it runs an error-analysis loop that turns failures into tests.
 
@@ -26,7 +26,7 @@ One rule applies everywhere: **a check that did not run is reported as skipped a
 
 `markscheme verify` takes a handback: the task, and what the agent says is now true. A separate checker tries to prove or refute each claim in a copy of your repository. markscheme then runs the checker's proofs itself. A claim with no proof that reproduces is `unproven`, and a check that did not run is `skipped`, never a pass.
 
-**You need:** Node.js 22.18 or newer, git, and one of Claude Code, Codex or Gemini CLI, signed in with a subscription. No API key.
+**You need:** Node.js 22.18 or newer, git, and one of Claude Code, Codex, Antigravity or Gemini CLI, signed in with a subscription. No API key.
 
 **1. Get the code.**
 
@@ -80,16 +80,17 @@ It exits 1. Verified exits 0, and skipped exits 3.
 ```sh
 node src/cli.ts setup claude --write   # close Claude Code first, then restart it
 node src/cli.ts setup codex --write    # then start codex, type /hooks and trust the Stop hook
-node src/cli.ts setup gemini --write   # then trust your project folder in Gemini (/permissions)
-npm install -g .                       # puts "markscheme" on your PATH, which hook messages use
+node src/cli.ts setup antigravity --write   # personal Google plans; adds the MCP tool only
+node src/cli.ts setup gemini --write   # Gemini CLI needs an enterprise licence now
 ```
 
-This adds an MCP tool (`verify_done`) and a stop hook. The hook sends an agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. Codex skips an untrusted hook without saying so. `npm install -g .` also marks `src/cli.ts` as executable, which git may show as a change.
+This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook sends an agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
 
 | App | Run live? |
 |---|---|
 | Claude Code | Yes: `verify` and the stop hook, with Claude as the checker |
 | Codex | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
+| Antigravity | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
 | Gemini CLI | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
 
 To go live, install the CLI, sign in, and run the same command: the [steps are here](docs/done-check.md#going-live-with-codex-or-gemini).
@@ -109,6 +110,23 @@ node src/cli.ts loop reset --loop demo
 ```
 
 The second round answers `diagnose` and exits 1. See [docs/loop-governor.md](docs/loop-governor.md).
+
+## Evals written for you, automatic improvement and comparisons
+
+These run on your signed-in apps too. An app that is not signed in is `skipped`, never scored.
+
+```sh
+node src/cli.ts write-evals --target path/to/skill --out evals     # writes cases, with a held-out set
+node src/cli.ts improve --target path/to/skill/SKILL.md --suite evals
+node src/cli.ts bench --suite examples/bench/markscheme.yml --arms examples/bench/arms.yml --out .markscheme/bench
+node src/cli.ts choose --bench .markscheme/bench/bench.json --kind extract
+```
+
+- **`write-evals`** studies a repo, a skill or a goal and writes realistic cases. Cases that do not tell good instructions from bad ones are set aside with the reason.
+- **`improve`** turns real failures into a proposed change. It keeps the change only when the checks and a blind judge both prefer it on held-out cases. It writes a patch, and touches your file only with `--apply`.
+- **`bench`** compares apps, models, effort levels and a skill against no skill, on quality, time and tokens. **`choose`** names one for a kind of job and says how sure it is.
+
+Your usage pays for these: a full `bench` of the example is 36 agent runs per setup. See [docs/improve.md](docs/improve.md) and [docs/bench.md](docs/bench.md).
 
 ## What it looks like
 
@@ -816,7 +834,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 
 - **Live judge numbers cover one judge only.** `calibrate` has been run live with Claude Haiku 5.5 through a signed-in Claude CLI: see [examples/calibration/live](examples/calibration/live/README.md). The data is synthetic, with one run per rubric. The direct API path (`anthropic:` and `openai-compatible:`) and judges from other labs are still not run live. The example calibration files use verdicts recorded in agent sessions: see [About the example calibration numbers](#about-the-example-calibration-numbers).
 - **The done check's checker is a model and can be wrong.** Replay shows that a command behaves as the checker said, not that the command tests the claim.
-- **Codex and Gemini are not run live** as checkers or with the hook.
+- **Codex, Antigravity and Gemini are not run live** as checkers or with the hook.
 - **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can reach anything you can. Do not check a repository you do not trust on a machine that matters.
 - **The hook can be removed.** It runs as the same user as the agent, which could edit its settings or state.
 - **The claim filter reads English only.** It decides whether the hook checks at all, so a claim without its cue words is not checked.

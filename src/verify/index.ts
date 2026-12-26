@@ -101,7 +101,8 @@ function inside(parent: string, child: string): boolean {
 }
 
 /** A change to the brief changes what a verdict means, so it is part of the key. */
-const briefVersion = (): string => buildBrief({ task: "", claims: [], files_changed: [], commands_run: [] }, { disposable: true }).prompt;
+const briefVersion = (): string =>
+  [undefined, "x"].map((finalMessage) => JSON.stringify(buildBrief({ task: "x", claims: [], files_changed: [], commands_run: [] }, { disposable: true, finalMessage }))).join("");
 
 /** The checker the user's own config names. A change there must not bring back a verdict from the old checker. */
 async function configuredChecker(env: Env): Promise<string> {

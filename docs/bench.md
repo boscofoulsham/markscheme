@@ -3,7 +3,7 @@
 `bench` runs the same cases through several arms. An arm is an app, a model, an effort level and an optional skill. It reports quality, time and tokens with honest uncertainty. `choose` reads the result and names one arm for one kind of job.
 
 ```
-markscheme bench --suite <markscheme.yml> --arms <arms.yml> [--kinds kinds.yml] [--repeat k] [--out .markscheme/bench]
+markscheme bench --suite <markscheme.yml or its folder> --arms <arms.yml> [--kinds kinds.yml] [--repeat k] [--out .markscheme/bench]
                  [--concurrency 2] [--seed 1] [--timeout 600] [--judge <spec>] [--retry-errors] [--json]
 markscheme choose --bench <bench.json> --kind <job kind> [--prefer quality|speed|tokens] [--min-quality 0.8]
                   [--available claude,codex] [--not-lab <lab>] [--json]
@@ -15,9 +15,16 @@ Exit codes: `bench` 0, or 1 when no arm could be measured. `choose` 0 with a cho
 
 ## Inputs
 
-**Suite.** An ordinary v2 suite. Each case's `input` goes to the agent and its answer is scored by the case's own checks. `run.command` is ignored (the format still requires it). Cases with a fixed `output` or with trajectory checks are refused. `llm-rubric` checks use the suite's judge, or `--judge`; with no judge they are skipped and not counted.
+**Suite.** An ordinary v2 suite. Each case's `input` goes to the agent and its answer is scored by the case's own checks. `run.command` is ignored (the format still requires it). Cases with a fixed `output` or with trajectory checks are refused. `llm-rubric` checks use the suite's judge, or `--judge`; with `--judge none` or no judge they are left out for every arm. `MARKSCHEME_JUDGE`, when set, outranks both, `--judge none` included.
 
-**Workspace.** A case may set `vars.workspace` to a folder inside the suite's folder. Each attempt gets its own temporary copy (symbolic links left out), which the agent may read, run and edit. Without one the agent may only answer. Only the answer is scored, not the files.
+**Workspace.** A case may set `vars.workspace` to a folder inside the suite's folder. Each attempt gets its own temporary copy (symbolic links left out), which the agent may read, run and edit. Without one the agent may only answer. Only the answer is scored, not the files. A workspace that holds the suite file or the output folder is refused, as it would hand over the answers. If git ignores files in a workspace, `bench` names them once at the start, because a clone would not have them.
+
+**A copy is not a sandbox.** An agent with a shell can read and write anywhere you can, the original folder and the expected answers included. Agents do go looking unasked when something seems to be missing.
+
+- The prompt says that everything needed is in the current folder and to stay inside it. Variables that name the project's folder are removed.
+- An answer that names a path outside the attempt's folder is flagged in the report as "looked outside its folder".
+- That flag reads the answer only, because adapters do not report tool calls. It misses an agent that looked elsewhere and did not say so, relative paths such as `../`, and paths with spaces. A path in the agent's own scratch folder is flagged too.
+- For results that matter, run `bench` where the suite's folder is hidden from the agent, such as a container.
 
 **Kinds.** `kinds.yml` beside the suite maps case id to job kind (`debug-till: debug`). Cases not listed are `unspecified`.
 
@@ -38,30 +45,50 @@ A skill's `SKILL.md` text is put in the prompt between stated markers, so it wor
 ## How it runs
 
 - Every arm tries a case before the next case starts; case order and arm order are shuffled by `--seed`.
-- Each attempt is written to `<out>/attempts/` as it lands. Run the same command again to resume. A change to an arm, a case, its checks, its workspace or the judge reruns what it affects.
+- Each attempt is written to `<out>/attempts/` as it lands, with anything a `privacy-leak` check finds masked. Run the same command again to resume.
+- On resume, an attempt runs again when its arm, case, checks or workspace changed, or when the app's version or the generic command did. One that ended in an error also runs again under another `--timeout`.
+- An arm with no `model` runs the app's default. If a resumed run meets a new default, the arm's older attempts run again. With nothing left to run, a change of default is not noticed.
 - An arm that is not installed or signed in is `skipped`: no score, no rank.
-- An arm that hits a usage limit part way is `incomplete`. Only the cases it shares with another arm are compared. Resume later to finish it.
+- An arm that hits a usage limit part way is `incomplete`. Resume later to finish it.
 - An adapter error (including a time-out) counts as quality 0 for that attempt and is kept; `--retry-errors` runs those again. An arm whose every attempt errored is `failed` and never ranked.
+- If the judge fails, the answer is kept and the attempt has no score, not 0. The report says how many checks were not judged. A resumed run asks only the judge, also when you name another one.
 
 ## Reading the figures
 
+- The report starts with what differed, what did not, and how large a gap could have been missed. It lists only clear differences; every pair is in `bench.json`.
 - The unit is the case. Repeats are averaged within a case first, so repeats reduce noise but do not add cases.
-- Intervals are 95%, from resampling whole cases.
-- Pairs of arms are compared on shared cases with the paired sign-flip test, Holm-corrected over the pairs for each measure (over all cases, and within each kind). "No clear difference" does not mean equal.
-- "Could have shown" is roughly the difference the cases had an 80% chance of detecting (normal approximation on the observed spread). With too few cases nothing can be shown: one pair needs at least 6 cases that differ; the example's 8 arms make 28 pairs, which need 11.
+- Intervals are 95% and need at least 6 cases. Quality uses Wilson's interval, time and tokens a bootstrap-t over whole cases. Paired differences use a t interval, or Bonett and Price's for quality. They are not adjusted for looking at many pairs.
+- Pairs of arms are compared on shared cases with the paired sign-flip test. Holm's correction covers the pairs for each measure, over all cases and within each kind. "No clear difference" does not mean equal.
+- The gap that "had an 80% chance of showing" is for quality only. It comes from simulating that same test, with one arm failing at random cases the other passed, at the strictest Holm level. "none: too few cases" means that not even losing every case would show.
+- One pair needs at least 6 cases that differ. The 6 arms measured in the example make 15 pairs, which need 10.
+- A time-out counts at its elapsed time, so the mean says "at least". Other errors have no time. Time and tokens are compared only on cases that both arms answered, so read the errors column beside them.
 - Input tokens include cached ones; the cached part is shown apart. **Token counts are not comparable between labs**, and no test is made between them. Within one lab they compare counts, not price.
 - Times include the app's start-up and depend on load and `--concurrency`.
 
+## What the saved run shows
+
+`examples/bench/results/` holds one run of the example suite: six Claude arms, 36 cases, one attempt each. Codex and Gemini were not installed, so they were skipped.
+
+- **Quality: no clear difference between any two arms**, over all cases or within a kind. Scores run from 0.94 to 1.00, because the cases are easy.
+- **That is weak evidence.** Over all 36 cases, an arm would have to fail about 14 that another passes (a gap of 0.39) to have an 80% chance of showing. A gap of 0.15 would nearly always have been missed. Within one kind of 12 cases it takes a gap of 0.88.
+- **Time and tokens do differ.** Sonnet at low effort was clearly faster than Sonnet at high effort and both Haiku arms. Opus used clearly fewer tokens than every other arm. These are counts, not price.
+- `choose` gives Sonnet at low effort for `extract`, Opus for `rewrite` and Haiku with the skill for `debug`. All three are `weak`: ties on quality, settled by the highest score and then by speed.
+
+The first saved run was at fault: git had ignored the three log files of `debug-outage`, so that case ran without them, and at least two agents found the original folder and answered from there. That case was run again for all six arms, with `debug-limiter` for `haiku`, which had worked in a folder of its own under `/tmp`; the repository was hidden from the agent and no answer named it.
+
+The other 209 attempts are from the first run, before the prompt told agents to stay in their folder. No other answer names a path outside it.
+
 ## What `choose` does
 
-1. Candidates: arms that were measured, allowed by `--available` and `--not-lab`, with 3 or more cases of the kind.
-2. All candidates are judged on the cases they all have. Fewer than 3 gives "none".
-3. Arms below `--min-quality` are dropped. None left gives "none".
-4. With `--prefer quality`, an arm clearly better than every other wins (`clear`).
-5. Otherwise, among arms not clearly worse on quality, it takes the preferred one and says it is a tie. "Cheaper" means token count x `token_weight` when every such arm has a weight; otherwise the faster. `--prefer speed` uses time. `--prefer tokens` uses tokens within one lab and falls back to time across labs.
-6. `clear` for speed or tokens only when that difference is itself clear. Otherwise `weak`.
+1. Candidates are arms allowed by `--available` and `--not-lab` that have a score on every case of the kind. For any other arm, the reason says how many cases it lacks. A kind with fewer than 3 cases gives "none", and an unknown kind lists the ones there are.
+2. Arms below `--min-quality` over the kind's cases are dropped. None left gives "none".
+3. An arm clearly worse on quality than another candidate is never picked. That goes for this kind, and for all cases together unless this kind clearly shows the opposite.
+4. If one arm is clearly better than every other, it wins (`clear`).
+5. Otherwise quality is a tie. `--prefer quality` takes the highest score, then the cheaper or faster arm, and says it is `weak`. "Cheaper" means token count x `token_weight`, when every such arm has a weight.
+6. `--prefer speed` takes the fastest of the tied arms. `--prefer tokens` takes the lowest count within one lab, and falls back to time across labs. Both look only at cases that all the tied arms answered.
+7. Speed or tokens is `clear` only when that difference is itself clear and the arm had no more errors than the ones it beat.
 
-With the example suite (4 cases per kind) no answer within a kind can be `clear`. Add cases for a kind you care about.
+The example suite has 12 cases per kind. With 6 arms, `clear` on quality within a kind needs one arm to win at least 10 of the 12.
 
 ## For longrun
 
@@ -79,7 +106,7 @@ Run `markscheme choose ... --json`. Standard output is one JSON object:
   "reason": "Quality is a tie between ...",
   "confidence": "weak",
   "alternatives": [
-    { "arm": "sonnet", "adapter": "claude", "model": "claude-sonnet-5-6", "effort": null, "quality": 1, "ms": 5200, "reason": "not clearly worse on quality, but not the one preferred" }
+    { "arm": "sonnet", "adapter": "claude", "model": "claude-sonnet-5-6", "effort": null, "skill": null, "quality": 1, "ms": 5200, "reason": "not clearly worse on quality, but not the one preferred" }
   ]
 }
 ```
@@ -90,9 +117,10 @@ Run `markscheme choose ... --json`. Standard output is one JSON object:
 | --- | --- | --- |
 | `confidence` | `"clear"`, `"weak"`, `"none"` | `none`: too little evidence; keep your default. |
 | `arm`, `adapter` | string or null | null exactly when `confidence` is `none`. |
-| `model` | string or null | The id to pass to the app. null: use the app's default. |
+| `model` | string or null | The id to pass to the app. null: use the app's default; `bench` could not tell which model that was. |
 | `effort` | string or null | null: the app's default. |
 | `skill` | string or null | Skill path as written in the arms file, relative to it. |
+| `alternatives[].skill` | string or null | As `skill`. |
 | `alternatives[].quality`, `.ms` | number or null | null for arms left out before scoring. |
 
 longrun as it stands (`src/backends`, `src/contract/schema.ts`) runs Claude only, through `--backend cli|sdk`, with `--model <id>` or the contract's `models.planner|worker|evaluator` and `workers[].model`. So:
@@ -104,4 +132,4 @@ longrun as it stands (`src/backends`, `src/contract/schema.ts`) runs Claude only
 
 ## bench.json
 
-Schema `markscheme.bench/v1`, defined and validated in `src/bench/schema.ts`. Top level: `suite`, `seed`, `repeat`, `judge`, `cases` (id and kind), `arms` (status, reason, summaries as `{mean, lo, hi, n}`, per-kind summaries and per-case values) and `comparisons` (scope, metric, pair, difference, interval, `p`, `pAdjusted`, verdict, `detectable`, `minChangedCases`). `bench.md` shows the same figures.
+Schema `markscheme.bench/v1`, defined and validated in `src/bench/schema.ts`. Top level: `suite`, `seed`, `repeat`, `judge`, `cases` (id and kind), `arms` (status, reason, summaries as `{mean, lo, hi, n}`, per-kind summaries and per-case values) and `comparisons` (scope, metric, pair, difference, interval, `p`, `pAdjusted`, verdict, `detectable`, `minChangedCases`). `detectable` is null for time and tokens. Arms and cases also count `errors`, `timeouts` and `unjudged` checks; arms count `outside`, the attempts that looked outside their folder.

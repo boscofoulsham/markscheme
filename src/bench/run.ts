@@ -16,6 +16,7 @@ import { mapLimit } from "../util/concurrency.ts";
 import { compareAll, measured, summariseCosts, summariseScores } from "./analyse.ts";
 import { FOLDER_NOTE, isPlaceholderModel, promptFor, sha256, type Arm } from "./arms.ts";
 import { BENCH_SCHEMA, type Bench, type BenchArm, type BenchCase } from "./schema.ts";
+import { redactDeep, secretValues } from "../secrets.ts";
 import { folderHash, folderText, ignoredFiles, outsidePaths, workspaceOf } from "./workspace.ts";
 
 export interface BenchOptions {
@@ -123,7 +124,7 @@ function check(o: BenchOptions, c: SuiteCase, index: number, output: string, ms:
 
 /** The masking `run` does, before anything is written to disk. */
 function masked(c: SuiteCase, output: string, checks: CheckResult[]): { output: string; checks: CheckResult[] } {
-  const kept = maskLeakedAttempt(c.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value), output, checks);
+  const kept = redactDeep(maskLeakedAttempt(c.assert.filter((a) => a.type === "privacy-leak").map((a) => a.value), output, checks), secretValues(process.env));
   return { output: kept.output.slice(0, MAX_OUTPUT), checks: kept.checks };
 }
 

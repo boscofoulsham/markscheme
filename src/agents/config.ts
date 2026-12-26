@@ -8,10 +8,11 @@
 //     pass_env: [MY_AGENT_TOKEN]                  # secret-named variables the command needs to sign in
 //   programs:                         # when a CLI is not on PATH: full paths
 //     claude: /opt/claude/bin/claude
+//   runs_url: https://runs.example/mcp # send run state to this server, with MARKSCHEME_RUNS_TOKEN
 //   allow_api_keys: true              # let a check use a paid API key or gateway; off by default
 //
-// On the command line MARKSCHEME_GENERIC_COMMAND, MARKSCHEME_CLAUDE_BIN (_CODEX_, _GEMINI_, _ANTIGRAVITY_) and
-// MARKSCHEME_ALLOW_API_KEYS outrank the file. The stop hook and the MCP server ignore them (see trusted.ts).
+// On the command line MARKSCHEME_GENERIC_COMMAND, MARKSCHEME_CLAUDE_BIN (_CODEX_, _GEMINI_, _ANTIGRAVITY_),
+// MARKSCHEME_RUNS_URL and MARKSCHEME_ALLOW_API_KEYS outrank the file. The stop hook and the MCP server ignore them (see trusted.ts).
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -39,6 +40,8 @@ export interface UserConfig {
   checker?: string;
   generic?: GenericConfig;
   allowApiKeys?: boolean;
+  /** Kept even when it is not a usable address, so that posting fails with a warning. */
+  runsUrl?: string;
   programs?: Partial<Record<ProgramId, string>>;
   /** Why `programs` could not be used. */
   programsError?: string;
@@ -111,6 +114,7 @@ export function loadUserConfig(env: Env): UserConfig {
   if (typeof data.checker === "string" && data.checker.trim()) config.checker = data.checker.trim();
   if (typeof data.allow_api_keys === "boolean") config.allowApiKeys = data.allow_api_keys;
   else if (data.allow_api_keys !== undefined) config.error = "allow_api_keys must be true or false";
+  if (data.runs_url !== undefined && data.runs_url !== null) config.runsUrl = String(data.runs_url).trim();
   if (data.programs !== undefined) readPrograms(data.programs, config);
   const section = (data.generic && typeof data.generic === "object" ? data.generic : {}) as Record<string, unknown>;
   const fromEnv = env[GENERIC_COMMAND_VARIABLE]?.trim();

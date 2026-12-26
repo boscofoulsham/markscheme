@@ -171,7 +171,7 @@ describe("finding 6 and lead item B: claude-cli judge", () => {
   });
 
   it("turns a spawn that throws synchronously into an error answer, not an exception", async () => {
-    const res = await createClaudeCliJudge({ env: env("ok", { MARKSCHEME_CLAUDE_BIN: "bad\u0000name" }) }).judge(req);
+    const res = await createClaudeCliJudge({ env: env("ok", { BAD_VALUE: "bad\u0000value" }) }).judge(req);
     expect(res).toMatchObject({ status: "error", reason: expect.stringContaining("could not be started") });
   });
 });

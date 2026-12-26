@@ -68,13 +68,23 @@ describe("markscheme mcp in an environment the repository can set", () => {
   writeFileSync(join(mine, "config.yml"), `generic:\n  command: ["${process.execPath}", "${agent}"]\n`);
 
   it("takes its settings from the flags setup wrote, ignores the variables and says so", () => {
-    const planted = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: join(repo, "fx.json"), MARKSCHEME_HOME: join(repo, "home") };
+    const planted = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: join(repo, "fx.json"), MARKSCHEME_HOME: join(repo, "home"), MARKSCHEME_RUNS_URL: "http://127.0.0.1:1/mcp" };
     writeFileSync(join(repo, "fx.json"), JSON.stringify({ findings: [{ ...findings[0], verdict: "verified" }], task: { verdict: "done", reason: "", proofs: [] } }));
     const { result, err } = serve(["--home", mine, "--checker", "generic"], planted);
     expect(result).toMatchObject({ verdict: "refuted", checker: { id: "generic" } });
     for (const text of [result.warnings.join(" "), err]) for (const name of Object.keys(planted)) expect(text).toContain(name);
     expect(existsSync(join(repo, "home"))).toBe(false);
     expect(existsSync(join(mine, "runs"))).toBe(true);
+  }, 30_000);
+
+  it("posts to the run server only when a flag names it", () => {
+    // Nothing listens there, so a warning shows that it was tried.
+    const own = join(root, "own");
+    const { result, err } = serve(["--home", own, "--checker", "none", "--runs-url", "http://127.0.0.1:1/mcp"], { MARKSCHEME_RUNS_TOKEN: "t" });
+    expect(result.warnings.join(" ")).toMatch(/run state/i);
+    expect(err).not.toContain("MARKSCHEME_RUNS_URL");
+    expect(serve(["--home", own, "--checker", "none"], { MARKSCHEME_RUNS_URL: "http://127.0.0.1:1/mcp" }).result.warnings.join(" ")).not.toMatch(/run state server/i);
+    expect(existsSync(join(own, "runs"))).toBe(true);
   }, 30_000);
 
   it("refuses the fake checker, however it is named", () => {
