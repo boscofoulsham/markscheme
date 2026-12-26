@@ -1,33 +1,53 @@
 # Evals written for you, and automatic improvement
 
+Four steps take a skill or a prompt to a tested change. Run them from the markscheme folder, or give `src/cli.ts` as a full path.
+
+```
+node src/cli.ts write-evals --target path/to/skill --goal "what a good answer does, in your words" --out evals
+node src/cli.ts improve --target path/to/skill/SKILL.md --suite evals
+# read the report it names
+node src/cli.ts improve --apply evals/improve-<time>
+```
+
+Say in `--goal` what your instructions leave out. It is what lets the writer expect more than the target does now.
+
 ## write-evals
 
 ```
 markscheme write-evals --target <repo folder | skill folder | file> [--goal "..."] --out evals \
-  [--count 30] [--holdout 0.4] [--seed 1] [--agent claude:sonnet] [--runner claude:haiku] [--judge <spec>] [--repeat 2] [--force]
+  [--count 30] [--holdout 0.4] [--seed 1] [--agent claude:sonnet] [--runner claude:haiku] [--judge <spec>] [--repeat 2] [--force] [--resume]
 ```
 
-An agent with read-only tools studies a copy of the target and writes cases. Each case is validated with the suite loader. A check that would execute something or has a pattern that could run away is dropped. The case itself is dropped only if no check is left, it passes on an empty or echoed answer, or it nearly repeats another. The writer is told the pattern rules, has `max-words` and `min-words` for length, and gets one chance to mend what was refused.
+Give `--runner` the model that will really follow the instructions: what it gets wrong decides what there is to improve.
 
-Each case is then tried on the target with its instructions, with no instructions, with the directive lines cut, and on a fixed lazy answer. It stays only if the target does **worse without its instructions or with them cut** than with the full ones, and the lazy answer does worse than a good one. A check that most cases share, such as a sign-off or a length limit, is set aside for this comparison when a case also has checks of its own. If it were not, a shared sign-off would make every case look as if it told good from bad. A case that does not stay goes to `flagged.yml`, which is not scored, with the reason ("the instructions make no difference here") and the pass rates in `manifest.json`. A lost try counts against the full version and in favour of a broken one, after one retry, so a time-out never keeps a case.
+An agent with read-only tools studies a copy of the target and writes cases. Each case is validated with the suite loader. A check that would execute something, or has a pattern that could run away, is dropped. The case itself is dropped if no check is left, if it passes on an empty or echoed answer, or if it nearly repeats another. The writer gets one chance to mend what was refused.
 
-This is strict in one way to know about: a case the target **never** passes is flagged too, because removing the instructions cannot make it worse. The flag says it could be a real weakness. Read `flagged.yml` for these, and give the real ones to `improve` as labelled failures. A case it sometimes passes is kept and reported.
+**Which cases are scored** is a question about the case, not about your target: the writer's own good answer must pass its checks, and a fixed lazy answer must fail them. The target's own runs then sort it:
 
-Nothing is written unless there is at least one usable case for each of dev and held-out. A file in `--out` with a name write-evals uses is never overwritten without `--force`, and `--force` replaces only files write-evals wrote.
+- **weakness**: the target fails it now. These are what `improve` can improve.
+- **guard**: the target passes it now, and fails it with no instructions or with the directive lines cut. These catch a change that breaks something.
+- **no difference**: it passes with and without its instructions, so it says nothing about them and is not scored.
+
+A check that most cases share, such as a sign-off or a length limit, is set aside when telling a guard from "no difference", where a case also has checks of its own. Weaknesses and guards are each split between `dev.yml` and `heldout.yml`.
 
 Written to `--out`:
 
-- `dev.yml` and `heldout.yml`, both ordinary v2 suites, and `flagged.yml` if any case was flagged.
-- `sidecar.json`: what a good answer to each case must do, and how a bad one fails.
-- `manifest.json`: each file's sha256, the seed and who wrote the cases.
+- `dev.yml` and `heldout.yml`, both ordinary v2 suites
+- `flagged.yml`, if any case is not scored
+- `sidecar.json`, with plain-words notes on each case
+- `manifest.json`, with each file's sha256, the pass rates and sort of every case, and the reason for each flag
 
-Do not show `sidecar.json` to anything that edits the target either.
+`flagged.yml` and `manifest.json` are written even when there are too few cases for a suite; an earlier suite is then left alone, and they are named `flagged.new.yml` and `manifest.new.json`. Notes on failures name the type of check that failed and never quote the runner's answer.
 
-**Do not show `heldout.yml` to anything that edits the target.** markscheme never copies a folder holding one into an agent's workspace, but it cannot stop you pasting it into a chat.
+`--force` replaces only files write-evals wrote. One of them that you have edited since is copied to `<name>.bak-<time>` first, and you are told.
+
+**Do not show `heldout.yml` or `sidecar.json` to anything that edits the target.** markscheme never gives them to an agent that runs or changes the target, but it cannot stop you pasting them into a chat.
+
+**A usage limit.** The cases are saved to `cases.json` as soon as the writer returns. If the run stops after that, it exits 4: run the same command with `--resume`, which goes on from them without asking the writer again. Exit 3 means no model ran.
 
 Limits:
-- With `--goal` and no target, there are no instructions to remove: the only broken version is the lazy answer, so the discrimination test is weak.
-- With few tries (`--repeat 2`) a case can pass or be flagged by luck. The rates are in the manifest; raise `--repeat` if it matters.
+- With `--goal` and no target, the only test of a case is the writer's good answer and the lazy one.
+- With `--repeat 2` a case can be sorted by luck. The rates are in the manifest.
 - A skill folder or repo is copied for each run and the runner may read it. A lone file is given as text only.
 - **What the agents can read.** With Claude Code, an agent given read tools is held to its working folder, which is a copy. Codex's read-only sandbox stops writing, not reading: it can read any file you can. Gemini and Antigravity rely on their own rules, not tried live here. So a hostile target could try to have your files quoted into a case. Each written case is scanned for secrets and personal data (addresses at example domains are allowed) and left out if any is found. The scan only knows recognisable shapes: read the cases before you share them.
 - A repo target's instructions are `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, or else `README.md`.
@@ -38,45 +58,67 @@ Limits:
 
 ```
 markscheme improve --target SKILL.md --suite evals [--failures labels.jsonl | results.json] \
-  [--proposer <spec>] [--runner <spec>] [--judge <spec>] [--repeat 3] [--rounds 3] [--alpha 0.05] [--max-growth 1.5] [--force] [--apply]
+  [--proposer <spec>] [--runner <spec>] [--judge <spec>] [--repeat 3] [--rounds 3] [--alpha 0.05] [--max-growth 1.5] [--out <dir>] [--force]
+markscheme improve --apply <report folder>
 ```
 
-Passing the checks is not enough to be kept. A candidate must also be preferred by a judge that does not know the checks or which version is which.
+Use the same `--runner` as for `write-evals`. `improve` never edits your target: it writes a report, and `--apply` is a second command for after you have read it.
 
-1. Before any model call it checks that both tests could pass. At alpha 0.05 the first look needs at least 7 held-out cases moving the same way, the second 8 and the third 9. Every held-out case needs a statement in `sidecar.json` of what a good answer must do. A judge must be signed in.
-2. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message, and check wording it could not already see is blanked from the notes. Held-out cases, and failures that quote one, are left out. It runs in an empty folder with no tools.
-3. A candidate is refused untested if it **teaches to the test**: it contains check wording that neither the old target nor a dev input had. So is one that copies a dev case into the target, grows past the limit, drops the front matter or loses a safety rule. These are simple text rules: read the patch.
-4. It must beat the current version on dev, then take two held-out tests on the same runs, current and candidate in turns:
+1. Before any model call it checks that both tests could pass. The first look needs at least 7 held-out cases moving the same way, the second 8 and the third 9. Each held-out case also needs a statement in `sidecar.json` of what a good answer must do.
+2. **Room to improve.** Only a held-out case the target fails now can move up, so at least that many must be failing. The rates come from the manifest when it measured this target with this runner; if not, the target is run on the held-out cases first. Short of that it stops, before asking for any change, and says so.
+3. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message. Held-out cases, and failures that quote one of three words or more, are left out. It runs in an empty folder with no tools.
+4. A candidate is refused untested if it **teaches to the test**: it contains a phrase of four or more words, or an amount, code or id, that only the hidden checks had. It is also refused if it copies a dev case into the target, grows past the limit or drops the front matter. It is not judged by how its rules are worded: that is for you, below.
+5. It must do better on dev, then take two held-out tests on the same runs, current and candidate in turns:
    - **checks**: a paired sign-flip test on per-case pass rates. A case that always passed and now always fails rejects it.
-   - **blind judge**: for each case, a fresh session with no tools sees the case, the plain statement and the two answers as A and B, in seeded random order, swapped on each repeat. A two-sided sign test over cases; ties count for neither. It is from a different lab than the runner when one is signed in, else `--judge` or the first signed in.
-5. **keep** needs both. Look k at a held-out set (`looks.jsonl` beside the suite) is tested at alpha / (k (k + 1)), which sums to less than alpha however many looks are taken. If they disagree the verdict is **not enough evidence** and the report lists the cases where they differ. If neither passes it is **reject** or **not enough evidence**. If the judge cannot run, nothing is kept and the report says so.
-6. **Lost tries.** A run that errors or cannot be scored is tried once more. Still lost, it is a failed try for the candidate. If the current version loses any held-out try, that would flatter the candidate, so there is no verdict. A candidate that had to be asked twice in more than a tenth more of the tries than the current version is not kept. A comparison the judge loses twice never counts for the candidate, and past one in ten there is no verdict. `report.md` and `report.json` give lost and repeated tries for each version. If no run of the current target gives a result, the command says why and exits 3.
-7. The loop governor decides whether another round is allowed. When rounds fail alike, the next proposal must come with a diagnosis, or the loop stops.
+   - **blind judge**: for each case, a fresh session with no tools sees the case, the plain statement and the two answers as A and B, in seeded random order, swapped on each repeat. A sign test over cases; ties count for neither. It is from a different lab than the runner when one is signed in, else `--judge` or the first signed in.
+6. **keep** needs both. Look k at held-out cases (`looks.jsonl` beside the suite) is tested at alpha / (k (k + 1)). Adding cases does not start the count again for those already used. If the tests disagree the verdict is **not enough evidence**. **A held-out case of kind `refuse` that got worse at all, by either test, blocks a keep.** A judge that prefers the old refusal is enough, so a fussy judge can block a good change.
+7. **Lost tries.** A run that errors or cannot be scored is tried once more. Still lost, it is a failed try for the candidate. If the current version loses any held-out try there is no verdict. A candidate that had to be asked twice in more than a tenth more of the tries than the current version is not kept. A comparison the judge loses twice never counts for the candidate, and past one in ten there is no verdict.
+8. The loop governor decides whether another round is allowed.
 
-Only `--apply` writes to the target, only on keep, after a backup. A linked target (say `CLAUDE.md` pointing at `AGENTS.md`) stays a link and the real file is written, with its mode. Otherwise you get `report.md`, `report.json` and `candidate.patch`; files of those names that `improve` did not write are never overwritten, and its own only with `--force`.
+**What to read before applying** is at the top of `report.md`:
 
-A `SKILL.md` target with other files beside it is run like a skill: the runner gets a copy of the folder to read, without the suite, reports, backups or the `--failures` file.
+- warnings, such as personal data the candidate brings in
+- every held-out case that got worse by either test
+- every line of your instructions that was removed or changed
+
+A safety rule reworded to mean less will pass both tests if no case probes it, so read those lines.
+
+The report folder holds `report.md`, `report.json`, `candidate.patch`, `candidate.md` and every round's `candidate-round-N.md`, written as each round ends. `--apply` puts `candidate.md` in place after a backup, only for a keep, and refuses if the target has changed since the report. A linked target stays a link.
+
+Exit 0 keep or applied, 1 reject, not enough evidence or not applied, 2 usage, 3 no model ran, 4 stopped part way (a usage limit; what finished is saved).
+
+A `SKILL.md` target with other files beside it is run like a skill. The runner gets a copy of the folder to read, without the suite, reports, backups or the `--failures` file. `--suite` or `--out` may be the skill's own folder; only the files markscheme wrote there are hidden.
 
 What a keep does not tell you:
 - The plain statements and the checks usually have the same author, so the two tests are independent in how they judge, not in what they think is right.
 - A judge from the runner's own lab may share its blind spots.
-- Each round looks at the held-out set again. The stricter threshold accounts for that in the test, but the more rounds, the less a narrow pass is worth.
-- Editing `heldout.yml` starts the count of looks again, so do not edit it to get another go.
+- The more rounds, the less a narrow pass is worth.
 
 ## Example
 
-`examples/improve/` is an invented tool library's message triage skill. It lists the queues, urgencies and whether to ask for a member number, but gives no rules for choosing: which queue a faulty tool with a fee question goes to, what counts as today. The suite has 8 dev and 14 held-out cases, each checking all three fields, with labelled failures.
+`examples/improve/` is an invented mobile bike repair business. The skill in `skill/` turns a customer's message into a quote. It says to look up labour prices and finish with a total. It does not say to add the call-out or VAT.
+
+`suite/` is what `write-evals` wrote from it, given one extra line in `--goal`. Every quote must show what the customer will pay, with the call-out once per visit and 20% VAT. E-bike batteries and motors are not repaired. `report.md` is what `improve` then reported. These commands made them:
 
 ```
-markscheme improve --target examples/improve/SKILL.md --suite examples/improve/suite --failures examples/improve/labels.jsonl
+markscheme write-evals --target skill --goal "Every quote must show what the customer will actually pay: the labour prices, the call-out once per visit, and 20% VAT. We do not repair e-bike batteries or motors." \
+  --out evals --agent claude:claude-sonnet-5-6 --runner claude:claude-haiku-5-5 --judge claude:claude-sonnet-5-6
+markscheme improve --target skill/SKILL.md --suite evals \
+  --proposer claude:claude-sonnet-5-6 --runner claude:claude-haiku-5-5 --judge claude:claude-sonnet-5-6
 ```
 
-One live run on 26 December 2026 under the present rules, on a copy (runner haiku, proposer and judge sonnet, 2 tries, 3 rounds, one run). No try or comparison was lost.
+One run of each, on 26 December 2026. The writer gave 30 cases, all usable: 28 weaknesses and 2 guards, split 18 dev and 12 held-out. The target failed 11 of the 12 held-out cases. No try or comparison was lost.
 
 | Round | Dev | Held-out, checks | Held-out, blind judge | Verdict |
 |---|---|---|---|---|
-| 1 | 19% to 81% | +36 points, p 0.13 (needed 0.025); one case that always passed now always fails | 8 for, 3 against, 3 tied, p 0.23 | reject |
-| 2 | 19% to 81% | +43 points, p 0.070 (needed 0.0083); the same case broken | 10 for, 1 against, 3 tied, p 0.012 | reject |
-| 3 | 19% to 88% | +39 points, p 0.031 (needed 0.0042) | 10 for, 1 against, 3 tied, p 0.012 | not enough evidence |
+| 1 | 11% to 87% | +75 points, p 0.001 (needed 0.025) | 10 for, 2 against, p 0.039 | reject |
+| 2 | 11% to 22% | +11 points, p 0.50 (needed 0.0083) | 5 for, 2 against, 5 tied, p 0.45 | reject |
+| 3 | 11% to 81% | +78 points, p 0.0015 (needed 0.0042) | 11 for, 1 against, p 0.0063 | reject |
 
-**Nothing was kept.** The candidates scored higher, but 14 held-out cases could not show a real gain at these thresholds, and the judge's p never passed either. This is the price of the stricter schedule: with a small held-out set only a large, clean gain on an early look gets through. Write more held-out cases rather than asking for more rounds. An earlier run under looser rules kept its second candidate at p 0.016, which would not pass now. Its control, a rewording that changes nothing, scored 14 points higher on the checks by luck and was not kept. The control was not run again.
+**Nothing was kept.** All three rounds did worse on one held-out refusal. The job is not in the price list. The current version says no price is listed and leaves it to the office. The candidates turned it down as work the business does not do, which nobody had said.
+
+The refusal was not the only thing in the way. In rounds 1 and 3 the judge also missed its threshold: p 0.039 against 0.025, and 0.0063 against 0.0042. With 12 held-out cases, round 3 could not pass with even one case against.
+
+A large gain does not get through while a refusal gets worse. The proposer never sees held-out cases, so it cannot mend that case by itself. Read the case named at the top of the report. If it is right, the rule it needs is one only you know.
+
+Adding that rule to your instructions and running again is allowed, and the run counts as the next look. You have then edited with sight of that case, so it no longer tests independently. Write more cases if that matters. This second run was not tried here.

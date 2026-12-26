@@ -96,7 +96,7 @@ export const STUDY_SCHEMA: Record<string, unknown> = {
             },
           },
         },
-        required: ["id", "kind", "input", "why", "good_answer_must", "fails_by", "checks"],
+        required: ["id", "kind", "input", "why", "good_answer", "good_answer_must", "fails_by", "checks"],
         additionalProperties: false,
       },
     },

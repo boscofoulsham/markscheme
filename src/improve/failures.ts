@@ -73,12 +73,15 @@ export interface Guarded {
   input: string;
 }
 
+/** A held-out message this short ("Thanks") turns up in other text by chance, so only the same message counts. */
+const MIN_QUOTED_WORDS = 3;
+
 /** True when any of the text quotes a held-out input. */
 export function mentions(text: string, heldout: readonly Guarded[]): boolean {
   const flat = ` ${normalise(text)} `;
   return heldout.some((h) => {
     const input = normalise(h.input);
-    return input !== "" && flat.includes(` ${input} `);
+    return input.split(" ").length >= MIN_QUOTED_WORDS && flat.includes(` ${input} `);
   });
 }
 

@@ -57,6 +57,16 @@ export function loadTarget(path: string): Target {
  * Copies the target into `dest`. Links, large files, secret-named files, dependency folders and `exclude` (such as
  * the folder the evals are written to) and any folder holding a heldout.yml are left out.
  */
+/**
+ * What to leave out of a copy for a folder of generated files. A folder that is the target's own, or holds it, is
+ * not left out whole, or the agents would not see the target: only the files markscheme writes there are.
+ */
+export function hidden(dir: string, target: string, names: readonly string[]): string[] {
+  const d = resolve(dir);
+  const t = resolve(target);
+  return t === d || t.startsWith(d + sep) ? names.map((n) => join(d, n)) : [d];
+}
+
 export function copyTarget(target: Target, dest: string, exclude: readonly string[] = []): void {
   if (target.kind === "file") {
     copyFileSync(target.path, join(dest, basename(target.path)));

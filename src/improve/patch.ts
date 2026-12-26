@@ -62,3 +62,9 @@ export function unifiedDiff(name: string, before: string, after: string, context
   }
   return `${out.join("\n")}\n`;
 }
+
+/** Lines of the old text that the new one no longer has as they were: removed, or changed. */
+export function removedLines(before: string, after: string): string[] {
+  if (before === after) return [];
+  return operations(linesOf(before), linesOf(after)).flatMap((o) => (o.tag === "-" && o.line.replace(NO_EOL, "").trim() ? [o.line.replace(NO_EOL, "")] : []));
+}

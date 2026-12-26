@@ -46,13 +46,13 @@ describe("discrimination verdicts", () => {
   const d = (current: number | null, reference: number | null, removed: number | null, lazy: number | null = 0) => ({ id: "a", current, reference, broken: { removed, cut: removed, lazy } });
 
   it("flags a case that the instructions make no difference to", () => {
-    expect(verdictFor(d(1, 1, 1), true).flag).toMatch(/instructions make no difference/);
-    expect(verdictFor(d(1, 1, 0), true)).toEqual({});
+    expect(verdictFor(d(1, 1, 1), true).flag).toMatch(/no difference/);
+    expect(verdictFor(d(1, 1, 0), true)).toEqual({ sort: "guard" });
   });
-  it("says when a case the current target often fails is kept, and why one it never passes is not", () => {
-    expect(verdictFor(d(0.5, 1, 0), true).note).toMatch(/bad case or a real weakness/);
-    expect(verdictFor(d(0, 1, 0), true).flag).toMatch(/could be a real weakness/);
-    expect(verdictFor(d(0, null, 0), true).flag).toMatch(/neither the target nor any example/);
+  it("keeps a case the current target fails, as a weakness, when a good answer passes and a lazy one fails", () => {
+    expect(verdictFor(d(0.5, 1, 0), true)).toMatchObject({ sort: "weakness" });
+    expect(verdictFor(d(0, 1, 0), true)).toMatchObject({ sort: "weakness" });
+    expect(verdictFor(d(0, null, 0), true).flag).toMatch(/no checked example/);
   });
   it("flags checks that fail the writer's own good answer", () => {
     expect(verdictFor(d(1, 0, 0), true).flag).toMatch(/own example/);

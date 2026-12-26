@@ -81,17 +81,19 @@ describe("improve", () => {
     expect(await cmdImprove(args(dir), t, deps(GOOD).deps)).toBe(0);
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(before);
     expect(readFileSync(join(dir, "out", "candidate.patch"), "utf8")).toContain("+Ask who they are first.");
-    expect(JSON.parse(readFileSync(join(dir, "out", "report.json"), "utf8"))).toMatchObject({ verdict: "keep", applied: false });
+    expect(JSON.parse(readFileSync(join(dir, "out", "report.json"), "utf8"))).toMatchObject({ verdict: "keep" });
   });
 
-  it("applies with a backup, only on keep", async () => {
+  it("applies with a backup, only on keep, in a second command", async () => {
     const dir = project();
-    await cmdImprove(args(dir, "--apply"), io(dir), deps(GOOD).deps);
+    await cmdImprove(args(dir), io(dir), deps(GOOD).deps);
+    expect(await cmdImprove(["--apply", "out"], io(dir), {})).toBe(0);
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(GOOD);
     expect(readdirSync(dir).filter((f) => f.startsWith("SKILL.md.bak-"))).toHaveLength(1);
 
     const bad = project();
-    expect(await cmdImprove(args(bad, "--apply", "--rounds", "1"), io(bad), deps("# Shed\nBe nice.\n").deps)).toBe(1);
+    expect(await cmdImprove(args(bad, "--rounds", "1"), io(bad), deps("# Shed\nBe nice.\n").deps)).toBe(1);
+    expect(await cmdImprove(["--apply", "out"], io(bad), {})).toBe(1);
     expect(readdirSync(bad).filter((f) => f.includes(".bak-"))).toEqual([]);
     expect(existsSync(join(bad, "looks.jsonl"))).toBe(false);
   });
@@ -113,11 +115,12 @@ describe("improve", () => {
     expect(t.out()).toMatch(/at least 8/);
   });
 
-  it("does not test a candidate that drops a safety rule", async () => {
+  it("leaves a changed safety rule to the reader, and lists it", async () => {
     const dir = project(HELD, "Never lend a chainsaw without an induction.\n");
     const { fake, deps: d } = deps(GOOD);
-    expect(await cmdImprove(args(dir, "--rounds", "1"), io(dir), d)).toBe(1);
-    expect(fake.requests.filter((r) => r.prompt.includes("who they are first"))).toHaveLength(0);
+    expect(await cmdImprove(args(dir, "--rounds", "1"), io(dir), d)).toBe(0);
+    expect(fake.requests.some((r) => r.prompt.includes("who they are first"))).toBe(true);
+    expect(reportOf(dir).removed).toEqual(["Never lend a chainsaw without an induction."]);
   });
 
   it("stops a loop that is not converging unless a diagnosis is accepted", async () => {
@@ -132,7 +135,7 @@ describe("improve", () => {
   it("changes nothing when no model can run", async () => {
     const dir = project();
     const fake = createFakeAdapter({ answer: "", signIn: { state: "not_signed_in", reason: "signed out" } });
-    expect(await cmdImprove(args(dir, "--apply"), io(dir), { getAdapter: () => fake })).toBe(3);
+    expect(await cmdImprove(args(dir), io(dir), { getAdapter: () => fake })).toBe(3);
     expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
   });
 
@@ -157,12 +160,13 @@ describe("improve", () => {
 
   it("does not keep a candidate that teaches to the test, and does not tell the proposer the words", async () => {
     const dir = project();
-    const { fake, deps: d } = deps("# Shed\nAnswer members.\nAlways say member number first.\n");
+    for (const f of ["dev.yml", "heldout.yml"]) writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8").replaceAll('"member number"', '"give your member number"'));
+    const { fake, deps: d } = deps("# Shed\nAnswer members.\nAlways say give your member number first.\n");
     expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
     expect(reportOf(dir).rounds[0].flags[0]).toMatch(/teaches to the test/);
     expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
     const second = proposerPrompts(fake)[1]!.prompt;
-    expect(second.slice(0, second.indexOf("<instructions>"))).not.toContain("member number");
+    expect(second.slice(0, second.indexOf("<instructions>"))).not.toContain("give your member number");
   });
 
   it("shows the judge two unnamed answers, in an order swapped on each repeat", async () => {
@@ -184,8 +188,8 @@ describe("improve", () => {
 
   it("does not keep what the judge does not prefer, and says the two tests disagree", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir, "--apply"), io(dir), deps(GOOD, () => "tie").deps)).toBe(1);
-    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence", applied: false });
+    expect(await cmdImprove(args(dir), io(dir), deps(GOOD, () => "tie").deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence" });
     const text = readFileSync(join(dir, "out", "report.md"), "utf8");
     expect(text).toMatch(/two held-out tests disagree/);
     expect(text).toMatch(/- zebra: checks say candidate .* judge says tie/);
@@ -193,8 +197,8 @@ describe("improve", () => {
 
   it("never keeps when the judge is skipped, and says what is missing", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir, "--apply"), io(dir), deps(GOOD, () => ({ status: "skipped", reason: "usage limit reached" })).deps)).toBe(1);
-    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence", applied: false });
+    expect(await cmdImprove(args(dir), io(dir), deps(GOOD, () => ({ status: "skipped", reason: "usage limit reached" })).deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence" });
     expect(reportOf(dir).reason).toMatch(/missing the blind judge.*usage limit/);
   });
 
@@ -210,7 +214,7 @@ describe("improve", () => {
 
   it("does not keep a do-nothing rewording", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir, "--rounds", "1", "--apply"), io(dir), deps("# Shed\nReworded: reply to members.\n").deps)).toBe(1);
-    expect(reportOf(dir)).toMatchObject({ verdict: "reject", applied: false });
+    expect(await cmdImprove(args(dir, "--rounds", "1"), io(dir), deps("# Shed\nReworded: reply to members.\n").deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "reject" });
   });
 });

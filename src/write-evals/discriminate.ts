@@ -1,6 +1,6 @@
-// Does a case tell good from bad? Each case is tried on the target as it is and on deliberately broken versions
-// of it. A case that the target does no better on with its instructions than without them measures nothing about
-// them, and is left out.
+// Does a case tell good from bad? That is asked of the case: the writer's good answer must pass it and a lazy one
+// must fail it. The target's own runs then only sort it. A weakness is a case it fails now; a guard is one it passes
+// now and fails without its instructions; one it passes with and without them is left out.
 
 import type { Judge } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
@@ -30,6 +30,10 @@ export interface Discrimination {
   reference: number | null;
   broken: { removed: number | null; cut: number | null; lazy: number | null };
   lost: number;
+  /** "untested" when there is no target to try it on. Unset when flagged. */
+  sort?: "weakness" | "guard" | "untested";
+  /** The types of the checks the target failed. Never their messages, which quote its answers. */
+  failed?: string[];
   /** The same rates on the case's own checks only, when it also has checks that most cases share. */
   own?: { current: number | null; removed: number | null; cut: number | null };
   /** Set when the case is to be left out of scoring. */
@@ -67,21 +71,31 @@ function ownChecks(cases: readonly Case[]): Map<string, number[]> {
 
 const onChecks = (a: Scored, mine: readonly number[]): Scored => ({ checks: a.checks, passed: a.passed === null ? null : attemptScore(mine.map((i) => a.checks[i]!)).passed });
 
-export function verdictFor(d: Pick<Discrimination, "id" | "current" | "reference" | "broken" | "own">, hasTarget: boolean): Pick<Discrimination, "flag" | "note"> {
-  if (d.reference !== null && d.reference < 1) return { flag: "the writer's own example of a good answer fails the checks" };
-  const good = Math.max(d.reference ?? 0, d.current ?? 0);
-  if (d.broken.lazy === null || (hasTarget && d.current === null)) return { flag: "could not be tried, so it is not known to tell good from bad" };
-  if (good === 0) return { flag: "neither the target nor any example answer passes it, so its checks may be wrong" };
-  if (d.broken.lazy >= good) return { flag: "does not tell good from bad: a lazy generic answer passes its checks as often as a good one" };
-  if (!hasTarget) return {};
+type Sorted = Pick<Discrimination, "flag" | "note" | "sort">;
+
+/** `failsNow` is whether any try of the target that was not lost failed; by default, whether it passed them all. */
+export function verdictFor(d: Pick<Discrimination, "id" | "current" | "reference" | "broken" | "own">, hasTarget: boolean, failsNow = d.current !== null && d.current < 1): Sorted {
+  if (d.reference === null) return { flag: "there is no checked example of a good answer, so it is not known that its checks can be passed" };
+  if (d.reference < 1) return { flag: "the writer's own example of a good answer fails the checks" };
+  if (d.broken.lazy === null) return { flag: "could not be tried, so it is not known to tell good from bad" };
+  if (d.broken.lazy >= 1) return { flag: "does not tell good from bad: a lazy generic answer passes its checks" };
+  if (!hasTarget) return { sort: "untested" };
+  if (d.current === null) return { flag: "could not be tried on the target" };
+  if (failsNow) return { sort: "weakness", note: `the current target fails this case (pass rate ${d.current})` };
   const on = d.own ?? { current: d.current, removed: d.broken.removed, cut: d.broken.cut };
   const without = Math.min(on.removed ?? 1, on.cut ?? 1);
-  if (without >= on.current!) {
-    const weak = on.current! < 1 ? `; the target itself passes only ${on.current}, so this could be a real weakness` : "";
+  if (without >= 1) {
     const scope = d.own ? " on its own checks (those most cases share are set aside)" : "";
-    return { flag: `the instructions make no difference here${scope}: pass rate ${on.current} with them, ${without} or more with them removed or cut${weak}` };
+    return { flag: `no difference: the target passes it${scope} with and without its instructions` };
   }
-  return d.current! < 1 ? { note: `the current target fails this case (pass rate ${d.current}): a bad case or a real weakness` } : {};
+  return { sort: "guard" };
+}
+
+/** 1 or 0 for the writer's example; null when there is none or it could not be checked. */
+async function referenceRate(c: Case, judge: Judge | undefined): Promise<number | null> {
+  if (c.reference === undefined) return null;
+  const scored = await score(c, c.reference, judge);
+  return scored.passed === null ? null : Number(scored.passed);
 }
 
 export async function discriminate(o: DiscriminateOptions): Promise<Discrimination[]> {
@@ -93,7 +107,9 @@ export async function discriminate(o: DiscriminateOptions): Promise<Discriminati
   const own = ownChecks(o.cases);
   const results = await mapLimit(o.cases, o.concurrency, async (c) => {
     let lost = 0;
-    let currentFailure: string | undefined;
+    let failsNow = false;
+    let currentLost = true;
+    const failed = new Set<string>();
     const mine = own.get(c.id);
     const rates = { current: null as number | null, removed: null as number | null, cut: null as number | null };
     const rate = async (name: keyof typeof rates, version: Version, lostPasses: boolean): Promise<number | null> => {
@@ -102,22 +118,26 @@ export async function discriminate(o: DiscriminateOptions): Promise<Discriminati
       tries += attempts.length;
       lost += lostIn(attempts);
       lostReason ||= attempts.find((a) => a.lost)?.lost ?? "";
-      if (!lostPasses) currentFailure = attempts.find((a) => a.passed === false)?.checks.find((k) => k.status !== "pass")?.message;
+      if (name === "current") {
+        currentLost = attempts.every((a) => a.passed === null);
+        failsNow = attempts.some((a) => a.passed === false);
+        for (const a of attempts) a.checks.forEach((k, i) => a.passed === false && k.status !== "pass" && failed.add(c.assert[i]!.type));
+      }
       if (mine) rates[name] = passRate(attempts.map((a) => onChecks(a, mine)), lostPasses);
       return passRate(attempts, lostPasses);
     };
     const d = {
       id: c.id,
       current: o.current ? await rate("current", o.current, false) : null,
-      reference: c.reference === undefined ? null : passRate([await score(c, c.reference, o.judge)]),
+      reference: await referenceRate(c, o.judge),
       // With no target, an agent with no instructions is not a broken version of anything.
       broken: { removed: o.current ? await rate("removed", none, true) : null, cut: cut ? await rate("cut", cut, true) : null, lazy: passRate([await score(c, LAZY_ANSWER, o.judge)], true) },
       ...(mine && o.current ? { own: rates } : {}),
     };
     lostRuns += lost;
-    const verdict = verdictFor(d, o.current !== undefined);
-    if (verdict.note && currentFailure) verdict.note += ` (${currentFailure.slice(0, 300)})`;
-    return { ...d, lost, ...verdict };
+    const verdict = verdictFor(currentLost && o.current ? { ...d, current: null } : d, o.current !== undefined, failsNow);
+    if (verdict.note && failed.size > 0) verdict.note += `; failed check: ${[...failed].join(", ")}`;
+    return { ...d, lost, ...(failed.size > 0 ? { failed: [...failed] } : {}), ...verdict };
   });
   if (tries > 0 && lostRuns === tries) throw new SkippedError(`every run of the runner was lost: ${lostReason}`);
   return results;

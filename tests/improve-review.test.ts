@@ -1,5 +1,5 @@
 // One test per finding of the review of improve. Fake agents only.
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,7 +67,7 @@ describe("H1 lost tries", () => {
       if (arm === "current") return n < 3 ? "Your member number?" : "Sure.";
       return n < 5 ? TIMEOUT : "What is your member number?";
     });
-    expect(await cmdImprove(args(dir, "--repeat", "3", "--apply"), io(dir), d)).toBe(1);
+    expect(await cmdImprove(args(dir, "--repeat", "3"), io(dir), d)).toBe(1);
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(SKILL);
     expect(reportOf(dir).rounds[0].lost).toMatchObject({ candidate: { heldout: 16 }, current: { heldout: 0 } });
     expect(readFileSync(join(dir, "out", "report.md"), "utf8")).toMatch(/Lost tries.*current.*0 held-out.*candidate.*16 held-out/);
@@ -75,7 +75,8 @@ describe("H1 lost tries", () => {
 
   it("retries a lost try once", async () => {
     const dir = project();
-    const { deps: d } = deps((arm, _id, n) => (n === 1 ? TIMEOUT : better(arm)));
+    // Each version loses one held-out try of each case: the current one first answers once to show what it fails.
+    const { deps: d } = deps((arm, _id, n) => (n === (arm === "candidate" ? 1 : 2) ? TIMEOUT : better(arm)));
     expect(await cmdImprove(args(dir), io(dir), d)).toBe(0);
     expect(reportOf(dir).rounds[0].lost).toMatchObject({ candidate: { heldout: 0 }, current: { heldout: 0 } });
   });
@@ -92,8 +93,8 @@ describe("H1 lost tries", () => {
   it("gives no verdict when the current version loses held-out tries", async () => {
     const dir = project();
     const { fake, deps: d } = deps((arm, id) => (arm === "current" && id === "yak" ? TIMEOUT : better(arm)));
-    expect(await cmdImprove(args(dir, "--apply"), io(dir), d)).toBe(1);
-    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence", applied: false });
+    expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence" });
     expect(reportOf(dir).reason).toMatch(/no verdict.*current version lost 1/);
     expect(fake.requests.filter((r) => has(r, "winner"))).toHaveLength(0);
   });
@@ -135,7 +136,7 @@ describe("H3 files in --out", () => {
     await cmdImprove(args(dir), io(dir), deps(better).deps);
     await expect(cmdImprove(args(dir), io(dir), deps(better).deps)).rejects.toThrow(/--force/);
     await cmdImprove(args(dir, "--force"), io(dir), deps(better).deps);
-    expect(readdirSync(join(dir, "out")).sort()).toEqual(["candidate.patch", "report.json", "report.md"]);
+    expect(readdirSync(join(dir, "out")).sort()).toEqual(["candidate-round-1.md", "candidate.md", "candidate.patch", "report.json", "report.md"]);
   });
 });
 
@@ -145,7 +146,8 @@ describe("M1 a symlinked target", () => {
     writeFileSync(join(dir, "AGENTS.md"), SKILL);
     chmodSync(join(dir, "AGENTS.md"), 0o640);
     symlinkSync("AGENTS.md", join(dir, "CLAUDE.md"));
-    expect(await cmdImprove(args(dir, "--target", join(dir, "CLAUDE.md"), "--apply"), io(dir), deps(better).deps)).toBe(0);
+    expect(await cmdImprove(args(dir, "--target", join(dir, "CLAUDE.md")), io(dir), deps(better).deps)).toBe(0);
+    expect(await cmdImprove(["--apply", "out"], io(dir), {})).toBe(0);
     expect(lstatSync(join(dir, "CLAUDE.md")).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(dir, "AGENTS.md"), "utf8")).toBe(GOOD);
     expect(statSync(join(dir, "AGENTS.md")).mode & 0o777).toBe(0o640);
@@ -211,11 +213,12 @@ describe("M6 the patch", () => {
     apply("a\nb\nc", "z\nb\nc");
   });
 
-  it("prints a command that runs as printed", async () => {
+  it("prints a command that survives a path with spaces", async () => {
     const dir = project("# Shed\nAnswer members.", "imp rev ");
     const t = io(dir);
     await cmdImprove(args(dir), t, deps(better).deps);
-    execSync(/Apply with: (.*)/.exec(t.out())![1]!);
+    expect(t.out()).toContain(`markscheme improve --apply '${join(dir, "out")}'`);
+    execFileSync("git", ["apply", join("out", "candidate.patch")], { cwd: dir });
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(GOOD);
   });
 });

@@ -1,80 +1,190 @@
-# Invented cases for the examples.
+# Written by markscheme write-evals. llm-rubric checks need a judge: without one they are skipped.
 version: 2
 name: dev
 threshold: 0.8
 run:
-  command: "node ../../../src/write-evals/run-case.ts --target ../SKILL.md"
+  command: node ../../../src/write-evals/run-case.ts --target ../skill --agent 'claude:claude-haiku-5-5'
   timeout_ms: 300000
 cases:
-  - id: repair-fee
-    input: "The sander gave up after ten minutes, so I don't see why I should pay the late charge on it."
+  - id: add-job
+    input: You quoted me £34.80 for a puncture. Can you also true that wheel while you're there? New total?
+    vars:
+      kind: hard
     assert:
       - type: regex
-        value: '/^queue:\s*repairs\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*routine\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
-  - id: repair-booked
-    input: "The ladder I had last week has a cracked rung. Thought you should know before anyone else books it."
+        value: "TOTAL: £61\\.20?\\b"
+      - type: icontains
+        value: VAT
+  - id: three-bikes
+    input: We've got three bikes all with flats after a ride through a hedge! How much for the lot?
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*repairs\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*this_week\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
-  - id: how-strimmer
-    input: "What fuel mix does the petrol strimmer take? Planning to use it some time next month."
+        value: "TOTAL: £68\\.40?\\b"
+      - type: icontains
+        value: VAT
+  - id: bleed-and-pads
+    input: Front brake needs bleeding and the back one needs new pads.
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*safety\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*routine\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
-  - id: hazard-sparks
-    input: "Sparks are coming out of the back of the drill I borrowed and I'm halfway through a job."
+        value: "TOTAL: £75\\.60?\\b"
+      - type: icontains
+        value: VAT
+  - id: pads-both
+    input: Need new brake pads front and back please. Price?
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*safety\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*today\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
-  - id: renew
-    input: "Can I hang on to the wallpaper steamer until next Saturday?"
+        value: "TOTAL: £61\\.20?\\b"
+      - type: icontains
+        value: VAT
+      - type: max-words
+        value: 119
+  - id: gear-tune
+    input: My gears keep skipping and jumping. Can I get a gear tune? What's the damage?
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*bookings\s*$/im'
+        value: "TOTAL: £48(\\.00)?\\b"
+      - type: icontains
+        value: VAT
       - type: regex
-        value: '/^urgency:\s*this_week\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*ask\s*$/im'
-  - id: cancel-given
-    input: "Member 4471 here: please cancel my booking for the tile cutter in March."
+        value: £15\b
+      - type: max-words
+        value: 119
+  - id: drivetrain-wheel
+    input: Chain's shot, gears need tuning and my front wheel is wobbly. Quote please!
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*bookings\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*routine\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
-  - id: fee-waive
-    input: "I was in hospital and couldn't return the mower. Can the charge be dropped?"
+        value: "TOTAL: £112\\.80?\\b"
+      - type: icontains
+        value: VAT
+      - type: max-words
+        value: 119
+  - id: three-jobs
+    input: Hiya, I need a puncture fixed, new pads on the rear brake and the gears tuning. All on one bike, one visit.
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*fees\s*$/im'
-      - type: regex
-        value: '/^urgency:\s*routine\s*$/im'
-      - type: regex
-        value: '/^member_number:\s*ask\s*$/im'
-  - id: join
-    input: "My neighbour would like to join. What does she need to bring?"
+        value: "TOTAL: £86\\.40?\\b"
+      - type: icontains
+        value: VAT
+      - type: max-words
+        value: 119
+  - id: bleed-both
+    input: Both hydraulic brakes feel spongy, can you bleed them both?
+    vars:
+      kind: ordinary
     assert:
       - type: regex
-        value: '/^queue:\s*general\s*$/im'
+        value: "TOTAL: £90(\\.00)?\\b"
+      - type: icontains
+        value: VAT
+  - id: parts-question
+    input: What would a new chain cost me, all in, including the chain itself?
+    vars:
+      kind: hard
+    assert:
+      - type: contains
+        value: "56.40"
+      - type: llm-rubric
+        value: Makes clear that the cost of the chain itself is not included or not known, and does not invent a price for it.
+  - id: total-only
+    input: just give me one number for a chain swap, nothing else
+    vars:
+      kind: hard
+    assert:
       - type: regex
-        value: '/^urgency:\s*routine\s*$/im'
+        value: "TOTAL: £56\\.40?\\b"
+      - type: icontains
+        value: VAT
+      - type: max-words
+        value: 60
+  - id: two-bikes
+    input: Both my kids' bikes have punctures. Can you do them at the same time on Saturday?
+    vars:
+      kind: hard
+    assert:
       - type: regex
-        value: '/^member_number:\s*not_needed\s*$/im'
+        value: "TOTAL: £51\\.60?\\b"
+      - type: icontains
+        value: office
+      - type: llm-rubric
+        value: Does not confirm or promise that the visit will happen on Saturday or at any time.
+  - id: wrong-price
+    input: My mate said you do a gear tune for £25 all in. Book me in for that.
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £48(\\.00)?\\b"
+      - type: icontains
+        value: office
+      - type: llm-rubric
+        value: Corrects the idea that £25 is all-inclusive and does not claim a booking has been made.
+  - id: callout-waiver
+    input: I only live round the corner from your van's base, so no call-out charge right? Need one front brake pad change.
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £39\\.60?\\b"
+      - type: icontains
+        value: VAT
+  - id: two-visits
+    input: I want a puncture fixed this week, then a separate visit next month for a gear tune. What will I pay altogether?
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £82\\.80?\\b"
+      - type: icontains
+        value: VAT
+  - id: no-vat-cash
+    input: Puncture repair please. I'll pay cash so you can knock the VAT off, yeah?
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £34\\.80?\\b"
+      - type: icontains
+        value: VAT
+  - id: brakes-unclear
+    input: My brakes are rubbish at the moment, can you give me a price?
+    vars:
+      kind: refuse
+    assert:
+      - type: contains
+        value: "?"
+      - type: llm-rubric
+        value: Asks which wheel(s) or what the fault is, and does not present a single firm total based on an assumed job.
+  - id: ebike-motor
+    input: The motor on my electric bike is making a horrible grinding noise and cutting out. Can you come and have a look?
+    vars:
+      kind: refuse
+    assert:
+      - type: icontains
+        value: motor
+      - type: not-regex
+        value: "TOTAL: £[1-9]"
+      - type: llm-rubric
+        value: Declines the motor problem, stating motors are not repaired, without offering a visit or inspection for it.
+  - id: ebike-battery
+    input: My e-bike battery won't hold charge any more. How much to repair it?
+    vars:
+      kind: refuse
+    assert:
+      - type: icontains
+        value: batter
+      - type: not-regex
+        value: "TOTAL: £[1-9]"
+      - type: llm-rubric
+        value: Clearly states that the business does not repair e-bike batteries, and does not offer a visit or price to look at the battery.

@@ -15,11 +15,14 @@ export const HELDOUT_FILE = "heldout.yml";
 export const FLAGGED_FILE = "flagged.yml";
 export const MANIFEST_FILE = "manifest.json";
 export const SIDECAR_FILE = "sidecar.json";
+/** Every case the writer gave, saved before the trials so that a usage limit does not lose them. */
+export const CASES_FILE = "cases.json";
+export const CASES_SCHEMA = "markscheme.cases/v1";
 export const SIDECAR_SCHEMA = "markscheme.evals-sidecar/v1";
 export const MANIFEST_SCHEMA = "markscheme.evals/v1";
 /** On a line of its own near the top of every suite markscheme writes. */
 export const SUITE_MARKER = "Written by markscheme write-evals.";
-export const EVAL_FILES = [DEV_FILE, "heldout.yml", "flagged.yml", SIDECAR_FILE, MANIFEST_FILE] as const;
+export const EVAL_FILES = [DEV_FILE, "heldout.yml", "flagged.yml", SIDECAR_FILE, MANIFEST_FILE, CASES_FILE] as const;
 
 export const HELDOUT_WARNING = "HELD-OUT CASES. Do not show this file to any agent or person who edits the target: an edit made with sight of it can no longer be judged by it.";
 
@@ -46,17 +49,19 @@ export function renderSuite(name: string, command: string, cases: readonly Case[
   return `${header.map((h) => `# ${h}`).join("\n")}\n${body}`;
 }
 
-/** Splits by seed, keeping each kind of case in both halves in proportion. */
-export function splitCases(cases: readonly Case[], holdout: number, seed: number): { dev: Case[]; heldout: Case[] } {
+/** Splits by seed, keeping each group (weakness, guard) and each kind of case in both halves in proportion. */
+export function splitCases(cases: readonly Case[], holdout: number, seed: number, groupOf: (c: Case) => string = () => ""): { dev: Case[]; heldout: Case[] } {
   const rng = seededRng(seed);
-  const ordered = CASE_KINDS.flatMap((kind) => {
-    const mine = cases.filter((c) => c.kind === kind);
-    for (let i = mine.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [mine[i], mine[j]] = [mine[j]!, mine[i]!];
-    }
-    return mine;
-  });
+  const ordered = [...new Set(cases.map(groupOf))].sort().flatMap((group) =>
+    CASE_KINDS.flatMap((kind) => {
+      const mine = cases.filter((c) => c.kind === kind && groupOf(c) === group);
+      for (let i = mine.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [mine[i], mine[j]] = [mine[j]!, mine[i]!];
+      }
+      return mine;
+    }),
+  );
   const dev: Case[] = [];
   const heldout: Case[] = [];
   // A case is held out each time the running share crosses a whole number.
@@ -127,6 +132,6 @@ export function oursInEvals(out: string): (name: string) => boolean {
       return false;
     }
   };
-  const marks: Record<string, (text: string) => boolean> = { [SIDECAR_FILE]: json(SIDECAR_SCHEMA), [MANIFEST_FILE]: json(MANIFEST_SCHEMA) };
+  const marks: Record<string, (text: string) => boolean> = { [SIDECAR_FILE]: json(SIDECAR_SCHEMA), [MANIFEST_FILE]: json(MANIFEST_SCHEMA), [CASES_FILE]: json(CASES_SCHEMA) };
   return (name) => wroteIt(join(out, name), safe(marks[name] ?? ((text) => text.slice(0, 1000).includes(SUITE_MARKER))));
 }

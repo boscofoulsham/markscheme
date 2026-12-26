@@ -68,10 +68,11 @@ describe("write-evals", () => {
     expect(fake.requests[0]).toMatchObject({ tools: "none" });
   });
 
-  it("writes nothing when the model is skipped", async () => {
+  it("writes no suite when the runner is skipped, and keeps the cases", async () => {
     const dir = project();
     const { deps: d } = deps((req) => (req.schema ? study : { status: "skipped", reason: "usage limit" }));
-    expect(await cmdWriteEvals(args(dir), io(dir), d)).toBe(3);
-    expect(existsSync(join(dir, "evals"))).toBe(false);
+    expect(await cmdWriteEvals(args(dir), io(dir), d)).toBe(4);
+    expect(existsSync(join(dir, "evals", "dev.yml"))).toBe(false);
+    expect(existsSync(join(dir, "evals", "cases.json"))).toBe(true);
   });
 });

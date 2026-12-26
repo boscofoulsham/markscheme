@@ -9,8 +9,12 @@ export const LOOKS_FILE = "looks.jsonl";
 
 export type Verdict = "keep" | "reject" | "not enough evidence";
 
-/** Looks already taken at this held-out set. A line that cannot be read counts, so damage never lowers the bar. */
-export function countLooks(path: string, heldoutSha: string): number {
+/**
+ * Looks already taken at this held-out set, or at any of its cases, so that adding cases does not start the count
+ * again. A line that cannot be read counts, so damage never lowers the bar.
+ */
+export function countLooks(path: string, heldoutSha: string, cases: readonly string[] = []): number {
+  const mine = new Set(cases);
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -21,8 +25,8 @@ export function countLooks(path: string, heldoutSha: string): number {
   return text.split("\n").filter((line) => {
     if (!line.trim()) return false;
     try {
-      const r = JSON.parse(line) as { heldout?: unknown; event?: unknown };
-      return r.heldout === heldoutSha && r.event === "look";
+      const r = JSON.parse(line) as { heldout?: unknown; event?: unknown; cases?: unknown };
+      return r.event === "look" && (r.heldout === heldoutSha || (Array.isArray(r.cases) && r.cases.some((c) => mine.has(c as string))));
     } catch {
       return true;
     }

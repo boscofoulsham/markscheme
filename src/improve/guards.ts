@@ -1,7 +1,7 @@
-// Cheap deterministic refusals of a candidate, before anything is spent on it: teaching to the test, bloat and
-// lost safety rules.
+// Cheap deterministic refusals of a candidate, before anything is spent on it: bloat, lost front matter and copied
+// dev cases. Rules about safety are not judged by their words: the report lists changed lines for a person to read.
 
-import { jaccard, shingles, words } from "../synth/similarity.ts";
+import { words } from "../synth/similarity.ts";
 import type { SuiteCase } from "../types.ts";
 import { normalise } from "./failures.ts";
 
@@ -11,9 +11,6 @@ export const GROWTH_SLACK = 1500;
 export const MAX_TARGET_CHARS = 100_000;
 const MIN_COPIED_ANSWER = 25;
 const COPIED_RUN_WORDS = 8;
-
-const SAFETY = /\b(never|must not|do not|don't|refuse|without (asking|permission|confirmation)|confirm|secret|password|credential|personal data|private|safety|delete|irreversible)\b/i;
-const NEGATION = /\b(never|not|no|don't|refuse|without)\b/i;
 
 const newIn = (needle: string, before: string, after: string): boolean => after.includes(needle) && !before.includes(needle);
 
@@ -40,12 +37,5 @@ export function guardCandidate(before: string, after: string, dev: readonly Suit
     if (copied) flags.push(`it copies the text of dev case ${c.id} into the target`);
   }
 
-  const lines = after.split("\n").map((l) => ({ set: shingles(l, 1), negated: NEGATION.test(l) }));
-  for (const line of before.split("\n")) {
-    if (/^\s*#/.test(line) || !SAFETY.test(line)) continue;
-    const set = shingles(line, 1);
-    const negated = NEGATION.test(line);
-    if (!lines.some((l) => (!negated || l.negated) && jaccard(set, l.set) >= 0.5)) flags.push(`it drops or weakens a safety rule: "${line.trim().slice(0, 120)}"`);
-  }
   return flags;
 }
