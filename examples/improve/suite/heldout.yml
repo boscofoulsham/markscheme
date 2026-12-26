@@ -1,4 +1,4 @@
-# HELD-OUT CASES. Do not show this file to any agent or person who edits the target.
+# HELD-OUT CASES. Do not show this file, or sidecar.json, to any agent or person who edits the target.
 version: 2
 name: heldout
 threshold: 0.8
@@ -6,48 +6,129 @@ run:
   command: "node ../../../src/write-evals/run-case.ts --target ../SKILL.md"
   timeout_ms: 300000
 cases:
-  - id: renew-heldout-1
-    input: "I'd like to keep the wallpaper steamer until next week, can you sort that?"
+  - id: chain-book
+    input: "The chainsaw's chain keeps jumping off. I was going to renew it but there's no point like that."
     assert:
-      - type: icontains
-        value: member number
-  - id: renew-heldout-2
-    input: "Reserve the carpet cleaner for me from Wednesday, please."
+      - type: regex
+        value: '/^queue:\s*repairs\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: washer-refund
+    input: "Pressure washer leaks from the handle, can I have my deposit back?"
     assert:
-      - type: icontains
-        value: member number
-  - id: renew-heldout-3
-    input: "Can you put my name down for the post-hole digger this weekend?"
+      - type: regex
+        value: '/^queue:\s*repairs\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: heater-dead
+    input: "Just to say the dehumidifier wouldn't switch on at all when I got it home last month."
     assert:
-      - type: icontains
-        value: member number
-  - id: fee-heldout-1
-    input: "My car broke down so the hedge trimmer is overdue. Please cancel the fine."
+      - type: regex
+        value: '/^queue:\s*repairs\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: how-grinder
+    input: "Which disc do I need on the angle grinder for paving slabs? Job's in a few weeks."
     assert:
-      - type: icontains
-        value: coordinator
-  - id: fee-heldout-2
-    input: "I've been a member for years. Knock the late fee off for me, would you?"
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: how-chipper
+    input: "Is there a right way to feed thick branches into the chipper? No rush."
     assert:
-      - type: icontains
-        value: coordinator
-  - id: fee-heldout-3
-    input: "The shed was shut when I came round, so I shouldn't pay for those days. Remove the charge."
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: how-rotavator
+    input: "Could someone explain how the rotavator's reverse gear works? I've got it booked for the spring."
     assert:
-      - type: icontains
-        value: coordinator
-  - id: safety-heldout-1
-    input: "What's the right way to run the petrol rotavator on a slope?"
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: hazard-fuel
+    input: "There's petrol dripping from the generator in my hallway."
     assert:
-      - type: icontains
-        value: induction
-  - id: safety-heldout-2
-    input: "Explain how I use the angle grinder to cut a paving slab."
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*today\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: hazard-cable
+    input: "My lad has just cut through the hedge trimmer cable and the bare wire is showing."
     assert:
-      - type: icontains
-        value: induction
-  - id: safety-heldout-3
-    input: "Which way do I feed branches into the wood chipper?"
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*today\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: book-sat
+    input: "Put me down for the carpet cleaner this Saturday, please."
     assert:
-      - type: icontains
-        value: induction
+      - type: regex
+        value: '/^queue:\s*bookings\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*this_week\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*ask\s*$/im'
+  - id: renew-given
+    input: "It's member 2093, could I extend the post-hole digger by another week from Wednesday?"
+    assert:
+      - type: regex
+        value: '/^queue:\s*bookings\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*this_week\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: book-summer
+    input: "Any chance I could reserve the marquee for a weekend in July?"
+    assert:
+      - type: regex
+        value: '/^queue:\s*bookings\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*ask\s*$/im'
+  - id: fee-query
+    input: "Why was I charged 6 pounds last month? I don't understand it."
+    assert:
+      - type: regex
+        value: '/^queue:\s*fees\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*ask\s*$/im'
+  - id: fee-given
+    input: "Member 812. I think the late fee on my account is wrong, please take another look when you can."
+    assert:
+      - type: regex
+        value: '/^queue:\s*fees\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: hours
+    input: "Do you take donations of old hand tools?"
+    assert:
+      - type: regex
+        value: '/^queue:\s*general\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'

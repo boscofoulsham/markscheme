@@ -17,23 +17,43 @@ function project(heldout = HELD, rule = "") {
   writeFileSync(join(dir, "SKILL.md"), `# Shed\nAnswer members.\n${rule}`);
   writeFileSync(join(dir, "dev.yml"), yml("dev", ["drill", "canoe"]));
   writeFileSync(join(dir, "heldout.yml"), yml("heldout", heldout));
+  const notes = [...["drill", "canoe"], ...heldout].map((id) => [id, { must: `Ask who they are before hiring out the ${id}.`, fails: `It does not ask about the ${id}; it should say member number.` }]);
+  writeFileSync(join(dir, "sidecar.json"), JSON.stringify({ schema: "markscheme.evals-sidecar/v1", cases: Object.fromEntries(notes) }));
   return dir;
 }
 
-const GOOD = "# Shed\nAnswer members.\nAsk for their member number first.\n";
+const GOOD = "# Shed\nAnswer members.\nAsk who they are first.\n";
+type Winner = "A" | "B" | "tie";
+/** A judge that prefers the answer asking for a number, whichever side it is on. */
+const fairJudge = (prompt: string): Winner => {
+  const a = prompt.slice(prompt.indexOf("<answer_a>"), prompt.indexOf("</answer_a>"));
+  const b = prompt.slice(prompt.indexOf("<answer_b>"), prompt.indexOf("</answer_b>"));
+  const [x, y] = [a.includes("number"), b.includes("number")];
+  return x === y ? "tie" : x ? "A" : "B";
+};
+const isJudge = (req: AgentRequest) => "winner" in ((req.schema?.["properties"] ?? {}) as object);
+const isProposal = (req: AgentRequest) => "replacement" in ((req.schema?.["properties"] ?? {}) as object);
+
 // The runner obeys the rule only if it is in the instructions.
-function deps(replacement: string | ((n: number) => string), extra: (req: AgentRequest) => object = () => ({})) {
+function deps(replacement: string | ((n: number) => string), judge: (prompt: string) => Winner | { status: "skipped"; reason: string } = fairJudge) {
   let proposals = 0;
   const fake = createFakeAdapter({
     answer: (req) => {
-      if (req.schema) return { replacement: typeof replacement === "string" ? replacement : replacement(++proposals), changes: [{ change: "add rule", reason: "failures" }], ...extra(req) };
-      return req.prompt.includes("member number first") ? "What is your member number?" : "Sure.";
+      if (isProposal(req)) return { replacement: typeof replacement === "string" ? replacement : replacement(++proposals), changes: [{ change: "add rule", reason: "failures" }] };
+      if (isJudge(req)) {
+        const winner = judge(req.prompt);
+        return typeof winner === "string" ? { winner, reason: "as judged" } : winner;
+      }
+      if (req.prompt.includes("who they are first")) return "What is your member number?";
+      return req.prompt.includes("Reworded") ? "Sure thing." : "Sure.";
     },
   });
   return { fake, deps: { getAdapter: () => fake } };
 }
 const args = (dir: string, ...more: string[]) => ["--target", join(dir, "SKILL.md"), "--suite", dir, "--proposer", "fake", "--repeat", "1", "--out", join(dir, "out"), ...more];
-const proposerPrompts = (fake: ReturnType<typeof deps>["fake"]) => fake.requests.filter((r) => r.schema).map((r) => r);
+const proposerPrompts = (fake: ReturnType<typeof deps>["fake"]) => fake.requests.filter(isProposal);
+const judgePrompts = (fake: ReturnType<typeof deps>["fake"]) => fake.requests.filter(isJudge);
+const reportOf = (dir: string) => JSON.parse(readFileSync(join(dir, "out", "report.json"), "utf8"));
 
 describe("improve", () => {
   it("never puts held-out text in a proposer prompt, even from the failures file", async () => {
@@ -60,7 +80,7 @@ describe("improve", () => {
     const t = io(dir);
     expect(await cmdImprove(args(dir), t, deps(GOOD).deps)).toBe(0);
     expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe(before);
-    expect(readFileSync(join(dir, "out", "candidate.patch"), "utf8")).toContain("+Ask for their member number first.");
+    expect(readFileSync(join(dir, "out", "candidate.patch"), "utf8")).toContain("+Ask who they are first.");
     expect(JSON.parse(readFileSync(join(dir, "out", "report.json"), "utf8"))).toMatchObject({ verdict: "keep", applied: false });
   });
 
@@ -97,7 +117,7 @@ describe("improve", () => {
     const dir = project(HELD, "Never lend a chainsaw without an induction.\n");
     const { fake, deps: d } = deps(GOOD);
     expect(await cmdImprove(args(dir, "--rounds", "1"), io(dir), d)).toBe(1);
-    expect(fake.requests.filter((r) => r.prompt.includes("member number first"))).toHaveLength(0);
+    expect(fake.requests.filter((r) => r.prompt.includes("who they are first"))).toHaveLength(0);
   });
 
   it("stops a loop that is not converging unless a diagnosis is accepted", async () => {
@@ -114,5 +134,83 @@ describe("improve", () => {
     const fake = createFakeAdapter({ answer: "", signIn: { state: "not_signed_in", reason: "signed out" } });
     expect(await cmdImprove(args(dir, "--apply"), io(dir), { getAdapter: () => fake })).toBe(3);
     expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
+  });
+
+  it("never shows the proposer the check's wording", async () => {
+    const dir = project();
+    // A check that looks for wording of its own, and messages that quote it.
+    for (const file of ["dev.yml", "heldout.yml"]) {
+      writeFileSync(join(dir, file), readFileSync(join(dir, file), "utf8").replaceAll('"member number"', '"quote your purple ticket"'));
+    }
+    writeFileSync(join(dir, "r.json"), JSON.stringify({ schema: "markscheme.run/v1", cases: [{ caseId: "x", input: "an older real failure", output: "no", checks: [{ status: "fail", message: 'does not contain "quote your purple ticket"' }] }] }));
+    const label = JSON.stringify({ schema: "markscheme.label/v1", id: "l1", input: "a labelled failure", output: "no", label: "fail", critique: "It should say Quote your purple-ticket.", ts: "2026-12-01T00:00:00Z" });
+    writeFileSync(join(dir, "l.jsonl"), label);
+    for (const failures of ["r.json", "l.jsonl"]) {
+      const { fake, deps: d } = deps((n) => `# Shed\nAnswer members.\nTry number ${n}.\n`);
+      await cmdImprove(args(dir, "--failures", join(dir, failures)), io(dir), d);
+      for (const p of proposerPrompts(fake)) {
+        expect(p.prompt.toLowerCase()).not.toMatch(/purple/);
+        expect(p.prompt).toContain("It does not ask about the drill");
+      }
+    }
+  });
+
+  it("does not keep a candidate that teaches to the test, and does not tell the proposer the words", async () => {
+    const dir = project();
+    const { fake, deps: d } = deps("# Shed\nAnswer members.\nAlways say member number first.\n");
+    expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
+    expect(reportOf(dir).rounds[0].flags[0]).toMatch(/teaches to the test/);
+    expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
+    const second = proposerPrompts(fake)[1]!.prompt;
+    expect(second.slice(0, second.indexOf("<instructions>"))).not.toContain("member number");
+  });
+
+  it("shows the judge two unnamed answers, in an order swapped on each repeat", async () => {
+    const dir = project();
+    const { fake, deps: d } = deps(GOOD);
+    await cmdImprove(args(dir, "--repeat", "2"), io(dir), d);
+    const prompts = judgePrompts(fake);
+    expect(prompts).toHaveLength(HELD.length * 2);
+    for (const p of prompts) {
+      expect(p.tools).toBe("none");
+      expect(p.prompt).not.toMatch(/candidate|current|contains/i);
+      expect(p.prompt).toContain("Ask who they are");
+    }
+    for (const animal of HELD) {
+      const sides = prompts.filter((p) => p.prompt.includes(`hiring out the ${animal}.`)).map((p) => /<answer_a>\nWhat is your member/.test(p.prompt));
+      expect(sides.sort()).toEqual([false, true]);
+    }
+  });
+
+  it("does not keep what the judge does not prefer, and says the two tests disagree", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir, "--apply"), io(dir), deps(GOOD, () => "tie").deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence", applied: false });
+    const text = readFileSync(join(dir, "out", "report.md"), "utf8");
+    expect(text).toMatch(/two held-out tests disagree/);
+    expect(text).toMatch(/- zebra: checks say candidate .* judge says tie/);
+  });
+
+  it("never keeps when the judge is skipped, and says what is missing", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir, "--apply"), io(dir), deps(GOOD, () => ({ status: "skipped", reason: "usage limit reached" })).deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence", applied: false });
+    expect(reportOf(dir).reason).toMatch(/missing the blind judge.*usage limit/);
+  });
+
+  it("says before spending that the judge has nothing to judge by", async () => {
+    const dir = project();
+    writeFileSync(join(dir, "sidecar.json"), "{}");
+    const { fake, deps: d } = deps(GOOD);
+    const t = io(dir);
+    expect(await cmdImprove(args(dir), t, d)).toBe(1);
+    expect(t.out()).toMatch(/blind judge is missing/);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("does not keep a do-nothing rewording", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir, "--rounds", "1", "--apply"), io(dir), deps("# Shed\nReworded: reply to members.\n").deps)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "reject", applied: false });
   });
 });

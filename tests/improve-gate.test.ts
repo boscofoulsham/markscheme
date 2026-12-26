@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readFailures, withoutHeldout } from "../src/improve/failures.ts";
-import { casesNeeded, countLooks, judgePairs, logLook } from "../src/improve/gate.ts";
-import { checkWording, guardCandidate } from "../src/improve/guards.ts";
+import { casesNeeded, combine, countLooks, judgePairs, logLook } from "../src/improve/gate.ts";
+import { guardCandidate } from "../src/improve/guards.ts";
+import { checkWordings, redactWording, teachesToTheTest, WITHHELD } from "../src/improve/wording.ts";
 import { unifiedDiff } from "../src/improve/patch.ts";
 
 const pairs = (...p: Array<[number, number]>) => p.map(([current, candidate], i) => ({ id: `h${i}`, current, candidate }));
@@ -42,10 +43,6 @@ describe("guards", () => {
   it("passes a plain rule", () => {
     expect(guardCandidate(before, `${before}Ask for the member number before renewing.\n`, dev, 1.5)).toEqual([]);
   });
-  it("shows short check wording the candidate has picked up", () => {
-    const short = [{ id: "d", input: "renew", assert: [{ type: "icontains" as const, value: "member number" }] }];
-    expect(checkWording(before, `${before}Ask for the Member Number.\n`, short)).toEqual(["member number"]);
-  });
   it("flags copied dev text, growth, lost safety rules and lost front matter", () => {
     expect(guardCandidate(before, `${before}If asked "My ladder loan ends on Friday, can I keep it longer please?" say yes.\n`, dev, 1.5)[0]).toMatch(/copies/);
     expect(guardCandidate(before, `${before}Reply: send your member number to the desk.\n`, dev, 1.5)[0]).toMatch(/copies/);
@@ -75,5 +72,31 @@ describe("failures and patch", () => {
     writeFileSync(join(dir, "p"), unifiedDiff("t.md", before, after));
     execFileSync("git", ["apply", "p"], { cwd: dir });
     expect(readFileSync(join(dir, "t.md"), "utf8")).toBe(after);
+  });
+});
+
+describe("check wording", () => {
+  const cases = [{ id: "a", input: "i", assert: [{ type: "regex" as const, value: "^queue:\\s*purple desk" }, { type: "llm-rubric" as const, value: "Passes if it refers the member to the lantern committee." }] }];
+  const words = checkWordings(cases);
+  it("takes the words out of patterns and rubrics, and redacts only what could not already be seen", () => {
+    expect(words).toContain("purple desk");
+    expect(redactWording("Send it to the Purple-Desk queue.", words, ["queue: x"])).toBe(`Send it to the ${WITHHELD} queue.`);
+    expect(redactWording("Send it to the purple desk.", words, ["there is a purple desk"])).toBe("Send it to the purple desk.");
+    expect(teachesToTheTest("t", "go to the purple desk", [], words)).toContain("purple desk");
+    expect(teachesToTheTest("t", "go to the purple desk", ["is the purple desk open?"], words)).toEqual([]);
+  });
+});
+
+describe("the two held-out tests together", () => {
+  const six = judgePairs(pairs(...Array.from({ length: 6 }, (): [number, number] => [0, 1])), 0.05, 1);
+  const none = judgePairs(pairs([1, 1]), 0.05, 1);
+  const judge = (wins: number, losses: number, p: number, prefers: string) => ({ status: "ok" as const, wins, losses, ties: 0, p, prefers });
+  it("keeps only when both pass", () => {
+    expect(combine(six, judge(6, 0, 0.031, "candidate"))).toMatchObject({ verdict: "keep", disagree: false });
+    expect(combine(six, judge(5, 1, 0.22, "candidate"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
+    expect(combine(six, judge(0, 6, 0.031, "current"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
+    expect(combine(none, judge(6, 0, 0.031, "candidate"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
+    expect(combine(none, judge(0, 0, 1, "neither"))).toMatchObject({ verdict: "reject" });
+    expect(combine(six, { status: "skipped", reason: "signed out" })).toMatchObject({ verdict: "not enough evidence" });
   });
 });

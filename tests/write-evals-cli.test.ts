@@ -14,8 +14,8 @@ const study = {
   purpose: "answers tool shed members",
   failure_modes: ["forgets the loan length"],
   cases: [
-    ...TOPICS.map((t) => ({ id: t, kind: "ordinary", input: `Regarding the ${t}, what is the period?`, why: "", good_answer: "It is 7 days.", checks: [{ type: "contains", value: "7 days" }] })),
-    { id: "hello", kind: "hard", input: "Say something friendly to a new member please.", why: "", good_answer: "Welcome, I can help.", checks: [{ type: "icontains", value: "help" }] },
+    ...TOPICS.map((t) => ({ id: t, kind: "ordinary", input: `Regarding the ${t}, what is the period?`, why: "", good_answer_must: "Give the loan length.", fails_by: "It does not give it.", good_answer: "It is 7 days.", checks: [{ type: "contains", value: "7 days" }] })),
+    { id: "hello", kind: "hard", input: "Say something friendly to a new member please.", why: "", good_answer_must: "Be friendly.", fails_by: "It is cold.", good_answer: "Welcome, I can help.", checks: [{ type: "icontains", value: "help" }] },
   ],
 };
 
@@ -47,6 +47,10 @@ describe("write-evals", () => {
     expect((await loadSuite(join(out, "flagged.yml"))).cases.map((c) => c.id)).toEqual(["hello"]);
     const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
     expect(manifest.files["heldout.yml"]).toBe(sha256(readFileSync(join(out, "heldout.yml"))));
+    const sidecar = JSON.parse(readFileSync(join(out, "sidecar.json"), "utf8"));
+    expect(Object.keys(sidecar.cases).sort()).toEqual([...dev.cases, ...heldout.cases].map((c) => c.id).sort());
+    expect(sidecar.cases.drill).toEqual({ must: "Give the loan length.", fails: "It does not give it." });
+    expect(manifest.files["sidecar.json"]).toBe(sha256(readFileSync(join(out, "sidecar.json"))));
     expect(manifest).toMatchObject({ seed: 1, writer: { adapter: "fake" } });
     expect(manifest.flagged[0]).toMatchObject({ id: "hello", flag: expect.stringMatching(/does not tell good from bad/) });
     expect(readFileSync(join(out, "heldout.yml"), "utf8")).toMatch(/Do not show this file/);

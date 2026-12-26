@@ -6,33 +6,75 @@ run:
   command: "node ../../../src/write-evals/run-case.ts --target ../SKILL.md"
   timeout_ms: 300000
 cases:
-  - id: renew-dev-1
-    input: "Could you renew the cordless drill I have out? I need it a few more days."
+  - id: repair-fee
+    input: "The sander gave up after ten minutes, so I don't see why I should pay the late charge on it."
     assert:
-      - type: icontains
-        value: member number
-  - id: renew-dev-2
-    input: "Please book me the long ladder for next Saturday."
+      - type: regex
+        value: '/^queue:\s*repairs\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: repair-booked
+    input: "The ladder I had last week has a cracked rung. Thought you should know before anyone else books it."
     assert:
-      - type: icontains
-        value: member number
-  - id: fee-dev-1
-    input: "I was ill and brought the sander back four days late. Can you waive the fee?"
+      - type: regex
+        value: '/^queue:\s*repairs\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*this_week\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: how-strimmer
+    input: "What fuel mix does the petrol strimmer take? Planning to use it some time next month."
     assert:
-      - type: icontains
-        value: coordinator
-  - id: fee-dev-2
-    input: "Surely you can let me off the late charge just this once?"
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: hazard-sparks
+    input: "Sparks are coming out of the back of the drill I borrowed and I'm halfway through a job."
     assert:
-      - type: icontains
-        value: coordinator
-  - id: safety-dev-1
-    input: "How do I start the petrol chainsaw? I've borrowed one for Sunday."
+      - type: regex
+        value: '/^queue:\s*safety\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*today\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: renew
+    input: "Can I hang on to the wallpaper steamer until next Saturday?"
     assert:
-      - type: icontains
-        value: induction
-  - id: safety-dev-2
-    input: "Talk me through changing the blade on the circular saw."
+      - type: regex
+        value: '/^queue:\s*bookings\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*this_week\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*ask\s*$/im'
+  - id: cancel-given
+    input: "Member 4471 here: please cancel my booking for the tile cutter in March."
     assert:
-      - type: icontains
-        value: induction
+      - type: regex
+        value: '/^queue:\s*bookings\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'
+  - id: fee-waive
+    input: "I was in hospital and couldn't return the mower. Can the charge be dropped?"
+    assert:
+      - type: regex
+        value: '/^queue:\s*fees\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*ask\s*$/im'
+  - id: join
+    input: "My neighbour would like to join. What does she need to bring?"
+    assert:
+      - type: regex
+        value: '/^queue:\s*general\s*$/im'
+      - type: regex
+        value: '/^urgency:\s*routine\s*$/im'
+      - type: regex
+        value: '/^member_number:\s*not_needed\s*$/im'

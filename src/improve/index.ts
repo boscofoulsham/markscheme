@@ -12,12 +12,14 @@ import type { CliIo, Judge, SuiteCase } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
 import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps } from "../write-evals/agent.ts";
 import { attempt, passRate, type Attempt } from "../write-evals/run.ts";
-import { DEV_FILE, HELDOUT_FILE, MANIFEST_FILE, writeAtomic } from "../write-evals/suite.ts";
+import { DEV_FILE, HELDOUT_FILE, MANIFEST_FILE, readSidecar, SIDECAR_FILE, writeAtomic } from "../write-evals/suite.ts";
 import { sha256 } from "../write-evals/target.ts";
 import { MAX_FAILURES, mentions, readFailures, withoutHeldout, type Failure } from "./failures.ts";
-import { casesNeeded, countLooks, judgePairs, logLook, LOOKS_FILE, type CasePair, type GateResult, type Verdict } from "./gate.ts";
-import { checkWording, DEFAULT_MAX_GROWTH, GROWTH_SLACK, guardCandidate, MAX_TARGET_CHARS } from "./guards.ts";
+import { casesNeeded, combine, countLooks, judgePairs, logLook, LOOKS_FILE, type CasePair, type GateResult, type Verdict } from "./gate.ts";
+import { DEFAULT_MAX_GROWTH, GROWTH_SLACK, guardCandidate, MAX_TARGET_CHARS } from "./guards.ts";
+import { blindJudge, pickJudges, type JudgedCase, type JudgeResult } from "./judge.ts";
 import { unifiedDiff } from "./patch.ts";
+import { checkWordings, redactWording, teachesToTheTest } from "./wording.ts";
 import { PROPOSAL_SCHEMA, proposalPrompt, type Proposal } from "./propose.ts";
 
 export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir from write-evals>
@@ -25,7 +27,8 @@ export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir fro
   --failures <file>   labels.jsonl or results.json with real failures (dev failures are always used)
   --proposer <spec>   writes the candidate, as adapter[:model] (default: the first signed in)
   --runner <spec>     follows the instructions on each case (default: the proposer)
-  --judge <spec>      decides llm-rubric checks (default: the proposer)
+  --judge <spec>      compares the two versions blind and decides llm-rubric checks
+                      (default: a signed-in lab other than the runner's)
   --repeat 3          tries of each case
   --rounds 3          most candidates to try
   --alpha 0.05        divided by the number of looks ever taken at this held-out set
@@ -33,6 +36,9 @@ export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir fro
   --out <dir>         where the report and patch go (default: <suite>/improve-<time>)
   --apply             back up and replace the target, only on "keep"
   --json
+
+Keep needs both: the checks on the held-out cases, and the blind judge preferring the candidate. The judge
+needs the plain statements in the suite's sidecar.json.
 
 Exit 0 keep, 1 reject or not enough evidence, 2 usage, 3 no model ran.
 `;
@@ -45,10 +51,11 @@ interface Round {
   reason: string;
   changes: Proposal["changes"];
   flags: string[];
-  /** Wording a dev check looks for that the candidate now contains. */
-  checkWording?: string[];
   dev?: { current: number; candidate: number };
+  /** The checks' test on held-out cases, and the blind judge's. */
   heldout?: GateResult;
+  judge?: JudgeResult;
+  pairs?: CasePair[];
 }
 
 interface Settings {
@@ -67,25 +74,50 @@ async function runCases(instructions: string, cases: readonly SuiteCase[], s: Se
   return new Map(results);
 }
 
-/** Current and candidate take turns, in random order, so that drift over time favours neither. */
-async function runInterleaved(current: string, candidate: string, cases: readonly SuiteCase[], s: Settings, seed: number): Promise<CasePair[]> {
-  const rng = seededRng(seed);
+interface Heldout {
+  pairs: CasePair[];
+  checks: GateResult;
+  judge: JudgeResult;
+  verdict: Verdict;
+  reason: string;
+}
+
+/**
+ * Both held-out tests. Current and candidate take turns, in random order, so that drift over time favours
+ * neither; the blind judge then compares the answers those runs gave.
+ */
+export async function evaluateHeldout(
+  current: string,
+  candidate: string,
+  cases: readonly SuiteCase[],
+  must: ReadonlyMap<string, string>,
+  s: Settings & { judges: readonly Agent[] },
+  alpha: number,
+  look: number,
+): Promise<Heldout> {
+  const rng = seededRng(look);
   const plan = [];
   for (let r = 0; r < s.repeat; r++) {
     for (const c of cases) {
       const arms: Array<"current" | "candidate"> = rng() < 0.5 ? ["current", "candidate"] : ["candidate", "current"];
-      for (const arm of arms) plan.push({ c, arm });
+      for (const arm of arms) plan.push({ c, arm, r });
     }
   }
   const done = await mapLimit(plan, 3, async (p) => ({ ...p, result: await attempt({ instructions: p.arm === "current" ? current : candidate }, p.c, s.runner, s.judge, s.timeoutMs) }));
-  return cases.map((c) => {
+  const of = (id: string, arm: string) => done.filter((d) => d.c.id === id && d.arm === arm).sort((a, b) => a.r - b.r).map((d) => d.result);
+  const pairs: CasePair[] = cases.map((c) => {
     const rate = (arm: string): number => {
-      const r = passRate(done.filter((d) => d.c.id === c.id && d.arm === arm).map((d) => d.result));
+      const r = passRate(of(c.id, arm));
       if (r === null) throw new SkippedError(`held-out case ${c.id} could not be scored, so there is no result`);
       return r;
     };
     return { id: c.id, current: rate("current"), candidate: rate("candidate") };
   });
+  const answers = (id: string, arm: string) => of(id, arm).map((a) => (a.error === undefined ? a.output : undefined));
+  const judged: JudgedCase[] = cases.map((c) => ({ id: c.id, input: c.input, must: must.get(c.id)!, current: answers(c.id, "current"), candidate: answers(c.id, "candidate") }));
+  const checks = judgePairs(pairs, alpha, look);
+  const judge = await blindJudge(judged, s.judges, look, s.timeoutMs);
+  return { checks, judge, pairs, ...combine(checks, judge) };
 }
 
 const meanRate = (results: Map<string, Attempt[]>): number => {
@@ -97,8 +129,18 @@ function failuresFrom(results: Map<string, Attempt[]>, cases: readonly SuiteCase
   return cases.flatMap((c) => {
     const bad = results.get(c.id)?.find((a) => a.passed === false);
     if (!bad) return [];
-    const why = bad.checks.filter((k) => k.status !== "pass").map((k) => k.message);
-    return [{ id: c.id, input: c.input, output: bad.output, why: why.join("; ") }];
+    // The check messages quote the checks, so the proposer gets the case's plain note instead.
+    return [{ id: c.id, input: c.input, output: bad.output, why: "" }];
+  });
+}
+
+/** Where the two held-out tests part, case by case, so a reader can see which to believe. */
+function disagreements(h: GateResult, judge: Extract<JudgeResult, { status: "ok" }>, pairs: readonly CasePair[]): string[] {
+  return pairs.flatMap((p) => {
+    const byJudge = judge.cases.find((c) => c.id === p.id);
+    const byChecks = p.candidate > p.current ? "candidate" : p.candidate < p.current ? "current" : "tie";
+    if (!byJudge || byJudge.preference === byChecks) return [];
+    return [`- ${p.id}: checks say ${byChecks} (pass rate ${p.current} now, ${p.candidate} candidate), judge says ${byJudge.preference}. ${byJudge.reasons[0] ?? "no difference it cared about"}`];
   });
 }
 
@@ -113,15 +155,26 @@ function report(rounds: Round[], final: Round, extra: string[]): string {
       lines.push(
         `Held-out (${h.cases} cases, look ${h.look}): difference ${pc(h.difference)}, 95% bootstrap interval ${pc(h.interval[0])} to ${pc(h.interval[1])}, p ${h.p.toPrecision(2)} against ${h.threshold.toPrecision(2)}.`,
         `The smallest difference these cases could have shown is about ${pc(h.smallestDetectable)}.`,
+        `Checks alone: ${h.verdict} (${h.reason}).`,
       );
       if (h.interval[0] === h.interval[1]) lines.push("The interval has no width because every case moved alike; that is not certainty.");
     }
+    if (r.judge?.status === "skipped") lines.push(`Blind judge: skipped (${r.judge.reason}).`);
+    else if (r.judge && r.heldout) {
+      const j = r.judge;
+      lines.push(`Blind judge (${j.judge}): ${j.wins} cases for the candidate, ${j.losses} for the current version, ${j.ties} tied, p ${j.p.toPrecision(2)}.`);
+      const differ = disagreements(r.heldout, j, r.pairs ?? []);
+      if (differ.length) lines.push("Cases where the two tests differ:", ...differ);
+    }
     for (const f of r.flags) lines.push(`Flagged: ${f}`);
-    if (r.checkWording?.length) lines.push(`Check before applying: the candidate now contains wording the dev checks look for (${r.checkWording.map((w) => JSON.stringify(w.slice(0, 80))).join(", ")}), so part of the gain may be learning the checks.`);
     for (const c of r.changes) lines.push(`- ${c.change} (${c.reason})`);
     lines.push("");
   }
   return `${[...lines, ...extra].join("\n")}\n`;
+}
+
+function refusals(flags: readonly string[]): string {
+  return flags.map((f) => (f.startsWith("it teaches") ? "it used wording from the hidden checks by chance; say the rule your own way" : f)).join("; ");
 }
 
 export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}): Promise<number> {
@@ -172,6 +225,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   const heldoutPath = join(suiteDir, HELDOUT_FILE);
   const heldout = (await loadSuite(heldoutPath)).cases;
   const heldoutSha = sha256(readFileSync(heldoutPath));
+  const sidecar = readSidecar(join(suiteDir, SIDECAR_FILE));
   try {
     const manifest = JSON.parse(readFileSync(join(suiteDir, MANIFEST_FILE), "utf8")) as { files?: Record<string, string> };
     if (manifest.files?.[HELDOUT_FILE] !== heldoutSha) say(`warning: ${HELDOUT_FILE} has changed since its manifest was written`);
@@ -183,8 +237,14 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   const looksFile = join(suiteDir, LOOKS_FILE);
   const threshold = alpha / (countLooks(looksFile, heldoutSha) + 1);
   const needed = casesNeeded(threshold);
-  if (heldout.length < needed) {
-    const message = `not enough evidence is possible: ${heldout.length} held-out cases, but at least ${needed} must all improve before the test can reach ${threshold.toPrecision(2)} (look ${countLooks(looksFile, heldoutSha) + 1} at this set). Nothing was run. Add held-out cases.`;
+  const unstated = heldout.filter((c) => !sidecar.get(c.id)?.must?.trim()).map((c) => c.id);
+  const short = heldout.length < needed
+    ? `${heldout.length} held-out cases, but the checks and the blind judge each need at least ${needed} moving the same way to reach ${threshold.toPrecision(2)} (look ${countLooks(looksFile, heldoutSha) + 1} at this set). Add held-out cases.`
+    : unstated.length > 0
+      ? `the blind judge is missing what a good answer must do for ${unstated.length} held-out case(s) (${unstated.slice(0, 5).join(", ")}): add them to ${SIDECAR_FILE}, or write the suite with write-evals.`
+      : undefined;
+  if (short) {
+    const message = `not enough evidence is possible: ${short} Nothing was run.`;
     if (v.json) io.stdout(`${JSON.stringify({ schema: REPORT_SCHEMA, verdict: "not enough evidence", reason: message, rounds: [] })}\n`);
     else io.stdout(`${message}\n`);
     return 1;
@@ -198,13 +258,19 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   try {
     const proposer = await resolveAgent(v.proposer, io.env, deps);
     const runner = v.runner ? await resolveAgent(v.runner, io.env, deps) : proposer;
-    const judgeAgent = v.judge ? await resolveAgent(v.judge, io.env, deps) : proposer;
-    const settings: Settings = { runner, judge: agentJudge(judgeAgent, timeoutMs), repeat, timeoutMs };
+    const judges = await pickJudges(v.judge, runner.adapter.lab, io.env, deps);
+    const settings = { runner, judge: agentJudge(judges[0]!, timeoutMs), judges, repeat, timeoutMs };
+    const wordings = checkWordings([...dev, ...heldout]);
+    const devInputs = dev.map((c) => c.input);
 
     say(`running the current target on ${dev.length} dev cases with ${agentName(runner)}`);
     const currentDev = await runCases(before, dev, settings);
     const devNow = meanRate(currentDev);
     const failures = [...real.usable, ...failuresFrom(currentDev, dev)]
+      .map((f) => {
+        const why = f.why || (sidecar.get(f.id)?.fails ?? "");
+        return { ...f, why: redactWording(why, wordings, [before, f.input]) || "it was marked wrong, with no reason given" };
+      })
       .filter((f) => !mentions(`${f.input}\n${f.output}\n${f.why}`, heldout))
       .slice(0, MAX_FAILURES);
 
@@ -246,7 +312,8 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       rounds.push(round);
       let kind: string;
       round.flags = guardCandidate(before, text, dev, maxGrowth);
-      round.checkWording = checkWording(before, text, dev);
+      const taught = teachesToTheTest(before, text, devInputs, wordings);
+      if (taught.length > 0) round.flags.push(`it teaches to the test: it now contains check wording that neither the old target nor the dev cases had (${taught.slice(0, 5).map((w) => JSON.stringify(w.slice(0, 80))).join(", ")})`);
       if (text === before) {
         round.outcome = "no candidate";
         round.reason = "the proposer changed nothing";
@@ -266,19 +333,29 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
           kind = "no-gain-on-dev";
         } else {
           const look = countLooks(looksFile, heldoutSha) + 1;
+          // Each look raises the bar; past the point where this many cases can reach it, another look is waste.
+          if (heldout.length < casesNeeded(alpha / look)) {
+            round.outcome = "not enough evidence";
+            round.reason = `${heldout.length} held-out cases can no longer reach the threshold at look ${look}; add held-out cases`;
+            break;
+          }
           // Logged before the run: a look that crashes half way has still been taken.
           logLook(looksFile, { event: "look", heldout: heldoutSha, candidate: sha256(text), look });
           say(`round ${n}: testing on ${heldout.length} held-out cases (look ${look})`);
-          const pairs = await runInterleaved(before, text, heldout, settings, look);
-          round.heldout = judgePairs(pairs, alpha, look);
-          round.outcome = round.heldout.verdict;
-          round.reason = round.heldout.reason;
-          logLook(looksFile, { event: "result", heldout: heldoutSha, candidate: sha256(text), look, verdict: round.outcome, p: round.heldout.p });
+          const h = await evaluateHeldout(before, text, heldout, new Map(heldout.map((c) => [c.id, sidecar.get(c.id)!.must!])), settings, alpha, look);
+          round.heldout = h.checks;
+          round.judge = h.judge;
+          round.pairs = h.pairs;
+          round.outcome = h.verdict;
+          round.reason = h.reason;
+          logLook(looksFile, { event: "result", heldout: heldoutSha, candidate: sha256(text), look, verdict: round.outcome, p: round.heldout.p, judge: h.judge.status === "ok" ? { wins: h.judge.wins, losses: h.judge.losses, p: h.judge.p } : "skipped" });
           kind = round.outcome === "keep" ? "" : "not-kept-on-held-out";
         }
       }
-      if (kind === "") break;
-      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${round.flags.join("; ")}` : ""})`);
+      // With no judge nothing can be kept, so further rounds would only spend.
+      if (kind === "" || round.judge?.status === "skipped") break;
+      // Only the kinds of refusal go back: a flag can quote check wording, and a held-out reason quotes held-out cases.
+      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${refusals(round.flags)}` : ""})`);
       loopRounds.push({ at: new Date().toISOString(), failures: [{ kind, text: kind }], value: round.dev?.candidate ?? 0, cost: { ms: r.ms } });
     }
   } catch (err) {

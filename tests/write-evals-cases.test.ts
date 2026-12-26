@@ -7,7 +7,7 @@ import { cutInstructions, verdictFor } from "../src/write-evals/discriminate.ts"
 import { splitCases } from "../src/write-evals/suite.ts";
 import { copyTarget, loadTarget } from "../src/write-evals/target.ts";
 
-const raw = (id: string, input: string, checks: unknown[]) => ({ id, kind: "ordinary", input, why: "", checks });
+const raw = (id: string, input: string, checks: unknown[]) => ({ id, kind: "ordinary", input, why: "", good_answer_must: "Answer the question.", checks });
 const rejectedFor = async (checks: unknown[], input = "How long is a loan at the invented tool shed?") => (await validateCases([raw("a", input, checks)])).rejected[0]?.reason;
 
 describe("validateCases", () => {
@@ -63,7 +63,7 @@ describe("discrimination verdicts", () => {
 });
 
 describe("split and copy", () => {
-  const cases = Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, kind: (i % 3 === 0 ? "refuse" : "ordinary") as "refuse" | "ordinary", input: `${i}`, why: "", assert: [] }));
+  const cases = Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, kind: (i % 3 === 0 ? "refuse" : "ordinary") as "refuse" | "ordinary", input: `${i}`, why: "", must: "", fails: "", assert: [] }));
   it("splits by seed, the same every time, with both kinds held out", () => {
     const a = splitCases(cases, 0.4, 1);
     expect(a.heldout).toHaveLength(4);

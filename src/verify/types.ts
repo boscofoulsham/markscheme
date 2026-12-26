@@ -83,6 +83,16 @@ export interface VerifyResult {
   /** Identifies the claims plus the exact repo state, so an unchanged handback is not checked (and paid for) twice. */
   fingerprint: string;
   warnings: string[];
+  /** Whether the whole task is done, kept apart from whether each claim is true. Missing when no check ran. */
+  task_check?: TaskCheck;
+}
+
+export interface TaskCheck {
+  state: "done" | "not_done" | "unknown";
+  /** True when the builder said the whole task is done; false when it said that part is left, or asked something. */
+  claimed_whole: boolean;
+  /** What is missing, when state is not_done. */
+  gap?: string;
 }
 
 export interface VerifyOptions {

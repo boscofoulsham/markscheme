@@ -43,6 +43,10 @@ export interface Case {
   kind: CaseKind;
   input: string;
   why: string;
+  /** What a good answer must do, in plain words, for a blind judge. */
+  must: string;
+  /** How a bad answer fails, in plain words, for the proposer. */
+  fails: string;
   assert: Assertion[];
   /** The writer's example of a good answer. Used to test the checks, never written to a suite. */
   reference?: string;
@@ -68,6 +72,8 @@ export const STUDY_SCHEMA: Record<string, unknown> = {
           input: { type: "string" },
           why: { type: "string" },
           good_answer: { type: "string" },
+          good_answer_must: { type: "string" },
+          fails_by: { type: "string" },
           checks: {
             type: "array",
             items: {
@@ -78,7 +84,7 @@ export const STUDY_SCHEMA: Record<string, unknown> = {
             },
           },
         },
-        required: ["id", "kind", "input", "why", "checks"],
+        required: ["id", "kind", "input", "why", "good_answer_must", "fails_by", "checks"],
         additionalProperties: false,
       },
     },
@@ -194,6 +200,9 @@ export async function validateCases(raw: readonly unknown[]): Promise<{ cases: C
     problem ??= loadProblem({ id, input, assert });
     if (!problem && (await passesDeterministically(assert, input, ""))) problem = "its checks pass on an empty answer";
     if (!problem && (await passesDeterministically(assert, input, input))) problem = "its checks pass when the input is echoed back";
+    const plain = (v: unknown): string => cleanOneLine(typeof v === "string" ? v : "").slice(0, 600);
+    const must = plain(r.good_answer_must);
+    if (!must) problem ??= "it has no plain statement of what a good answer must do";
     if (problem) {
       reject(problem);
       continue;
@@ -202,7 +211,9 @@ export async function validateCases(raw: readonly unknown[]): Promise<{ cases: C
       id,
       kind: CASE_KINDS.find((k) => k === r.kind) ?? "ordinary",
       input,
-      why: cleanOneLine(typeof r.why === "string" ? r.why : "").slice(0, 300),
+      why: plain(r.why).slice(0, 300),
+      must,
+      fails: plain(r.fails_by),
       assert,
     };
     if (typeof r.good_answer === "string" && r.good_answer.trim()) c.reference = r.good_answer.slice(0, MAX_REFERENCE_CHARS);

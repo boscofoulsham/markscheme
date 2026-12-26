@@ -1,7 +1,8 @@
 // Writing and splitting the generated suites.
 
 import { randomBytes } from "node:crypto";
-import { renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { z } from "zod";
 import { stringify } from "yaml";
 import { seededRng } from "../stats/index.ts";
 import type { Case } from "./cases.ts";
@@ -11,6 +12,8 @@ export const DEV_FILE = "dev.yml";
 export const HELDOUT_FILE = "heldout.yml";
 export const FLAGGED_FILE = "flagged.yml";
 export const MANIFEST_FILE = "manifest.json";
+export const SIDECAR_FILE = "sidecar.json";
+export const SIDECAR_SCHEMA = "markscheme.evals-sidecar/v1";
 
 export const HELDOUT_WARNING = "HELD-OUT CASES. Do not show this file to any agent or person who edits the target: an edit made with sight of it can no longer be judged by it.";
 
@@ -53,4 +56,27 @@ export function splitCases(cases: readonly Case[], holdout: number, seed: number
   // A case is held out each time the running share crosses a whole number.
   ordered.forEach((c, i) => (Math.floor((i + 1) * holdout + 0.5) > Math.floor(i * holdout + 0.5) ? heldout : dev).push(c));
   return { dev, heldout };
+}
+
+export interface CaseNotes {
+  /** What a good answer must do. */
+  must?: string;
+  /** How a bad answer fails. */
+  fails?: string;
+}
+
+const sidecarSchema = z.object({ schema: z.literal(SIDECAR_SCHEMA), cases: z.record(z.string(), z.object({ must: z.string().max(2000).optional(), fails: z.string().max(2000).optional() })) });
+
+export function renderSidecar(cases: readonly Case[]): string {
+  return `${JSON.stringify({ schema: SIDECAR_SCHEMA, note: HELDOUT_WARNING, cases: Object.fromEntries(cases.map((c) => [c.id, { must: c.must, fails: c.fails }])) }, null, 2)}\n`;
+}
+
+/** The plain notes beside a suite, by case id. Empty when there is no readable sidecar. */
+export function readSidecar(path: string): Map<string, CaseNotes> {
+  try {
+    if (statSync(path).size > 2 * 1024 * 1024) return new Map();
+    return new Map(Object.entries(sidecarSchema.parse(JSON.parse(readFileSync(path, "utf8"))).cases));
+  } catch {
+    return new Map();
+  }
 }

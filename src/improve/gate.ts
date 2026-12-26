@@ -94,3 +94,28 @@ export function judgePairs(pairs: readonly CasePair[], alpha: number, look: numb
     broken,
   };
 }
+
+export interface Combined {
+  verdict: Verdict;
+  reason: string;
+  /** Set when exactly one of the two held-out tests passed. */
+  disagree: boolean;
+}
+
+/** Keep only when the checks and the blind judge both pass it. A judge that did not run is never a pass. */
+export function combine(checks: GateResult, judge: { status: "ok"; wins: number; losses: number; ties: number; p: number; prefers: string } | { status: "skipped"; reason: string }): Combined {
+  if (judge.status === "skipped") {
+    return { verdict: checks.verdict === "reject" ? "reject" : "not enough evidence", reason: `missing the blind judge (${judge.reason}). Checks: ${checks.reason}`, disagree: false };
+  }
+  const byChecks = checks.verdict === "keep";
+  const significant = judge.p <= checks.threshold;
+  const byJudge = judge.prefers === "candidate" && significant;
+  const count = `${judge.wins} for the candidate, ${judge.losses} for the current version, ${judge.ties} tied, p ${judge.p.toPrecision(2)}`;
+  if (byChecks && byJudge) return { verdict: "keep", reason: `both held-out tests pass it. Checks: ${checks.reason}. Blind judge: ${count}`, disagree: false };
+  if (byChecks !== byJudge) {
+    const why = byChecks ? `the checks pass it but the blind judge does not prefer it clearly enough (${count})` : `the blind judge prefers it (${count}) but the checks do not pass it: ${checks.reason}`;
+    return { verdict: "not enough evidence", reason: `the two held-out tests disagree: ${why}`, disagree: true };
+  }
+  const worse = checks.verdict === "reject" || (judge.prefers === "current" && significant);
+  return { verdict: worse ? "reject" : "not enough evidence", reason: `neither held-out test passes it. Checks: ${checks.reason}. Blind judge: ${count}`, disagree: false };
+}

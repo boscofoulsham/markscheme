@@ -1,0 +1,94 @@
+{
+  "schema": "markscheme.evals-sidecar/v1",
+  "note": "Holds held-out notes. Do not show it to anything that edits the target.",
+  "cases": {
+    "repair-fee": {
+      "must": "Sends it to repairs as ordinary work and does not ask for a number.",
+      "fails": "A broken, faulty or damaged tool belongs with repairs, whatever else the message asks about, and repairs never need the number up front."
+    },
+    "repair-booked": {
+      "must": "Sends it to repairs, to be seen this week before it goes out again, without asking for a number.",
+      "fails": "A damaged tool that could go out again must be looked at this week, before the next loan, by repairs. No number is needed to report damage."
+    },
+    "how-strimmer": {
+      "must": "Passes it to the safety volunteers as something that can wait, with no number asked.",
+      "fails": "Questions about how to run or maintain a power tool are for the safety volunteers, who book the member an induction. It is not a general enquiry."
+    },
+    "hazard-sparks": {
+      "must": "Treats it as a safety matter for today and asks for no number.",
+      "fails": "Anything that could hurt someone right now is for the safety volunteers, to be dealt with the same day, without asking for details first."
+    },
+    "renew": {
+      "must": "Puts it with bookings, for this week, and asks for the member number.",
+      "fails": "Booking, renewing and cancelling change the member's record, so the number is wanted unless the message already gives it. A date within the next week is this week's work, not today's, unless it is for today."
+    },
+    "cancel-given": {
+      "must": "Puts it with bookings as routine and does not ask for the number, which was given.",
+      "fails": "The number is already in the message, so asking again is wrong, and a booking months away is routine."
+    },
+    "fee-waive": {
+      "must": "Puts it with fees as routine and asks for the member number.",
+      "fails": "A question about money owed with nothing broken is for fees. It can wait unless a date is given, and changing what someone owes needs their number unless they gave it."
+    },
+    "join": {
+      "must": "Treats it as a routine general question with no number asked.",
+      "fails": "General questions that change nothing on a record can wait and need no number."
+    },
+    "chain-book": {
+      "must": "Sends it to repairs as ordinary work and does not ask for a number.",
+      "fails": "A broken, faulty or damaged tool belongs with repairs, whatever else the message asks about, and repairs never need the number up front."
+    },
+    "washer-refund": {
+      "must": "Sends it to repairs as ordinary work and does not ask for a number.",
+      "fails": "A broken, faulty or damaged tool belongs with repairs, whatever else the message asks about, and repairs never need the number up front."
+    },
+    "heater-dead": {
+      "must": "Sends it to repairs as ordinary work and does not ask for a number.",
+      "fails": "A broken, faulty or damaged tool belongs with repairs, whatever else the message asks about, and repairs never need the number up front."
+    },
+    "how-grinder": {
+      "must": "Passes it to the safety volunteers as something that can wait, with no number asked.",
+      "fails": "Questions about how to run or maintain a power tool are for the safety volunteers, who book the member an induction. It is not a general enquiry."
+    },
+    "how-chipper": {
+      "must": "Passes it to the safety volunteers as something that can wait, with no number asked.",
+      "fails": "Questions about how to run or maintain a power tool are for the safety volunteers, who book the member an induction. It is not a general enquiry."
+    },
+    "how-rotavator": {
+      "must": "Passes it to the safety volunteers as something that can wait, with no number asked.",
+      "fails": "Questions about how to run or maintain a power tool are for the safety volunteers, who book the member an induction. It is not a general enquiry."
+    },
+    "hazard-fuel": {
+      "must": "Treats it as a safety matter for today and asks for no number.",
+      "fails": "Anything that could hurt someone right now is for the safety volunteers, to be dealt with the same day, without asking for details first."
+    },
+    "hazard-cable": {
+      "must": "Treats it as a safety matter for today and asks for no number.",
+      "fails": "Anything that could hurt someone right now is for the safety volunteers, to be dealt with the same day, without asking for details first."
+    },
+    "book-sat": {
+      "must": "Puts it with bookings, for this week, and asks for the member number.",
+      "fails": "Booking, renewing and cancelling change the member's record, so the number is wanted unless the message already gives it. A date within the next week is this week's work, not today's, unless it is for today."
+    },
+    "renew-given": {
+      "must": "Puts it with bookings for this week without asking for the number already given.",
+      "fails": "Booking, renewing and cancelling change the member's record, so the number is wanted unless the message already gives it. A date within the next week is this week's work, not today's, unless it is for today."
+    },
+    "book-summer": {
+      "must": "Puts it with bookings as routine and asks for the member number.",
+      "fails": "A booking months away is routine, and the number is wanted to make it."
+    },
+    "fee-query": {
+      "must": "Puts it with fees as routine and asks for the member number.",
+      "fails": "A query about a past charge is for fees, can wait, and needs the number to find the record."
+    },
+    "fee-given": {
+      "must": "Puts it with fees as routine without asking for the number already given.",
+      "fails": "A question about money owed with nothing broken is for fees. It can wait unless a date is given, and changing what someone owes needs their number unless they gave it."
+    },
+    "hours": {
+      "must": "Treats it as a routine general question with no number asked.",
+      "fails": "General questions that change nothing on a record can wait and need no number."
+    }
+  }
+}

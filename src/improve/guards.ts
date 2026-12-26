@@ -49,14 +49,3 @@ export function guardCandidate(before: string, after: string, dev: readonly Suit
   }
   return flags;
 }
-
-/**
- * Short wording that a dev check looks for and the candidate now says. Not refused, since a rule often has to name
- * the thing ("ask for the member number"), but shown: a gain may be the candidate learning the check's words.
- */
-export function checkWording(before: string, after: string, dev: readonly SuiteCase[]): string[] {
-  const flatBefore = normalise(before);
-  const flatAfter = normalise(after);
-  const values = dev.flatMap((c) => c.assert.filter((a) => (a.type === "equals" || a.type === "contains" || a.type === "icontains") && typeof a.value === "string").map((a) => a.value as string));
-  return [...new Set(values)].filter((v) => normalise(v).length >= 4 && newIn(normalise(v), flatBefore, flatAfter));
-}

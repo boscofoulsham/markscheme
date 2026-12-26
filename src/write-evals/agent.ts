@@ -13,6 +13,8 @@ import type { CliIo, Judge, JudgeResponse } from "../types.ts";
 export interface AgentDeps {
   /** Injected by tests; the real adapters otherwise. */
   getAdapter?: (id: AdapterId, env: CliIo["env"]) => AgentAdapter;
+  /** The adapters a judge is picked from, when tests inject them. */
+  adapters?: AgentAdapter[];
 }
 
 export interface Agent {

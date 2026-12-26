@@ -26,7 +26,7 @@ const runSchema = z.object({
       caseId: z.string(),
       input: z.string().optional(),
       output: z.string().optional(),
-      checks: z.array(z.object({ status: z.string(), message: z.string().optional() })),
+      checks: z.array(z.object({ status: z.string() })),
     }),
   ),
 });
@@ -52,7 +52,8 @@ export function readFailures(path: string): Failure[] {
     return run.data.cases.flatMap((c) => {
       const failed = c.checks.filter((k) => k.status === "fail" || k.status === "error");
       if (failed.length === 0) return [];
-      return [{ id: c.caseId, input: c.input ?? "", output: c.output ?? "", why: failed.map((k) => k.message ?? "failed").join("; ") }];
+      // The check messages quote the checks, so none of them is carried: the case's plain note stands in.
+      return [{ id: c.caseId, input: c.input ?? "", output: c.output ?? "", why: "" }];
     });
   }
   return parseLabels(text, path)

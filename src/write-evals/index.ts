@@ -12,7 +12,7 @@ import type { CliIo } from "../types.ts";
 import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps } from "./agent.ts";
 import { MAX_CASES, STUDY_SCHEMA, validateCases, type Case } from "./cases.ts";
 import { discriminate, type Discrimination } from "./discriminate.ts";
-import { DEV_FILE, FLAGGED_FILE, HELDOUT_FILE, HELDOUT_WARNING, MANIFEST_FILE, renderSuite, shellQuote, splitCases, writeAtomic } from "./suite.ts";
+import { DEV_FILE, FLAGGED_FILE, HELDOUT_FILE, HELDOUT_WARNING, MANIFEST_FILE, renderSidecar, renderSuite, shellQuote, SIDECAR_FILE, splitCases, writeAtomic } from "./suite.ts";
 import { copyTarget, loadTarget, sha256, type Target } from "./target.ts";
 
 export const WRITE_EVALS_HELP = `markscheme write-evals --target <repo folder | skill folder | file> [--goal "..."] --out <dir>
@@ -46,6 +46,7 @@ function studyPrompt(target: Target | undefined, goal: string | undefined, count
     "Each case is sent on its own to an agent that has the instructions under test. `input` is exactly what the user sends.",
     "Prefer deterministic checks: contains, icontains, not-contains, regex, not-regex, equals, is-json, json-schema, max-length, min-length, no-em-dash, british-english. Use llm-rubric only where nothing else can decide. Every value is a string.",
     "A check must pass any good answer however it is worded, and fail a bad one. At least one check in a case must fail on an empty answer. Do not require wording that only the instructions could suggest unless the instructions require it.",
+    "Also give, in plain words and without quoting any check value or pattern: good_answer_must, what a good answer to this input must do, complete enough for someone who has not read the instructions to compare two answers; and fails_by, how a bad answer to it goes wrong.",
     "Give good_answer: one answer that a correct agent could give and that passes all the checks.",
   ]
     .filter(Boolean)
@@ -141,6 +142,9 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
     };
     put(DEV_FILE, dev, notes);
     put(HELDOUT_FILE, heldout, [HELDOUT_WARNING, ...notes]);
+    const sidecar = renderSidecar(scored);
+    writeAtomic(join(out, SIDECAR_FILE), sidecar);
+    files[SIDECAR_FILE] = sha256(sidecar);
     put(FLAGGED_FILE, cases.filter((c) => flagged.has(c.id)), ["NOT SCORED: these cases did not show that they tell good from bad. Reasons are in manifest.json.", ...notes]);
     const manifest = {
       schema: MANIFEST_SCHEMA,
