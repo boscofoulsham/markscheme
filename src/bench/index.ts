@@ -44,7 +44,32 @@ function numberFlag(value: string | undefined, flag: string, fallback: number, m
   return n;
 }
 
+const BENCH_HELP = `markscheme bench --suite <markscheme.yml> --arms <arms.yml>
+
+  --repeat <k>          attempts per case and arm (default 1)
+  --concurrency <n>     attempts at once (default 2)
+  --seed <n>            seed of the order and the intervals
+  --out <dir>           where bench.json, bench.md and the attempts go; run it again to resume
+  --json                print bench.json
+
+Arms that are not signed in are skipped, never ranked. See docs/bench.md.
+`;
+const CHOOSE_HELP = `markscheme choose --bench <bench.json> --kind <job kind>
+
+  --prefer quality|speed|tokens   what decides between arms that tie on quality
+  --min-quality <0 to 1>          leave out arms below this
+  --available <claude,codex>      only these apps
+  --not-lab <lab>                 leave out one lab, for example the builder's
+  --json                          the answer as JSON, for longrun
+
+See docs/bench.md.
+`;
+
 export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout(BENCH_HELP);
+    return 0;
+  }
   const v = parse(args, {
     suite: { type: "string" },
     arms: { type: "string" },
@@ -109,6 +134,10 @@ function renderChoice(c: Choice): string {
 
 /** Exit 0 with a choice, 1 when the evidence gives none. */
 export async function cmdChoose(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout(CHOOSE_HELP);
+    return 0;
+  }
   const v = parse(args, {
     bench: { type: "string" },
     kind: { type: "string" },

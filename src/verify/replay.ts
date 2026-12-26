@@ -159,6 +159,19 @@ function isPureFilter(segment: Segment): boolean {
   return operands.length <= (/grep|sed|awk/.test(p.name) ? 1 : 0);
 }
 
+/** True when an earlier step that depends on the repository could have ended the script before this one. */
+function guarded(before: readonly Segment[], inert: readonly boolean[]): boolean {
+  let strict = false;
+  let worked = false;
+  for (const [i, segment] of before.entries()) {
+    const p = parse(segment);
+    if (p.name === "set" && p.args.some((a) => /^-[a-z]*e/.test(a) || a === "errexit")) strict = true;
+    else if (!inert[i]) worked = true;
+    if (worked && (strict || (p.conditional && /\bexit\s+[1-9]/.test(segment.text)))) return true;
+  }
+  return false;
+}
+
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** Why a proof proves nothing, or undefined when it may prove something. */
@@ -173,7 +186,7 @@ export function fakeProofReason(proof: Proof): string | undefined {
   if (quote !== "") {
     for (const [i, segment] of all.entries()) {
       const p = parse(segment);
-      if (p.conditional || p.redirected) continue;
+      if (p.conditional || p.redirected || guarded(all.slice(0, i), inert)) continue;
       let after = i + 1;
       while (all[after]?.op === "|" && isPureFilter(all[after] as Segment)) after++;
       if (all[after]?.op === "|") continue;

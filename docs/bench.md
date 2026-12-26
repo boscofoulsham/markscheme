@@ -1,6 +1,6 @@
 # Comparisons: `bench` and `choose`
 
-`bench` runs the same cases through several arms (an app, a model, an effort level, a skill) and reports quality, time and tokens with honest uncertainty. `choose` reads the result and names one arm for one kind of job.
+`bench` runs the same cases through several arms. An arm is an app, a model, an effort level and an optional skill. It reports quality, time and tokens with honest uncertainty. `choose` reads the result and names one arm for one kind of job.
 
 ```
 markscheme bench --suite <markscheme.yml> --arms <arms.yml> [--kinds kinds.yml] [--repeat k] [--out .markscheme/bench]

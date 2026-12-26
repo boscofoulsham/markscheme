@@ -145,6 +145,26 @@ describe("stop hook", () => {
     expect(fake.calls).toHaveLength(2);
   });
 
+  it("keeps a refusal open when a later check finds no claim to judge", async () => {
+    const fake = new Fake();
+    await hook(fake, "All tests pass.");
+    fake.deps.check = async (input, opts) => {
+      fake.calls.push({ input, opts });
+      return { ...result("unproven"), claims: [] };
+    };
+    expect((await hook(fake, "That is finished now.")).out.systemMessage).toContain("NOT DONE");
+    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
+  });
+
+  it("gives a later claim its own allowance once work has been verified", async () => {
+    const fake = new Fake();
+    for (let i = 0; i < 3; i++) expect((await hook(fake, "All tests pass.")).out.decision).toBe("block");
+    fake.verdict = "verified";
+    await hook(fake, "All tests pass.");
+    fake.verdict = "refuted";
+    expect((await hook(fake, "The export works too.")).out.decision).toBe("block");
+  });
+
   it("keeps saying NOT DONE when the agent stops claiming after a refusal", async () => {
     const fake = new Fake();
     await hook(fake, "All tests pass.");

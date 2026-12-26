@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 import type { AgentAdapter, AgentResult, Lab } from "../agents/types.ts";
 import { UsageError } from "../errors.ts";
 import type { postVerdict as PostVerdict } from "../runstate/index.ts";
+import type { PostOptions } from "../runstate/post.ts";
 import type { RunStore } from "../runstate/types.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
@@ -144,6 +145,12 @@ async function writeStored(path: string, stored: Stored): Promise<void> {
 // Run state
 // ---------------------------------------------------------------------------
 
+/** Not checked is not failed: someone has to sign a checker in, or accept the work unchecked. */
+function standalone(result: VerifyResult): Pick<PostOptions, "status" | "needs"> {
+  if (result.verdict === "skipped") return { status: "needs_you", needs: { question: result.summary, options: ["Sign in to a checker and run it again", "Accept it unchecked"], url: null } };
+  return { status: result.verdict === "verified" ? "done" : "failed" };
+}
+
 /** Posts the verdict and returns the run it went to. A failure is a warning and nothing else. */
 async function postRun(opts: DoneCheckOptions, repo: string, input: HandbackInput, result: VerifyResult): Promise<string | undefined> {
   if (opts.store === null) return undefined;
@@ -155,7 +162,7 @@ async function postRun(opts: DoneCheckOptions, repo: string, input: HandbackInpu
       post ??= runstate.postVerdict;
     }
     // With no run to belong to, the check is the whole run and nobody will update it again, so it is finished here.
-    const status = input.run_id === undefined ? { status: result.verdict === "verified" ? ("done" as const) : ("failed" as const) } : {};
+    const status = input.run_id === undefined ? standalone(result) : {};
     const posted = await post(store, input.run_id, result, input, { repo, ...status });
     result.warnings.push(...posted.warnings);
     return posted.runId;

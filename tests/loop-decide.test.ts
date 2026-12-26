@@ -51,7 +51,7 @@ describe("decide", () => {
     expect(d.message).toContain("round 1");
     expect(d.message).toContain("round 2");
     expect(d.message).toContain("src/b.ts");
-    expect(d.message).toContain("markscheme loop diagnose --loop orders");
+    expect(d.message).toContain("src/cli.ts loop diagnose --loop orders");
     expect(d.reasons.length).toBeGreaterThan(0);
   });
   it("continues when failures shrink and differ", () => {

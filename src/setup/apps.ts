@@ -148,7 +148,7 @@ function codexPlan({ scope, home, repo, env, launcher }: PlanInput): Plan {
     // A JSON string is also a valid TOML basic string.
     `command = ${JSON.stringify(launcher.node)}`,
     `args = [${JSON.stringify(launcher.cli)}, "mcp"]`,
-    'env_vars = ["MARKSCHEME_CHECKER", "MARKSCHEME_RUNS_URL", "MARKSCHEME_RUNS_TOKEN"]',
+    'env_vars = ["MARKSCHEME_HOME", "MARKSCHEME_CHECKER", "MARKSCHEME_ALLOW_API_KEYS", "MARKSCHEME_GENERIC_COMMAND", "MARKSCHEME_CLAUDE_BIN", "MARKSCHEME_CODEX_BIN", "MARKSCHEME_GEMINI_BIN", "MARKSCHEME_RUNS_URL", "MARKSCHEME_RUNS_TOKEN"]',
     "tool_timeout_sec = 120",
   ].join("\n");
   return {

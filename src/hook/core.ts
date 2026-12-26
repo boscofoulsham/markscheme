@@ -274,7 +274,9 @@ export async function decide({ app, event, env, cwd, budgetMs, deps }: DecideInp
   state.lastVerdict = result.verdict;
   state.claimsSeen.push(...result.claims.map((c) => sha(c.text).slice(0, 16)));
   const worst = refuted[0]?.text ?? failures[0];
-  state.open = result.verdict === "verified" || worst === undefined ? undefined : { verdict: result.verdict === "refuted" ? "refuted" : "unproven", claim: worst };
+  // With no claim found nothing was settled, so an earlier refusal stays open and is still said out loud.
+  const settled = result.claims.length > 0;
+  if (settled) state.open = result.verdict === "verified" || worst === undefined ? undefined : { verdict: result.verdict === "refuted" ? "refuted" : "unproven", claim: worst };
   state.rounds.push({
     at: deps.now().toISOString(),
     verdict: result.verdict,
@@ -286,6 +288,16 @@ export async function decide({ app, event, env, cwd, budgetMs, deps }: DecideInp
   if (result.verdict === "verified" || (result.verdict === "unproven" && result.claims.length === 0)) {
     const verified = result.verdict === "verified" && result.claims.length > 0;
     state.unprovenAsked = false;
+    if (verified) {
+      // Proven work ends the loop. A later claim in a long session starts with its own allowance.
+      state.blocks = 0;
+      state.stopped = false;
+    }
+    if (!verified && notDone) {
+      await needsYou(notDone);
+      save();
+      return { message: withWarnings(notDone) };
+    }
     await setStatus(verified ? "done" : "running", verified ? result.summary : "No claim to check.");
     save();
     if (!verified) return warnings.length ? { message: `markscheme: ${warnings.join("; ")}` } : {};

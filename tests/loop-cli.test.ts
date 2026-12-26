@@ -30,6 +30,12 @@ const B = "Missing null check on customer record in src/b.ts line 9";
 const DIAGNOSIS = ["--why", "Callers build the customer object by hand so nothing guarantees it exists", "--change", "Load customers through one checked function", "--kind", "fix_cause"];
 
 describe("markscheme loop", () => {
+  it("takes a clean round while a diagnosis is owed, because the loop has converged", async () => {
+    await run("record", "--loop", "clean", "--round", roundFile(A));
+    expect((await run("record", "--loop", "clean", "--round", roundFile(B))).code).toBe(1);
+    expect((await run("record", "--loop", "clean", "--round", roundFile())).code).toBe(0);
+  });
+
   it("records, blocks, refuses further rounds, takes a diagnosis and resets", async () => {
     expect((await run("record", "--loop", "orders", "--round", roundFile(A))).code).toBe(0);
     const blocked = await run("record", "--loop", "orders", "--round", roundFile(B));

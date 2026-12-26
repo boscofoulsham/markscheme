@@ -145,7 +145,8 @@ export function recordRound(env: Env, id: string, round: LoopRound, limits: Loop
   return locked(env, id, () => {
     const file = loadLoop(env, id) ?? empty(id);
     const before = decideLoop(file, limits);
-    if (before.action !== "continue") return { recorded: false, rounds: file.rounds.length, decision: before };
+    // A round with nothing left to fix ends the loop, so it is taken even while a diagnosis is owed.
+    if (before.action !== "continue" && round.failures.length > 0) return { recorded: false, rounds: file.rounds.length, decision: before };
     if (file.rounds.length >= MAX_STORED_ROUNDS) throw new LoopInputError(`this loop holds ${MAX_STORED_ROUNDS} rounds already`);
     file.rounds.push(round);
     save(env, file);

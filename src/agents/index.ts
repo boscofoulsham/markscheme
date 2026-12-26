@@ -99,7 +99,8 @@ export async function pickCheckers(opts: { env: Env; spec?: string; builderLab?:
     if (!adapter) return { candidates: [], skipped: [{ id, reason: "this checker is not available here" }] };
     const signIn = await signInOf(adapter);
     if (signIn.state === "not_installed" || signIn.state === "not_signed_in") return { candidates: [], skipped: [{ id, reason: signIn.reason }] };
-    return { candidates: [{ adapter, ...(model ? { model } : {}), independence: independenceOf(adapter, builder) }], skipped: [] };
+    const use = model ?? adapter.checkerModel;
+    return { candidates: [{ adapter, ...(use ? { model: use } : {}), independence: independenceOf(adapter, builder) }], skipped: [] };
   }
 
   const adapters = opts.adapters ?? createAdapters(env);
@@ -117,5 +118,5 @@ export async function pickCheckers(opts: { env: Env; spec?: string; builderLab?:
     usable.push({ adapter, independence, rank });
   }
   usable.sort((a, b) => a.rank.reduce((order, value, i) => order || value - b.rank[i]!, 0));
-  return { candidates: usable.map(({ adapter, independence }) => ({ adapter, independence })), skipped };
+  return { candidates: usable.map(({ adapter, independence }) => ({ adapter, ...(adapter.checkerModel ? { model: adapter.checkerModel } : {}), independence })), skipped };
 }

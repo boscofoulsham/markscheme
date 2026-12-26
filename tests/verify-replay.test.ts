@@ -12,6 +12,14 @@ afterAll(() => rmSync(repo, { recursive: true, force: true }));
 const proof = (command: string, output_contains = "", exit_code = 0) => ({ command, output_contains, exit_code });
 
 describe("fakeProofReason", () => {
+  it("accepts a closing message in a script that stops at its first failure, and not one in a script that cannot fail", () => {
+    const quoted = (command: string) => fakeProofReason({ command, exit_code: 0, output_contains: "both work" });
+    expect(quoted("set -e\nbash backup.sh 'a b' out\ntest -d out\necho both work")).toBeUndefined();
+    expect(quoted("bash backup.sh 'a b' out || exit 1\necho both work")).toBeUndefined();
+    expect(quoted("bash backup.sh 'a b' out; echo both work")).toMatch(/typed/);
+    expect(quoted("set -e\necho both work")).toBeTypeOf("string");
+  });
+
   it.each([
     proof("true"),
     proof(":"),

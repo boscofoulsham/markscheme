@@ -168,5 +168,5 @@ export function createClaudeAdapter(env: Env): AgentAdapter {
     });
   }
 
-  return { id: "claude", lab: "anthropic", provenLive: true, signIn, run };
+  return { id: "claude", lab: "anthropic", provenLive: true, checkerModel: "claude-haiku-5-5", signIn, run };
 }

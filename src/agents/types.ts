@@ -43,6 +43,8 @@ export interface AgentAdapter {
   readonly lab: Lab;
   /** False until this adapter has completed a live run in this project; shown as "not run live". */
   readonly provenLive: boolean;
+  /** The model to check with when the user names none: the cheapest that did as well as the rest on evals/done-check. */
+  readonly checkerModel?: string;
   signIn(): Promise<SignIn>;
   run(req: AgentRequest): Promise<AgentResult>;
 }
