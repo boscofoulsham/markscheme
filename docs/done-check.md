@@ -4,7 +4,7 @@
 
 It needs no API key. It uses a Claude Code, Codex, Antigravity or Gemini CLI that you have signed in to, and each check spends some of that subscription's usage. The design is in [V3.md](V3.md). The quick start is in the [README](../README.md#the-done-check-agents-say-done-when-it-isnt).
 
-**Run live so far: Claude only.** Codex, Antigravity and Gemini are **not run live**: see [Going live with Codex or Gemini](#going-live-with-codex-or-gemini).
+**Run live so far: Claude only.** Codex, Antigravity and Gemini are **not run live**: see [Going live](#going-live-with-codex-antigravity-or-gemini).
 
 **Which Google app?** A personal Google plan (free, AI Pro or Ultra) means Antigravity CLI (`agy`). Gemini CLI means an enterprise licence (Gemini Code Assist Standard or Enterprise): Google [stopped serving personal accounts there](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) on 18 June 2026.
 
@@ -86,7 +86,7 @@ A program inside the repository is never run as the checker, even when it comes 
 
 ### What a checker can reach
 
-A check gives the checker a shell, so it can read and write anywhere you can. `write-evals` asks for less when it only has files to read, and the CLIs differ in how far they hold to that:
+A check gives the checker a shell, so it can read and write anywhere you can. `write-evals` asks for less when it only has files to read. The CLIs differ in how far they hold to that:
 
 | CLI | When it may only read |
 |---|---|
@@ -209,7 +209,7 @@ An app that only speaks MCP can still check. It calls `verify_brief`, gives the 
 
 The result is marked `self-reported`, because markscheme cannot see who wrote the findings. The builder could write them itself. Replay still applies, but trust this far less than a separate checker.
 
-## Going live with Codex or Gemini
+## Going live with Codex, Antigravity or Gemini
 
 The adapters have been run against the real CLIs signed out, and with stand-ins. None has completed a check. Each needs one sign-in by a person, then the same command as before.
 
@@ -328,4 +328,4 @@ With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSC
 
 ## Limits
 
-See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong, the copy is not a sandbox (the checker has a shell, which can read and write anywhere you can), and the hook can be removed by an agent that sets out to. Proof commands run with `bash`.
+See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong. The copy is not a sandbox, because the checker has a shell that can read and write anywhere you can. The hook can be removed by an agent that sets out to. Proof commands run with `bash`.

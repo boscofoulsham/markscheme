@@ -55,7 +55,7 @@ EOF
 node src/cli.ts verify --handback "$demo/handback.json" --repo "$demo"
 ```
 
-With Claude Code as the checker, one run printed this in about 10 seconds. The reasons and most command lines are left out here. Yours will differ in wording.
+With Claude Code as the checker, one run printed this in 11 seconds. The reasons and command lines are left out here. Yours will differ in wording.
 
 ```text
 markscheme verify: REFUTED
@@ -63,13 +63,14 @@ Refuted: the task is not done; 1 of 2 claim(s) shown to be false (1 verified, 0 
 
   verified  slug('Tea for Two') returns tea-for-two
   refuted   slug drops punctuation, so slug('Hello, world!') returns hello-world
-            | got=hello,-world!.
+            | got: "hello,-world!"
   refuted   The task as stated is done (checked though not claimed)
-            | got=hello,-world!.
+            | got: "hello,-world!"
 
-checker: claude claude-opus-5-6 (same-lab-fresh-session); 9 s, 28529 tokens in, 916 out
+checker: claude claude-haiku-5-5 (same-lab-fresh-session); 11 s, 52831 tokens in, 2330 out
 warning: checker skipped, codex: codex CLI is not installed
 warning: checker skipped, gemini: gemini CLI is not installed
+warning: checker skipped, antigravity: antigravity CLI is not installed
 warning: the checker is not known to come from a different lab than the builder: it is a fresh session
 ```
 
@@ -93,7 +94,7 @@ This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. T
 | Antigravity | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
 | Gemini CLI | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
 
-To go live, install the CLI, sign in, and run the same command: the [steps are here](docs/done-check.md#going-live-with-codex-or-gemini).
+To go live, install the CLI, sign in, and run the same command: the [steps are here](docs/done-check.md#going-live-with-codex-antigravity-or-gemini).
 
 SEEDED-LIES-RESULTS
 
@@ -786,16 +787,20 @@ Judge specs: `anthropic:<model>`, `openai-compatible:<model>`, `claude-cli[:<mod
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped (or a regression gate failed), 2 usage or config error.
 
-The v3 commands for agents (each but `runs` is described in [docs/done-check.md](docs/done-check.md) or [docs/loop-governor.md](docs/loop-governor.md)):
+The v3 commands for agents. Each prints its own help with `--help`. The guides are [done check](docs/done-check.md), [loop governor](docs/loop-governor.md), [improve](docs/improve.md) and [bench](docs/bench.md).
 
 | Command | What it does | Exit codes |
 |---|---|---|
 | `verify --handback <file>` | Has an independent checker prove or refute each claim | 0 verified, 1 refuted or unproven, 2 usage, 3 skipped |
-| `setup <claude\|codex\|gemini> [--write]` | Prints or merges the MCP and stop-hook settings | 0, 1 a file was not changed, 2 usage |
+| `setup <claude\|codex\|antigravity\|gemini> [--write]` | Prints or merges the MCP and stop-hook settings | 0, 1 a file was not changed, 2 usage |
 | `mcp` | The MCP server on stdin and stdout | 0 |
 | `hook stop --app <app>` | Called by the app when an agent tries to finish | 0, 1 set up wrongly |
 | `runs [--json]` | Lists local runs and their check results | 0, 2 usage |
 | `loop record\|diagnose\|check\|status\|reset` | The loop governor | 0 continue, 1 blocked, 2 usage |
+| `write-evals --target <path> --out <dir>` | Writes cases for a repo, a skill or a file, with a held-out set | 0 written, 1 too few usable cases, 2 usage, 3 no model ran |
+| `improve --target <file> --suite <dir>` | Proposes a change and keeps it only if it wins on held-out cases | See `improve --help` |
+| `bench --suite <file> --arms <arms.yml>` | Compares apps, models, effort levels and skills | See `bench --help` |
+| `choose --bench <bench.json> --kind <kind>` | Names one arm for a kind of job | See `choose --help` |
 
 ## Architecture
 
@@ -817,6 +822,7 @@ The CLI is TypeScript run directly by Node 22.18 or newer, which strips types na
 | `src/verify/`, `src/hook/`, `src/setup/`, `src/mcp/` | The done check, its stop hook, app setup and MCP server |
 | `src/agents/` | One adapter for each lab's CLI, plus `generic` |
 | `src/loop/`, `src/runstate/` | The loop governor, and run state |
+| `src/write-evals/`, `src/improve/`, `src/bench/` | Writing evals, testing changes to instructions, and comparisons |
 
 Design decisions are written down in [docs/DESIGN.md](docs/DESIGN.md). Section 7 covers v2: compatibility rules, the calibration method, reliability, trajectory checks, the error-analysis loop and comparison. The short version of the rules I held to:
 

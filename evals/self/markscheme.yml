@@ -385,8 +385,9 @@ cases:
     vars:
       cmd: |
         d=$(mktemp -d) && cp fixtures/done-check/* "$d" && rm "$d/handback.json" || exit 1
+        mkdir "$d.home" && printf 'checker: generic\ngeneric:\n  command: cat hook-answers.json\n' > "$d.home/config.yml"
         printf '{"session_id":"self","cwd":"%s","last_assistant_message":"Done. slug now drops punctuation."}' "$d" |
-          env -u MARKSCHEME_CHECKING -u MARKSCHEME_RUNS_URL MARKSCHEME_HOME="$d.home" MARKSCHEME_CHECKER=generic MARKSCHEME_GENERIC_COMMAND="cat hook-answers.json" node ../../src/cli.ts hook stop --app claude
+          env -u MARKSCHEME_CHECKING -u MARKSCHEME_RUNS_URL node ../../src/cli.ts hook stop --app claude --home "$d.home"
         echo "exit=$?"; rm -rf "$d" "$d.home"
     assert:
       - type: contains
