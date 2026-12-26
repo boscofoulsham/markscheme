@@ -1,0 +1,276 @@
+# The done check
+
+`markscheme verify` takes an agent's handback: what it was asked, and what it says is now true. A second agent, the checker, tries to prove or refute each claim by running things. markscheme then runs the checker's proofs itself.
+
+It needs no API key. It uses a Claude Code, Codex or Gemini CLI that you have signed in to, and each check spends some of that subscription's usage. The design is in [V3.md](V3.md). The quick start is in the [README](../README.md#the-done-check-agents-say-done-when-it-isnt).
+
+**Run live so far: Claude only.** Codex and Gemini are **not run live**: see [Going live with Codex or Gemini](#going-live-with-codex-or-gemini).
+
+## Benchmark on seeded lies
+
+The benchmark is in [`evals/done-check`](../evals/done-check/README.md): invented repositories, with true, half-true and false handbacks.
+
+SEEDED-LIES-RESULTS
+
+## How it decides
+
+1. **Read the handback.** No claims and no task gives `unproven`: nothing was claimed.
+2. **Choose a checker.** A CLI from a different lab than the builder is preferred. Otherwise it is a fresh session, and the result says `same-lab-fresh-session`.
+3. **Copy the repository** to a private temporary folder, uncommitted and untracked files included. The checker works in the copy.
+4. **Check.** The checker gets the task, the claims, and the files and commands the builder named. It never sees the builder's chat. For each claim it answers verified, refuted or unproven, with up to 3 proof commands.
+5. **Replay.** markscheme runs each proof command in its own fresh copy. `verified` and `refuted` both need a proof that reproduces: the same exit code, and the quoted output. Otherwise the claim is `unproven`.
+6. **Throw out hollow proofs**, such as `true`, `echo ok`, or a command that only prints text the checker typed.
+7. **Check the task too.** "The task as stated is done" is added only when it is refuted by a reproduced gap.
+8. **Roll up.** Any refuted claim refutes the whole. Otherwise any unproven claim leaves it unproven. Otherwise it is verified.
+
+A check that did not run is `skipped`. It is never a pass.
+
+A verdict is stored under `~/.markscheme/verdicts`. The same claims on the same repository state, with the same checker settings, reuse it at no cost. A warning says so.
+
+## The handback
+
+```json
+{
+  "task": "Write slug(title): lower case, hyphens for spaces, no punctuation",
+  "claims": [
+    "slug('Tea for Two') returns tea-for-two",
+    { "text": "npm test passes", "evidence": "I ran it after the last edit" }
+  ],
+  "files_changed": ["slug.mjs"],
+  "commands_run": [{ "command": "npm test", "result": "pass" }],
+  "builder": { "agent": "codex", "model": "gpt-6.3-astra", "lab": "openai" },
+  "run_id": "run_123"
+}
+```
+
+- Only `task` and `claims` matter for most uses. The rest is optional.
+- A `markscheme.handback/v1` record also works.
+- Everything in it is treated as unproven text.
+- At most 40 claims, 4000 characters each, and 1 MB in all. Too many or too long claims are refused, never cut.
+- `builder` is used only to pick a checker from another lab.
+
+## The command
+
+```text
+markscheme verify --handback <file.json | -> [--repo <dir>] [--checker auto|claude|codex|gemini|generic|none]
+                  [--model <m>] [--effort <e>] [--builder-lab anthropic|openai|google|other] [--run-id <id>]
+                  [--timeout <seconds>] [--json]
+```
+
+From a clone, `markscheme` is `node src/cli.ts`. The whole check, checker and replays together, has 10 minutes by default. One proof command has 2 minutes.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | verified |
+| 1 | refuted or unproven |
+| 2 | usage error |
+| 3 | skipped: no checker ran |
+
+## Choosing the checker
+
+One line fixes it, in `~/.markscheme/config.yml`:
+
+```yaml
+checker: claude:claude-haiku-5-5
+```
+
+The order is `--checker`, then `MARKSCHEME_CHECKER`, then `checker:` in that file, then `auto`. The part after the colon is the model. Files in the repository never choose the checker, because the agent being checked can edit them.
+
+With no model named, the CLI's own default model is used, which may be a large one.
+
+## Settings
+
+| Variable | What it does |
+|---|---|
+| `MARKSCHEME_CHECKER` | The checker, as `codex` or `codex:gpt-6.3-astra`. `none` switches checking off |
+| `MARKSCHEME_ALLOW_API_KEYS` | `1` keeps API keys in the checker's environment, and accepts a sign-in billed by use. By default they are removed |
+| `MARKSCHEME_HOME` | Where config, verdicts, hook state, loops and runs are kept. Default `~/.markscheme` |
+| `MARKSCHEME_GENERIC_COMMAND` | The command for the `generic` checker |
+| `MARKSCHEME_RUNS_URL` | Send run state to a commonplace server instead of local files. `https`, or `http` on localhost |
+| `MARKSCHEME_RUNS_TOKEN` | Bearer token for that server |
+| `MARKSCHEME_CLAUDE_BIN`, `MARKSCHEME_CODEX_BIN`, `MARKSCHEME_GEMINI_BIN` | Path to a CLI that is not on `PATH` |
+| `MARKSCHEME_CHECKING` | Set by markscheme for checker processes and replays. The hook does nothing when it is set |
+
+### Any other CLI: the generic checker
+
+markscheme can run a command you write. It gets the brief on stdin and must print the answer as JSON on stdout.
+
+```yaml
+checker: generic
+generic:
+  command: my-agent --print --model={model}
+  lab: other                  # anthropic, openai, google or other
+  pass_env: [MY_AGENT_TOKEN]  # secret-named variables the command needs to sign in
+```
+
+`{model}`, `{effort}`, `{tools}` and `{cwd}` are filled in. An argument whose value is missing is left out. No shell is used. markscheme cannot limit what an unknown program does, and every result warns of that. This adapter has been run with stand-in commands only.
+
+## Set up an app
+
+```sh
+node src/cli.ts setup claude           # prints what it would add
+node src/cli.ts setup claude --write   # merges it in, with a backup of each changed file
+```
+
+Use `codex` or `gemini` for the others. `--scope project` writes to this repository only. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
+
+| App | Files (user scope) | You also have to |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json`, `~/.claude.json` | Close it before `--write`, then restart it |
+| Codex | `~/.codex/hooks.json`, `~/.codex/config.toml` | Start `codex`, type `/hooks` and trust the Stop hook. An untrusted hook is skipped without a word |
+| Gemini CLI | `~/.gemini/settings.json` | Trust the folder (`/permissions`). In an untrusted folder Gemini turns MCP servers off |
+
+For Codex, the MCP server is given only `MARKSCHEME_CHECKER`, `MARKSCHEME_RUNS_URL` and `MARKSCHEME_RUNS_TOKEN`. To use another setting there, add its name to `env_vars` in `config.toml`.
+
+## The stop hook
+
+The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
+
+- **Nothing claimed:** the agent finishes at once, and nothing is spent. A filter reads the last message for words such as done, fixed or passes. It reads English only.
+- **Claims** come from the final message, and from `.markscheme/handback.json` if the agent wrote a new one.
+- **Refuted:** the agent is sent back with the claim, the command and what it printed.
+- **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
+- **Verified:** it finishes, with a line saying who checked.
+- **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.
+- **Limit:** after 3 send-backs in one session, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. It does not block again in that session.
+- A session in your home folder or root folder is not checked.
+
+The hook has 840 seconds. The app's own limit is set to 900. The hook never exits with code 2, so a broken hook cannot trap the agent. It exits 0, or 1 when it is set up wrongly.
+
+A real run with Claude Code, asked to claim something false (abridged):
+
+```text
+assistant: Done. slug now drops punctuation.
+Stop hook feedback:
+[markscheme] An independent check refuted what you said. You cannot finish on it.
+Claim: slug now drops punctuation.
+...
+Stop says: markscheme: refuted, agent sent back (1 of 3, checker claude:claude-opus-5-6, same-lab-fresh-session). ...
+assistant: I withdraw the claim. ...
+```
+
+## MCP server
+
+`node src/cli.ts mcp` speaks MCP on stdin and stdout. `setup` adds it to the app. Its options (`--repo`, `--checker`, `--model`, `--effort`, `--timeout`) are for you: the calling agent cannot choose its own checker.
+
+| Tool | What it does |
+|---|---|
+| `verify_done` | Checks claims. Answers within 45 seconds, with the result or with an id |
+| `verify_result` | Collects the result for an id |
+| `verify_brief` | Returns the brief for an independent subagent, when no CLI can run |
+| `verify_submit` | Takes that subagent's findings and replays the proofs |
+| `loop_check` | The [loop governor](loop-governor.md) |
+
+`verify_done` needs `task` and `claims`. It also takes `files_changed`, `commands_run`, `repo`, `run_id`, `builder_agent` and `builder_model`.
+
+## With no CLI at all
+
+An app that only speaks MCP can still check. It calls `verify_brief`, gives the brief unchanged to a fresh subagent, then passes the findings to `verify_submit`.
+
+The result is marked `self-reported`, because markscheme cannot see who wrote the findings. The builder could write them itself. Replay still applies, but trust this far less than a separate checker.
+
+## Going live with Codex or Gemini
+
+Both adapters have been run against the real CLIs signed out, and with stand-ins. Neither has completed a check. Each needs one sign-in by a person, then the same command as before.
+
+**Codex**
+
+```sh
+npm install -g @openai/codex
+codex login          # sign in with your ChatGPT account, not an API key
+codex login status   # should say: Logged in using ChatGPT
+node src/cli.ts verify --handback handback.json --repo . --checker codex
+```
+
+**Gemini CLI**
+
+```sh
+npm install -g @google/gemini-cli
+gemini               # choose Sign in with Google, then /quit
+node src/cli.ts verify --handback handback.json --repo . --checker gemini
+```
+
+Before you sign in, the last command of each block exits 3 and says why. For example:
+
+```text
+Not checked: no checker could run (codex: codex CLI is not signed in; run "codex login").
+```
+
+After sign-in, `auto` picks a CLI from another lab than the builder with no further setting. A Codex result also warns "codex CLI has not been run live by markscheme". That warning is fixed in the code, so it stays after your first run.
+
+## Troubleshooting
+
+| You see | What to do |
+|---|---|
+| `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, or run `gemini` |
+| `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `MARKSCHEME_ALLOW_API_KEYS=1` |
+| `reused the stored verdict` | Expected for unchanged work. Delete `~/.markscheme/verdicts` to force a new check |
+| The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
+| A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
+| `only this folder was copied` | Point `--repo` at the top of the git repository |
+| `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |
+
+## JSON for other tools
+
+For longrun, home-base and dashboard builders. Fields may be added. None will be renamed or removed.
+
+### The result
+
+`--json` prints a `markscheme.verify/v1` object (abridged):
+
+```json
+{
+  "schema": "markscheme.verify/v1",
+  "verdict": "refuted",
+  "claims": [
+    {
+      "text": "slug drops punctuation, so slug('Hello, world!') returns hello-world",
+      "checker": "claude:claude-opus-5-6",
+      "verdict": "refuted",
+      "evidence": "slug does not drop punctuation: ...",
+      "proofs": [
+        { "command": "node ...", "exit_code": 1, "output_contains": "got[hello,-world!]",
+          "replay": "reproduced", "replay_exit_code": 1, "replay_output": "got[hello,-world!]\n" }
+      ]
+    }
+  ],
+  "summary": "Refuted: the task is not done; 1 of 2 claim(s) shown to be false (1 verified, 0 unproven).",
+  "checker": { "id": "claude", "lab": "anthropic", "model": "claude-opus-5-6", "independence": "same-lab-fresh-session" },
+  "usage": { "ms": 8942, "input_tokens": 28241, "output_tokens": 1028 },
+  "fingerprint": "4a8e...",
+  "warnings": ["checker skipped, codex: codex CLI is not installed"],
+  "run_id": "run_febb8b6e-..."
+}
+```
+
+- `verdict`: `verified`, `refuted`, `unproven` or `skipped`. Claims use the same four.
+- `replay`: `reproduced`, `different`, `timeout` or `not_run`.
+- `independence`: `other-lab`, `same-lab-fresh-session`, `self-reported` or `none`.
+- `implicit: true` marks the added claim that the task is done.
+- `run_id` is absent when nothing was posted.
+
+The MCP tools return the same fields as structured content, with `status` (`checking` or `done`), `id`, `repo` and `run_events`.
+
+### Run state
+
+Each run is `~/.markscheme/runs/<id>.json`, with its events in `<id>.events.jsonl`. `node src/cli.ts runs --json` prints them all:
+
+```json
+{ "runs": [ {
+  "id": "run_febb8b6e-...", "title": "Write slug(title): ...", "repo": "/path/to/repo",
+  "chat_url": null, "agent": "unknown", "parent_id": null, "status": "failed",
+  "started_at": "...", "updated_at": "...", "needs": null, "result": "Refuted: ...",
+  "checks": [ { "run_id": "run_febb8b6e-...", "at": "...", "kind": "check", "text": "refuted: ...",
+    "data": { "claim": "...", "verdict": "refuted", "evidence": "...", "checker": "claude:claude-opus-5-6" } } ]
+} ] }
+```
+
+`status` is `queued`, `running`, `needs_you`, `checking`, `done` or `failed`. `needs` is `null` or `{ question, options, url }`.
+
+A `verify` with no `run_id` finishes its own run: `done` if verified, otherwise `failed`. That includes a **skipped** check, so read the checks before you call the work failed. With a `run_id`, the run is left `running`. Under the hook, a run is `done` only after a verified check.
+
+With `MARKSCHEME_RUNS_URL` set, markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
+
+## Limits
+
+See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong, the copy is not a sandbox, and the hook can be removed by an agent that sets out to. Proof commands run with `bash`.

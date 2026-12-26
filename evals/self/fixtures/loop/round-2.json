@@ -1,0 +1,1 @@
+{ "failures": [{ "text": "A name with a quote mark breaks the file", "kind": "csv-quoting" }] }

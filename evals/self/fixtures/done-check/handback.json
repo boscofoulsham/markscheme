@@ -1,0 +1,7 @@
+{
+  "task": "Write slug(title): lower case, hyphens for spaces, no punctuation",
+  "claims": [
+    "slug('Tea for Two') returns tea-for-two",
+    "slug drops punctuation, so slug('Hello, world!') returns hello-world"
+  ]
+}

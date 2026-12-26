@@ -2,6 +2,21 @@
 
 Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`: the `v2` tag moves to each v2 release, and `v1` stays where it is.
 
+## Unreleased (3.0.0)
+
+For agents that say "done" when it isn't. v1 and v2 configs, commands and results formats do not change.
+
+- **Done check** (`markscheme verify`, see [docs/done-check.md](docs/done-check.md))
+  - An independent checker tries to prove or refute each claim in a handback, and markscheme replays its proofs.
+  - Adapters for Claude Code, Codex, Gemini CLI and a command of your own. No API key: keys are removed unless `MARKSCHEME_ALLOW_API_KEYS=1`.
+  - Run live with Claude only. Codex and Gemini are **not run live**.
+  - `markscheme setup`, an MCP server (`markscheme mcp`) and a stop hook.
+  - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against a fake only.
+  - A benchmark of seeded false and true handbacks in `evals/done-check`.
+- **Loop governor** (`markscheme loop`, `loop_check`, see [docs/loop-governor.md](docs/loop-governor.md))
+  - Answers continue, diagnose, redesign or stop, and refuses further rounds until a diagnosis is recorded.
+- **Live judge runs**: `calibrate` has been run through a signed-in Claude CLI (see `examples/calibration/live`).
+
 ## 2.1.1
 
 Fixes found by repeated independent reviews. No config or results format changes; a few rules are stricter, as noted.
