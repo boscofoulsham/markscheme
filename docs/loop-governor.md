@@ -90,7 +90,7 @@ The MCP server (`node src/cli.ts mcp`) has a `loop_check` tool. It takes `loop`,
 
 ## In the stop hook
 
-The [done check's stop hook](done-check.md#the-stop-hook) feeds each check into a loop named `hook-<app>-<hash of the session>`. The failures are the claims that were refuted or unproven. They carry no `kind`, so a reworded claim can slip through.
+The [done check's stop hook](done-check.md#the-stop-hook) feeds each check into a loop named `hook-<app>-<hash of the session>`. The failures are the claims that were refuted. A claim that is only unproven is not a failure, and a check that finds only those is not a round. They carry no `kind`, so a reworded claim can slip through.
 
 A hook cannot refuse a round that has happened. If the agent is asked to diagnose, records nothing and fails again, the hook stops blocking and says NOT DONE.
 

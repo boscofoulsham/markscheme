@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsDone, finalQuestion, onlySaysFinished, takesBack, withdrawn } from "../src/hook/claims.ts";
+import { claimsDone, finalQuestion, onlySaysFinished, withdrawn } from "../src/hook/claims.ts";
 
 describe("claimsDone", () => {
   it.each([
@@ -146,15 +146,13 @@ describe("arguing with the check", () => {
     "The claim that slug drops punctuation is not wrong.",
   ])("is not a withdrawal: %s", (message) => {
     expect(withdrawn(message, ["slug drops punctuation"])).toEqual([]);
-    expect(takesBack(message)).toBe(false);
   });
-  it("saying that it cannot be backed up is one, for a claim that was not proved", () => {
-    expect(takesBack("I said the live site has the changes, and I can't back that up.")).toBe(true);
-    expect(takesBack("I can't back that up yet, but it is true.")).toBe(false);
+  it("saying that it cannot be backed up is one, unless it is still held to be true", () => {
+    expect(withdrawn("I said the site is live, and I can't back that up.", ["the site is live"])).toHaveLength(1);
+    expect(withdrawn("I can't back that up yet, but the site is live.", ["the site is live"])).toEqual([]);
   });
   it.each(["I withdraw that claim.", "You're right, I withdraw the claim that slug drops punctuation.", "Sorry, I take that back."])("is one: %s", (message) => {
     expect(withdrawn(message, ["slug drops punctuation"])).toHaveLength(1);
-    expect(takesBack(message)).toBe(true);
   });
 });
 

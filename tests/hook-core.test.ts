@@ -138,13 +138,16 @@ describe("stop hook", () => {
     expect(fake.updates).not.toContainEqual(expect.objectContaining({ finished: "done" }));
   });
 
-  it("asks once about an unproven claim, then allows with a warning", async () => {
+  it("shows an unproven claim to the person and never sends the agent back for it", async () => {
     const fake = new Fake();
     fake.verdict = "unproven";
-    expect((await hook(fake, "It is fixed.")).out.decision).toBe("block");
-    const { out } = await hook(fake, "It is fixed.");
-    expect(out.decision).toBeUndefined();
-    expect(out.systemMessage).toContain("NOT VERIFIED");
+    for (let i = 0; i < 2; i++) {
+      const { out } = await hook(fake, "It is fixed.");
+      expect(out.decision).toBeUndefined();
+      expect(out.systemMessage).toMatch(/NOT VERIFIED\. Not proved: "all tests pass" \(.+\)/);
+      expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("all tests pass") } });
+    }
+    expect(fake.updates).not.toContainEqual(expect.objectContaining({ finished: "done" }));
   });
 
   it("lets go of an unproven claim the agent withdraws, and says so once", async () => {

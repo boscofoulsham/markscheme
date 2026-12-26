@@ -17,10 +17,10 @@ import { basename, join, parse, relative, resolve } from "node:path";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunStatus, RunStore } from "../runstate/types.ts";
 import { findRepository } from "../util/git.ts";
-import type { HandbackInput, VerifyResult } from "../verify/types.ts";
+import type { ClaimResult, HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
-import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, takesBack, withdrawn } from "./claims.ts";
+import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, withdrawn } from "./claims.ts";
 import { cutMiddle, fitTogether, isChat, MAX_TASK, unread } from "./request.ts";
 import { handbackName, homeOf, loadState, MAX_REFUSED, redactedPrompt, redacted, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
@@ -140,18 +140,16 @@ function refutedReason(result: VerifyResult, file: string): string {
   return `${clip(lines.join("\n"), MAX_REASON)}\n\n${howToAnswer(file)}`;
 }
 
-function unprovenReason(result: VerifyResult, file: string): string {
-  const lines = ["[markscheme] An independent check could not prove these claims. This is asked once."];
-  for (const claim of result.claims.filter((c) => (c.verdict === "unproven" || c.verdict === "skipped") && !c.cannot_check)) {
-    lines.push(`- ${clip(claim.text, 300)} (${clip(claim.evidence, 300)})`);
-  }
-  return `${clip(lines.join("\n"), MAX_REASON)}\n\nGive a command that proves each one, or withdraw the claim. ${howToAnswer(file)}`;
-}
-
 const wereWithheld = (names: string[]): string => {
   const all = [...new Set(names)];
   return `${all.join(", ")} ${all.length === 1 ? "was" : "were"} withheld`;
 };
+
+/** Each claim that has no proof, with the reason. It is for the person: no agent is sent back for it. */
+function notProved(claims: ClaimResult[]): string {
+  const each = claims.map((c) => `"${clip(c.text, 200)}" (${c.withheld?.length ? wereWithheld(c.withheld) : clip(c.evidence, 200)})`);
+  return each.length ? `Not proved: ${clip(each.join("; "), 1200)}.` : "";
+}
 
 function checkerName(result: VerifyResult): string {
   const { id, model, independence } = result.checker;
@@ -227,7 +225,7 @@ function titleOf(messages: string[]): string {
 }
 
 /** What a request must not inherit from the one before. */
-const newLoop = (): Partial<SessionState> => ({ loop: randomUUID(), blocks: 0, unprovenAsked: false, stopped: false, rounds: [] });
+const newLoop = (): Partial<SessionState> => ({ loop: randomUUID(), blocks: 0, stopped: false, rounds: [] });
 
 /** Makes these messages the session's request, with nothing left over from the one before. */
 function startRequest(state: SessionState, turn: Turn): void {
@@ -604,14 +602,13 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const others = state.refused.filter((r) => !failed.some((c) => (c.implicit ? r.task !== undefined : c.text === textOf(r))));
   const owing = turn.chat ? "" : stillOpen(others);
   const history = [...settled, owing].filter(Boolean).map((text) => ` ${text}`).join("");
-  // Taking a claim back is not another failed attempt, so the loop governor does not hear of it.
-  // Nor of a claim that no agent could prove here, or that the checker passed over or accepted and then failed twice to prove.
-  const keptBack = failed.length > 0 && failed.every((c) => c.verdict === "unproven" && (c.withheld?.length || c.cannot_check || /^The checker (?:said verified, but |gave no finding)/.test(c.evidence)));
-  if (result.claims.length > 0 && !keptBack && (failed.length > 0 || !takenBack)) {
+  // Only a claim shown to be false is a failed attempt. The loop governor hears of nothing else, and not of one taken back.
+  const isRefuted = result.verdict === "refuted";
+  if (isRefuted || (result.verdict === "verified" && result.claims.length > 0 && !takenBack)) {
     state.rounds.push({
       at: deps.now().toISOString(),
       verdict: result.verdict,
-      failures,
+      failures: failed.filter((c) => c.verdict === "refuted").map((c) => c.text),
       tokens: result.usage.input_tokens + result.usage.output_tokens,
       ms: result.usage.ms,
     });
@@ -623,7 +620,6 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const whyNotDone = notRead && notFinished === notKnown ? `P${notRead.slice(1)}.` : notFinished;
 
   if (result.claims.length === 0) {
-    state.unprovenAsked = false;
     await leave("needs you", owing ? `${openAs(others)}. ${owing}` : `No claim to check.${history} ${whyNotDone}`, owing !== "");
     if (owing || history || openGap) return { message: say(`markscheme: ${owing ? openAs(others) : "no new claim to check"}.${history}${openGap}`, owing ? result.warnings : []) };
     if (taskState === "done") return { message: say("markscheme: the message made no claim that could be proved. The checker found nothing missing from the task.") };
@@ -633,29 +629,22 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
 
   if (result.verdict === "verified") {
     // Proven work ends the loop. A later claim in a long session starts with its own allowance.
-    Object.assign(state, { unprovenAsked: false, blocks: 0, stopped: false });
+    Object.assign(state, { blocks: 0, stopped: false });
     if (taskState === "done" && !owing) await leave("done", result.summary);
     else await leave("needs you", owing || `Verified ${result.claims.length} claim(s).${history} ${whyNotDone}`, owing !== "");
     return { message: say(`markscheme: verified ${result.claims.length} claim(s) (checker ${checkerName(result)}).${history}${openGap || (taskState === "unknown" && !turn.chat && whyNotDone === notFinished ? ` ${notFinished}` : "")}`, result.warnings) };
   }
 
-  const isRefuted = result.verdict === "refuted";
   // The file may be older than the message, which is the agent's last word.
   if (fromFile && !claimed && !mentioned && failed.every((c) => claimsOfFile.includes(c.text))) {
     const text = `${isRefuted ? "NOT DONE" : "NOT VERIFIED"}: ${clip(failures.join("; "), 400)}`;
     await leave("needs you", text, true);
     return { message: say(`markscheme: ${text}. This was claimed in ${fresh?.path}, not in the agent's last message, so the agent was not sent back.${history}`, result.warnings) };
   }
-  if (keptBack) {
-    const names = failed.flatMap((c) => c.withheld ?? []);
-    const text = `Could not be checked here: ${clip(failures.join("; "), 400)}. ${names.length ? `${wereWithheld(names)}.` : clip(failed[0]!.evidence, 300)}`;
-    await leave("needs you", text, true);
-    return { message: say(`markscheme: NOT VERIFIED. ${text} The agent was not sent back for that.${history}${openGap}`, result.warnings) };
-  }
-  if (!isRefuted && (state.unprovenAsked || takenBack || takesBack(message))) {
-    const why = state.unprovenAsked ? "The agent was asked once and may finish; treat these as unchecked." : "The agent took back what was refused, so it was not sent back; treat these as unchecked.";
-    await leave("needs you", `Claims could not be proved: ${clip(failures.join("; "), 300)}`, true);
-    return { message: say(`markscheme: NOT VERIFIED. Still unproven: ${clip(failures.join("; "), 400)}. ${why}${history}${openGap}`, result.warnings) };
+  const unproven = notProved(failed.filter((c) => c.verdict !== "refuted"));
+  if (!isRefuted) {
+    await leave("needs you", unproven, true);
+    return { message: say(`markscheme: NOT VERIFIED. ${unproven} The agent was not sent back for that.${history}${openGap}`, result.warnings) };
   }
 
   let verdictOfGovernor: ReturnType<Governor> | undefined;
@@ -674,13 +663,13 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   }
 
   state.blocks += 1;
-  if (!isRefuted) state.unprovenAsked = true;
   const file = join(repo, HANDBACK_DIR, handbackName(sessionId));
-  let reason = isRefuted ? refutedReason(result, file) : unprovenReason(result, file);
+  let reason = refutedReason(result, file);
   if (verdictOfGovernor && verdictOfGovernor.action !== "continue") {
     reason = `[markscheme] Loop governor: ${verdictOfGovernor.action} before another attempt. ${clip(verdictOfGovernor.message, 3000)}\n\n${reason}`;
   }
-  if (owing) reason += `\n\nAlso open from earlier in this session. ${owing} Fix it, or withdraw it in words.`;
+  const alsoFalse = stillOpen(others.filter((r) => r.verdict === "refuted"));
+  if (alsoFalse) reason += `\n\nAlso open from earlier in this session. ${alsoFalse} Fix it, or withdraw it in words.`;
   await leave("sent back", `Sent back (${state.blocks} of ${MAX_BLOCKS}): ${clip(failures.join("; "), 300)}`, true);
-  return { block: reason, message: say(`markscheme: ${isRefuted ? "refuted" : "unproven"}, agent sent back (${state.blocks} of ${MAX_BLOCKS}, checker ${checkerName(result)}).${history}`, result.warnings) };
+  return { block: reason, message: say(`markscheme: refuted, agent sent back (${state.blocks} of ${MAX_BLOCKS}, checker ${checkerName(result)}).${unproven ? ` ${unproven}` : ""}${history}`, result.warnings) };
 }

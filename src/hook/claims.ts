@@ -185,9 +185,6 @@ export function onlyTakesBack(message: string | undefined): boolean {
   return all.length > 0 && all.every((s) => takesItBack(s.trim()));
 }
 
-/** True when the message takes back something said before, whether or not a check had refused it. */
-export const takesBack = (message: string | undefined): boolean => sentences(proseOf(message ?? "")).some(takesItBack);
-
 /** True when the text says that a push, a deployment or a message was refused. */
 export const saysRefused = (text: string | undefined): boolean =>
   sentences(proseOf(text ?? "")).some((s) => /\b(?:push|deploy|upload|publish|releas|send|post|message|request)\w*\b[^;]*\b(?:was|were|is|got|been|remote|server|host|board|hook) (?:refused|rejected|declined)\b/i.test(s));

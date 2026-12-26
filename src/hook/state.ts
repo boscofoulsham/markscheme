@@ -12,7 +12,7 @@ import type { Verdict } from "../verify/types.ts";
 export interface Round {
   at: string;
   verdict: Verdict;
-  /** Text of each claim that was refuted or unproven. */
+  /** Text of each claim that was refuted. */
   failures: string[];
   tokens: number;
   ms: number;
@@ -30,7 +30,6 @@ export const MAX_REFUSED = 10;
 
 export interface SessionState {
   blocks: number;
-  unprovenAsked: boolean;
   /** Set when the loop governor said stop: no more blocking for this request. */
   stopped: boolean;
   lastVerdict?: Verdict;
@@ -70,7 +69,7 @@ export interface SessionState {
   rounds: Round[];
 }
 
-export const emptyState = (): SessionState => ({ blocks: 0, unprovenAsked: false, stopped: false, claimsSeen: [], refused: [], handbacks: [], rounds: [] });
+export const emptyState = (): SessionState => ({ blocks: 0, stopped: false, claimsSeen: [], refused: [], handbacks: [], rounds: [] });
 
 export const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 

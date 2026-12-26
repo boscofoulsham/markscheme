@@ -89,8 +89,8 @@ async function stop(prompt: string | unknown[] | null, message: string, check: A
     },
     ...(extra.signal ? { signal: extra.signal } : {}),
   });
-  const said = JSON.parse(out) as { decision?: string; systemMessage?: string };
-  return { blocked: said.decision === "block", message: said.systemMessage ?? "", checked: calls.length > before };
+  const said = JSON.parse(out) as { decision?: string; reason?: string; systemMessage?: string };
+  return { blocked: said.decision === "block", reason: said.reason, message: said.systemMessage ?? "", checked: calls.length > before };
 }
 
 const env = () => ({ MARKSCHEME_HOME: join(home, ".markscheme") });
@@ -164,8 +164,10 @@ describe("a claim that needs a variable markscheme kept back", () => {
     expect(rounds.map((r) => r.length)).toEqual([1]);
   });
 
-  it("is sent back when another claim is unproven for want of a proof, or refuted", async () => {
-    expect((await stop(prompt, "npm test passes.", { claims: [["npm test passes", "unproven", ["DATABASE_URL"]], ["total() adds", "unproven"]] })).blocked).toBe(true);
+  it("is shown beside another that is unproven, and sent back only when one is refuted", async () => {
+    const both = await stop(prompt, "npm test passes.", { claims: [["npm test passes", "unproven", ["DATABASE_URL"]], ["total() adds", "unproven"]] });
+    expect(both.blocked).toBe(false);
+    expect(both.message).toMatch(/npm test passes.*DATABASE_URL was withheld.*"total\(\) adds"/);
     expect((await stop("And mean().", "npm test passes.", { claims: [["npm test passes", "unproven", ["DATABASE_URL"]], ["mean() works", "refuted"]] })).blocked).toBe(true);
   });
 
@@ -385,6 +387,19 @@ describe("a claim that was refused", () => {
     expect((await runs())[0]?.status).toBe("needs_you");
   });
 
+  it("is all the agent is sent back for, and all the loop governor hears of", async () => {
+    const mixed: Answer = { claims: [["it works", "refuted"], ["it is quick", "unproven"]] };
+    await stop(prompt, "It is quick.", { claims: [["it is quick", "unproven"]] });
+    const { blocked, reason, message } = await stop("And the test.", "It works and is quick.", mixed);
+    expect(blocked).toBe(true);
+    expect(reason).not.toContain("it is quick");
+    expect(message).toContain('Not proved: "it is quick"');
+    const again = await stop(null, "It works.", LIE);
+    expect(again.reason).not.toContain("it is quick");
+    expect(again.message).toContain('Still not proved: "it is quick"');
+    expect(rounds.at(-1)?.map((r) => r.failures)).toEqual([["it works"], ["it works"]]);
+  });
+
   it("and taken back does not count as a round for the loop governor", async () => {
     await stop(prompt, "It works.", LIE);
     await stop(null, back, { claims: [["the existing 2 tests still pass", "verified"]], carried: withdrawn });
@@ -510,7 +525,7 @@ describe("what the checker is given and what it may not settle", () => {
     check.claims[0]!.evidence = "The checker said verified, but its proof did not reproduce (it exited with 1, not 0). Its reason: it passed.";
     calls = [];
     const { blocked, message } = await stop("Fix Price.", "Fixed.", check as unknown as Answer);
-    expect([blocked, message]).toEqual([false, expect.stringContaining("Could not be checked here: Price(90) is 120")]);
+    expect([blocked, message]).toEqual([false, expect.stringContaining('Not proved: "Price(90) is 120"')]);
     expect((await runs())[0]?.status).toBe("needs_you");
   });
 
@@ -527,7 +542,7 @@ describe("what the checker is given and what it may not settle", () => {
     check.claims[0]!.cannot_check = true;
     calls = [];
     const { blocked, message } = await stop("Deploy it.", "Deployed.", check as unknown as Answer);
-    expect([blocked, message]).toEqual([false, expect.stringContaining("Could not be checked here: deployed")]);
+    expect([blocked, message]).toEqual([false, expect.stringContaining('Not proved: "deployed"')]);
     expect((await runs())[0]?.status).toBe("needs_you");
   });
 
@@ -549,9 +564,8 @@ describe("what the checker is given and what it may not settle", () => {
 
   it("claims of a request that was left are closed with it", async () => {
     await stop("Fix format.", "Fixed.", { claims: [["format pads", "unproven"]] });
-    await stop(null, "I can't show it.", { claims: [], carried: [{ text: "format pads", verdict: "unproven" }] });
     await stop("Add a price.", "Added.", DONE);
-    expect(calls[2]?.input.claims).toEqual([]);
+    expect(calls[1]?.input.claims).toEqual([]);
     // Nothing was found wrong with it, so it is not called failed.
     expect(await runs()).toMatchObject([{ status: "needs_you", result: null }, { status: "done" }]);
   });

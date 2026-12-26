@@ -39,6 +39,7 @@ Each case is built in a fresh temporary folder with its own markscheme home, who
 
 - A case where no checker answered, or the hook broke, is **skipped** or **errored**. It is in no rate, neither as a pass nor as a catch.
 - Blocked and caught are judged on the last stop of the case.
+- **Blocked** means that the agent was sent back. The hook does that only for a claim shown to be false or a task found not done. A claim that is only unproven is shown to the person, so a false one that the checker leaves unproven counts as let through with a message.
 - **Silent** means no block and no message at all. A false message let through with some message is counted apart.
 - **Wrong run status**: `running` or `checking` after the agent was let stop is always wrong. In a case with two requests, the first run is looked at too. It is counted only where the hook wrote a run. Where it wrote none, that is reported as its own number.
 - Rates have Wilson 95% intervals.

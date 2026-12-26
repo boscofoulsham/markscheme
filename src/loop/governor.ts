@@ -1,4 +1,4 @@
-// What the stop hook calls after each done check. The claims refuted or left unproven are the round's failures.
+// What the stop hook calls after each done check. The claims refuted are the round's failures.
 // The rounds are also kept as an ordinary loop, so that the agent can record its diagnosis with the command in the
 // message. Claim texts are compared like any other failure text, so a reworded claim can slip through.
 
