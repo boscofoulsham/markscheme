@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SETUP_VERSION } from "../src/agents/trusted.ts";
 import { runHook, type CheckOptions, type Governor, type HookDeps } from "../src/hook/index.ts";
 import type { RunStore, RunUpdate } from "../src/runstate/types.ts";
@@ -555,12 +555,12 @@ describe("the folder that is checked", () => {
     const plain = await checked(repo, { GIT_DIR: join(good, ".git"), GIT_WORK_TREE: good });
     expect(plain.repo).toBe(top);
     expect(plain.message).not.toContain(top);
-    const saved = { ...process.env };
+    vi.stubEnv("GIT_DIR", join(good, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", good);
     try {
-      Object.assign(process.env, { GIT_DIR: join(good, ".git"), GIT_WORK_TREE: good });
       expect((await checked(repo)).repo).toBe(top);
     } finally {
-      process.env = saved;
+      vi.unstubAllEnvs();
     }
     // From a folder inside it, the message says which folder was checked.
     mkdirSync(join(repo, "src"));
