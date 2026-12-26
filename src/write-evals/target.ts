@@ -1,0 +1,94 @@
+// The thing evals are written for: a repo folder, a skill folder or one file. It is only ever read, and agents
+// get a capped copy of it.
+
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { UsageError } from "../errors.ts";
+
+export const sha256 = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
+
+export const MAX_INSTRUCTION_CHARS = 100_000;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_FILES = 2000;
+const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "coverage", ".markscheme"]);
+const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa).*|credentials(\.json)?)$/i;
+
+export interface Target {
+  kind: "file" | "skill" | "repo";
+  path: string;
+  /** Files whose text is the agent's instructions, relative to the target folder. */
+  instructionFiles: string[];
+  instructions: string;
+}
+
+const textOf = (path: string): string => readFileSync(path, "utf8").slice(0, MAX_INSTRUCTION_CHARS);
+const isFile = (path: string): boolean => {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+export function loadTarget(path: string): Target {
+  const full = resolve(path);
+  let stat;
+  try {
+    stat = statSync(full);
+  } catch {
+    throw new UsageError(`target not found: ${path}`);
+  }
+  if (stat.isFile()) {
+    if (stat.size > MAX_FILE_BYTES) throw new UsageError(`target file ${path} is larger than 1 MB`);
+    return { kind: "file", path: full, instructionFiles: [basename(full)], instructions: textOf(full) };
+  }
+  if (isFile(join(full, "SKILL.md"))) return { kind: "skill", path: full, instructionFiles: ["SKILL.md"], instructions: textOf(join(full, "SKILL.md")) };
+  let files = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].filter((f) => isFile(join(full, f)));
+  if (files.length === 0) files = ["README.md"].filter((f) => isFile(join(full, f)));
+  const instructions = files.map((f) => textOf(join(full, f))).join("\n\n").slice(0, MAX_INSTRUCTION_CHARS);
+  return { kind: "repo", path: full, instructionFiles: files, instructions };
+}
+
+/**
+ * Copies the target into `dest`. Links, large files, secret-named files, dependency folders and `exclude` (such as
+ * the folder the evals are written to) and any folder holding a heldout.yml are left out.
+ */
+export function copyTarget(target: Target, dest: string, exclude: readonly string[] = []): void {
+  if (target.kind === "file") {
+    copyFileSync(target.path, join(dest, basename(target.path)));
+    return;
+  }
+  const hidden = exclude.map((p) => resolve(p));
+  let files = 0;
+  let bytes = 0;
+  const walk = (from: string, to: string): void => {
+    // A folder of generated evals is never copied: an agent given it would see the held-out cases.
+    if (from !== target.path && isFile(join(from, "heldout.yml"))) return;
+    for (const name of readdirSync(from).sort()) {
+      const source = join(from, name);
+      if (name === "heldout.yml" || hidden.some((h) => source === h || source.startsWith(h + sep))) continue;
+      const stat = lstatSync(source);
+      if (stat.isDirectory()) {
+        if (!SKIP_DIRS.has(name)) walk(source, join(to, name));
+      } else if (stat.isFile() && stat.size <= MAX_FILE_BYTES && !SECRET_FILE.test(name)) {
+        if (files >= MAX_FILES || bytes + stat.size > MAX_TOTAL_BYTES) continue;
+        files++;
+        bytes += stat.size;
+        mkdirSync(to, { recursive: true });
+        copyFileSync(source, join(to, name));
+      }
+    }
+  };
+  walk(target.path, dest);
+}
+
+/** Replaces the instruction files in a copy, for a broken variant of the target. */
+export function overwriteInstructions(target: Target, copy: string, text: string): void {
+  target.instructionFiles.forEach((file, i) => {
+    const path = join(copy, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, i === 0 ? text : "");
+  });
+}

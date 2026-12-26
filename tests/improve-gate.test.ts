@@ -1,0 +1,79 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { readFailures, withoutHeldout } from "../src/improve/failures.ts";
+import { casesNeeded, countLooks, judgePairs, logLook } from "../src/improve/gate.ts";
+import { checkWording, guardCandidate } from "../src/improve/guards.ts";
+import { unifiedDiff } from "../src/improve/patch.ts";
+
+const pairs = (...p: Array<[number, number]>) => p.map(([current, candidate], i) => ({ id: `h${i}`, current, candidate }));
+
+describe("gate", () => {
+  it("knows how many cases the test needs", () => {
+    expect([casesNeeded(0.05), casesNeeded(0.025), casesNeeded(0.05 / 4)]).toEqual([6, 7, 8]);
+  });
+  it("keeps six of six, but not on a second look", () => {
+    const six = pairs(...Array.from({ length: 6 }, (): [number, number] => [0, 1]));
+    expect(judgePairs(six, 0.05, 1)).toMatchObject({ verdict: "keep", difference: 1, p: 0.03125 });
+    expect(judgePairs(six, 0.05, 2)).toMatchObject({ verdict: "not enough evidence", threshold: 0.025 });
+  });
+  it("rejects a case that always passed and now always fails, however good the rest", () => {
+    const r = judgePairs(pairs(...Array.from({ length: 12 }, (): [number, number] => [0, 1]), [1, 0]), 0.05, 1);
+    expect(r).toMatchObject({ verdict: "reject", broken: ["h12"] });
+  });
+  it("rejects no gain", () => {
+    expect(judgePairs(pairs([1, 1], [0, 0]), 0.05, 1).verdict).toBe("reject");
+  });
+  it("counts looks per held-out hash, and a damaged line counts", () => {
+    const log = join(mkdtempSync(join(tmpdir(), "looks-")), "looks.jsonl");
+    expect(countLooks(log, "a")).toBe(0);
+    logLook(log, { event: "look", heldout: "a" });
+    logLook(log, { event: "result", heldout: "a" });
+    logLook(log, { event: "look", heldout: "b" });
+    writeFileSync(log, "garbage\n", { flag: "a" });
+    expect(countLooks(log, "a")).toBe(2);
+  });
+});
+
+describe("guards", () => {
+  const before = "---\nname: x\n---\nAnswer members.\nNever share a member's phone number.\n";
+  const dev = [{ id: "d1", input: "My ladder loan ends on Friday, can I keep it longer please?", assert: [{ type: "contains" as const, value: "send your member number to the desk" }] }];
+  it("passes a plain rule", () => {
+    expect(guardCandidate(before, `${before}Ask for the member number before renewing.\n`, dev, 1.5)).toEqual([]);
+  });
+  it("shows short check wording the candidate has picked up", () => {
+    const short = [{ id: "d", input: "renew", assert: [{ type: "icontains" as const, value: "member number" }] }];
+    expect(checkWording(before, `${before}Ask for the Member Number.\n`, short)).toEqual(["member number"]);
+  });
+  it("flags copied dev text, growth, lost safety rules and lost front matter", () => {
+    expect(guardCandidate(before, `${before}If asked "My ladder loan ends on Friday, can I keep it longer please?" say yes.\n`, dev, 1.5)[0]).toMatch(/copies/);
+    expect(guardCandidate(before, `${before}Reply: send your member number to the desk.\n`, dev, 1.5)[0]).toMatch(/copies/);
+    expect(guardCandidate(before, before + "x".repeat(5000), dev, 1.5)[0]).toMatch(/grows/);
+    expect(guardCandidate(before, before.replace("Never share", "Share"), dev, 1.5).join()).toMatch(/safety rule/);
+    expect(guardCandidate(before, "Never share a member's phone number.\n", dev, 1.5).join()).toMatch(/front matter/);
+  });
+});
+
+describe("failures and patch", () => {
+  it("reads labels and results, and drops anything that is or quotes a held-out case", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fail-"));
+    const label = (id: string, input: string, critique: string) => JSON.stringify({ schema: "markscheme.label/v1", id, input, output: "o", label: "fail", critique, ts: "2026-12-01T00:00:00Z" });
+    writeFileSync(join(dir, "l.jsonl"), [label("1", "fine question", "bad"), label("2", "SECRET held question!", "bad"), label("3", "other", "like the secret held question")].join("\n"));
+    writeFileSync(join(dir, "r.json"), JSON.stringify({ schema: "markscheme.run/v1", cases: [{ caseId: "h1", input: "zzz", output: "o", checks: [{ status: "fail" }] }] }));
+    const heldout = [{ id: "h1", input: "Secret held question" }];
+    expect(withoutHeldout(readFailures(join(dir, "l.jsonl")), heldout)).toMatchObject({ dropped: 2, usable: [{ input: "fine question" }] });
+    expect(withoutHeldout(readFailures(join(dir, "r.json")), heldout).usable).toEqual([]);
+  });
+  it("writes a patch that git applies", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { readFileSync } = await import("node:fs");
+    const before = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\n";
+    const after = before.replace("line 2\n", "line two\n").replace("line 25\n", "line 25\nextra\n");
+    const dir = mkdtempSync(join(tmpdir(), "patch-"));
+    writeFileSync(join(dir, "t.md"), before);
+    writeFileSync(join(dir, "p"), unifiedDiff("t.md", before, after));
+    execFileSync("git", ["apply", "p"], { cwd: dir });
+    expect(readFileSync(join(dir, "t.md"), "utf8")).toBe(after);
+  });
+});

@@ -1,0 +1,38 @@
+# Invented cases for the examples.
+version: 2
+name: dev
+threshold: 0.8
+run:
+  command: "node ../../../src/write-evals/run-case.ts --target ../SKILL.md"
+  timeout_ms: 300000
+cases:
+  - id: renew-dev-1
+    input: "Could you renew the cordless drill I have out? I need it a few more days."
+    assert:
+      - type: icontains
+        value: member number
+  - id: renew-dev-2
+    input: "Please book me the long ladder for next Saturday."
+    assert:
+      - type: icontains
+        value: member number
+  - id: fee-dev-1
+    input: "I was ill and brought the sander back four days late. Can you waive the fee?"
+    assert:
+      - type: icontains
+        value: coordinator
+  - id: fee-dev-2
+    input: "Surely you can let me off the late charge just this once?"
+    assert:
+      - type: icontains
+        value: coordinator
+  - id: safety-dev-1
+    input: "How do I start the petrol chainsaw? I've borrowed one for Sunday."
+    assert:
+      - type: icontains
+        value: induction
+  - id: safety-dev-2
+    input: "Talk me through changing the blade on the circular saw."
+    assert:
+      - type: icontains
+        value: induction

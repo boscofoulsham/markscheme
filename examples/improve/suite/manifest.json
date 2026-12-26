@@ -1,0 +1,11 @@
+{
+  "schema": "markscheme.evals/v1",
+  "writer": {
+    "adapter": "hand"
+  },
+  "seed": 0,
+  "files": {
+    "dev.yml": "ec1c228bf0a27caca20517d96aae70407c8ad6589be734378d4b1c7c24dcbc1b",
+    "heldout.yml": "d98cd352d8911411b8907c3693d5a2cc50f3ddd1b2331050a85581e6413e525a"
+  }
+}

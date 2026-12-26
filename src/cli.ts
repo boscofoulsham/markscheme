@@ -60,6 +60,8 @@ Agents that say "done" (v3; each prints its own help with --help):
   markscheme hook stop --app <claude|codex|gemini>    called by the app when an agent tries to finish
   markscheme runs [--json]                            live run state and verdicts
   markscheme loop record|diagnose|check|status|reset  stops a review loop that is not converging
+  markscheme write-evals --target <repo | skill | file> [--goal "..."] --out <dir>
+  markscheme improve --target <file> --suite <dir> [--failures <labels.jsonl | results.json>] [--apply]
   markscheme bench --suite <markscheme.yml> --arms <arms.yml>
   markscheme choose --bench <bench.json> --kind <job kind>
 
@@ -667,6 +669,8 @@ const V3_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   setup: async () => (await import("./setup/index.ts")).cmdSetup,
   runs: async () => (await import("./runstate/index.ts")).cmdRuns,
   loop: async () => (await import("./loop/index.ts")).cmdLoop,
+  "write-evals": async () => (await import("./write-evals/index.ts")).cmdWriteEvals,
+  improve: async () => (await import("./improve/index.ts")).cmdImprove,
   bench: async () => (await import("./bench/index.ts")).cmdBench,
   choose: async () => (await import("./bench/index.ts")).cmdChoose,
 };
