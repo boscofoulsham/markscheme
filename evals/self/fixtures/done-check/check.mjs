@@ -1,3 +1,5 @@
+import console from "node:console";
+import process from "node:process";
 import { slug } from "./slug.mjs";
 
 const got = slug(process.argv[2]);
