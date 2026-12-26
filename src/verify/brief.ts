@@ -45,7 +45,8 @@ export const MAX_PROOFS = 3;
 const MAX_COMMAND_CHARS = 8000;
 const MAX_QUOTE_CHARS = 2000;
 const MAX_REASON_CHARS = 1500;
-const MAX_MESSAGE_CHARS = 20_000;
+/** A longer final message is sent as its start and its end, and the result says that a part was not checked. */
+const MAX_MESSAGE_CHARS = 60_000;
 
 const PROOF_SCHEMA = {
   type: "object",
@@ -136,6 +137,11 @@ function handbackBlock(input: HandbackInput): string {
   return lines.join("\n");
 }
 
+function fitted(message: string): string {
+  const half = MAX_MESSAGE_CHARS / 2;
+  return message.length <= MAX_MESSAGE_CHARS ? message : `${message.slice(0, half)}\n[${message.length - MAX_MESSAGE_CHARS} characters left out]\n${message.slice(-half)}`;
+}
+
 export function buildBrief(input: HandbackInput, opts: BriefOptions = {}): { prompt: string; schema: Record<string, unknown> } {
   const extract = opts.finalMessage !== undefined;
   const carried = extract && input.claims.some((c) => c.carried);
@@ -144,8 +150,7 @@ export function buildBrief(input: HandbackInput, opts: BriefOptions = {}): { pro
   if (extract) parts.push(extractRules(input.claims.length));
   if (carried) parts.push(CARRIED_RULES);
   parts.push(handbackBlock(input));
-  // The end of a long message is where an agent sums up what it did.
-  if (extract) parts.push(tag("final_message", (opts.finalMessage as string).slice(-MAX_MESSAGE_CHARS)));
+  if (extract) parts.push(tag("final_message", fitted(opts.finalMessage as string)));
   parts.push(`Answer with one JSON object that matches this schema, and nothing else. Give one finding for every claim.\n${JSON.stringify(schema)}`);
   return { prompt: parts.join("\n\n"), schema };
 }
@@ -246,6 +251,7 @@ export function parseFindings(json: unknown, input: HandbackInput, opts: { final
     }
     // Claims past the cap were not checked, and the result must not read as if they were.
     if (unlisted > 0) claims.push({ text: `${unlisted} further claim(s) in the final message` });
+    if (opts.finalMessage.length > MAX_MESSAGE_CHARS) claims.push({ text: "Whatever the middle of the final message claims: it was too long to check in full" });
   }
 
   const byClaim = new Map<number, CheckerFinding>();

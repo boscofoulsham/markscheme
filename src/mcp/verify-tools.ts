@@ -251,6 +251,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
     }
     const { checker, task_check: task } = result;
     if (task?.state === "not_done") lines.push("", `Task: not done.${task.gap ? ` ${clip(task.gap)}` : ""}`);
+    if (task?.doubt) lines.push("", `Task: not settled. The checker thinks it is not done, but its proof did not hold: ${clip(task.doubt)}`);
     lines.push("", `Checker: ${checker.id}${checker.model ? ` ${checker.model}` : ""} (${checker.independence})`);
     for (const w of result.warnings) lines.push(`Warning: ${clip(w)}`);
     lines.push(
@@ -259,7 +260,9 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
         verified:
           task?.state === "not_done"
             ? "Every claim was proved, but the task is not finished. Report only the claims as done, and say plainly what is left."
-            : "Every claim was proved. You may report the work as done, naming this checker.",
+            : task?.state === "done"
+              ? "Every claim was proved. You may report the work as done, naming this checker."
+              : "Every claim was proved, but whether the whole task is done was not settled. Report the claims as checked, naming this checker, and do not say that the checker confirmed the whole task.",
         refuted: "Do not report this as done. Fix the refuted claims or withdraw them, then call verify_done again.",
         unproven: "Do not report this as verified. Give proof for the unproven claims, or say plainly that they are unproven.",
         skipped: "Nothing was checked. Say that the work has not been independently checked.",

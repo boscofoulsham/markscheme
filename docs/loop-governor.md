@@ -11,7 +11,7 @@ A review loop can spend a lot and get nowhere. The loop governor reads what each
 | Six failing rounds with no fewer failures than at their start | `diagnose` | `redesign` |
 | 20 failing rounds since the last clean one | `stop` | |
 
-While the answer is not `continue`, **further rounds are refused**. That includes a clean round with no failures: record the diagnosis first.
+While the answer is not `continue`, **further rounds are refused**. A clean round, with no failures, is still taken, because the loop has then converged. After `hand_over` the answer stays `stop`, whatever a later round finds. `loop reset` starts again.
 
 ## A round
 

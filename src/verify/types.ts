@@ -103,6 +103,8 @@ export interface TaskCheck {
   claimed_whole: boolean;
   /** What is missing, when state is not_done. */
   gap?: string;
+  /** Set when the checker said the task is not done and no proof of that held, so state is unknown. Its words. */
+  doubt?: string;
 }
 
 export interface VerifyOptions {

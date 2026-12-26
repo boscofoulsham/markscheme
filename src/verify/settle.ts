@@ -74,6 +74,32 @@ function summarise(claims: ClaimResult[]): string {
   return `Verified: ${claims.length} claim(s), each with a proof that reproduced.`;
 }
 
+function summaryOf(claims: ClaimResult[], task: TaskCheck | undefined): string {
+  let rest = "";
+  if (task?.state === "not_done" && !task.claimed_whole) rest = ` The task itself is not finished, and the builder did not say it was: ${task.gap}`;
+  if (task?.doubt) rest = ` The checker also thinks the task is not finished, but its proof did not hold: ${task.doubt}`;
+  return `${summarise(claims)}${rest}`;
+}
+
+/**
+ * The first result with what a second look settled. Whatever the first look proved stands: only claims it left unproven,
+ * and a task it could not settle, can change. `second` holds the claims and the task that were asked about again.
+ */
+export function mergeSecondLook(first: VerifyResult, second: VerifyResult, askedTask: boolean): VerifyResult {
+  const better = <T extends ClaimResult>(old: T, from: readonly T[] | undefined): T => {
+    const now = old.verdict === "unproven" && !old.implicit ? from?.find((c) => c.text === old.text && !c.implicit) : undefined;
+    return now && now.verdict !== "unproven" ? now : old;
+  };
+  let claims = first.claims.map((c) => better(c, second.claims));
+  const carried = first.carried?.map((c) => better(c, second.carried));
+  let task = first.task_check;
+  if (askedTask && task?.state === "unknown" && second.task_check && second.task_check.state !== "unknown") {
+    task = { ...second.task_check, claimed_whole: task.claimed_whole };
+    claims = [...claims.filter((c) => !c.implicit), ...second.claims.filter((c) => c.implicit)];
+  }
+  return { ...first, claims, verdict: rollUp(claims), summary: summaryOf(claims, task), warnings: [...new Set([...first.warnings, ...second.warnings])], ...(task ? { task_check: task } : {}), ...(carried ? { carried } : {}) };
+}
+
 function readFindings(o: SettleOptions): ParsedFindings {
   const given = o.findings as Partial<ParsedFindings> | CheckerFinding[] | null;
   const extra = o.warnings ?? [];
@@ -216,8 +242,9 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   if (o.input.task && parsed.task?.verdict === "not_done") {
     const replayed = visible((await replay(parsed.task.proofs, "refuted")).replayed);
     const proof = replayed.find((p) => p.replay === "reproduced");
-    if (proof) {
-      const reason = here(parsed.task.reason) || "No reason given.";
+    const reason = here(parsed.task.reason) || "No reason given.";
+    if (!proof) task.doubt = reason;
+    else {
       task.state = "not_done";
       task.gap = reason;
       // Being open about unfinished work is not a false claim, so only a claim of the whole task is refuted by it.
@@ -229,13 +256,12 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
     const why = here(parsed.task?.reason ?? "") || "no reason given";
     stated.push({ text: TASK_CLAIM, checker: by, verdict: "unproven", evidence: `The check could not confirm that the task is done. The checker's words: ${why}`.slice(0, MAX_EVIDENCE), proofs: [], implicit: true });
   }
-  const openGap = task.state === "not_done" && !task.claimed_whole ? ` The task itself is not finished, and the builder did not say it was: ${task.gap}` : "";
 
   return {
     schema: "markscheme.verify/v1",
     verdict: rollUp(stated),
     claims: stated,
-    summary: `${summarise(stated)}${openGap}`,
+    summary: summaryOf(stated, checker.id === "none" ? undefined : task),
     checker,
     usage: o.usage ?? { ms: Math.round(performance.now() - started), input_tokens: 0, output_tokens: 0 },
     fingerprint,

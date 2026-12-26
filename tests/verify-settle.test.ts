@@ -135,7 +135,7 @@ describe("settleFindings", () => {
       expect((await settle({ ...done, verdict: "unclear" }, "Done."))?.task_check?.state).toBe("unknown");
       // A gap that does not reproduce is a doubt, not a gap.
       const doubt = await settle({ ...gapTask(true), proofs: [] }, "Done.");
-      expect(doubt.task_check).toEqual({ state: "unknown", claimed_whole: true });
+      expect(doubt.task_check).toMatchObject({ state: "unknown", claimed_whole: true, doubt: expect.any(String) });
       expect(doubt.verdict).toBe("verified");
     });
   });

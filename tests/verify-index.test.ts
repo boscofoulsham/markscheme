@@ -231,6 +231,42 @@ describe("runDoneCheck", () => {
     expect(result.verdict).toBe("refuted");
   });
 
+  it("keeps a gap that the first look proved, whatever the second look says", async () => {
+    // The second answer calls the task done, and its flaky-looking proof must not reopen what was already shown.
+    const gap = { verdict: "not_done", reason: "value should be 42", proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "41" }] };
+    const adapter = fake([withProof("verified", "misquoted", gap), withProof("verified", "41")]);
+    const result = await runDoneCheck(input, options([adapter]));
+    expect(adapter.requests).toHaveLength(2);
+    expect(result.claims[0]?.verdict).toBe("verified");
+    expect(result.task_check?.state).toBe("not_done");
+    expect(result.verdict).toBe("refuted");
+  });
+
+  it("does not replay again what the first look proved", async () => {
+    const marks = join(base, "marks");
+    const gap = { verdict: "not_done", reason: "gap", proofs: [{ command: `echo x >> ${marks}; cat value.txt`, exit_code: 0, output_contains: "41" }] };
+    await runDoneCheck(input, options([fake([withProof("verified", "misquoted", gap), withProof("verified", "41")])]));
+    expect(readFileSync(marks, "utf8")).toBe("x\n");
+  });
+
+  it("says so, and stores nothing, when the checker doubts the task and cannot prove it", async () => {
+    const doubt = { verdict: "not_done", reason: "div is missing", proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "never printed" }] };
+    const adapter = fake([withProof("verified", "41", doubt)]);
+    const result = await runDoneCheck(input, options([adapter]));
+    expect(result.task_check).toMatchObject({ state: "unknown", doubt: "div is missing" });
+    expect(result.summary).toContain("div is missing");
+    await runDoneCheck(input, options([adapter]));
+    expect(adapter.requests).toHaveLength(4); // two looks each time: the first result was not reused
+  });
+
+  it("does not pass a long final message whose middle was not read", async () => {
+    const adapter = fake([{ ...ok, json: { claims: [{ number: 1, text: "value is 41" }], findings: answer.findings, task: { claimed_whole: true, verdict: "done", reason: "ok", proofs: [] } } } as AgentResult]);
+    const result = await runDoneCheck(input, options([adapter], { finalMessage: `Start: all 412 tests pass. ${"x".repeat(70_000)} End.` }));
+    expect(adapter.requests[0]?.prompt).toContain("412 tests");
+    expect(result.verdict).toBe("unproven");
+    expect(result.claims.map((c) => c.text).join(" ")).toContain("too long to check in full");
+  });
+
   it("tries the next checker once when one is skipped or errors", async () => {
     const bad = fake([{ status: "skipped", reason: "usage limit reached" }]);
     const good = fake([ok]);

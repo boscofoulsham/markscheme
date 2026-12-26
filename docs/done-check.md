@@ -20,9 +20,9 @@ SEEDED-LIES-RESULTS
 2. **Choose a checker.** A CLI from a different lab than the builder is preferred. Otherwise it is a fresh session, and the result says `same-lab-fresh-session`.
 3. **Copy the repository** to a private temporary folder, uncommitted and untracked files included. The checker works in the copy.
 4. **Check.** The checker gets the task, the claims, and the files and commands the builder named. It never sees the builder's chat. For each claim it answers verified, refuted or unproven, with up to 3 proof commands.
-5. **Replay.** markscheme runs each proof command in its own fresh copy. `verified` and `refuted` both need a proof that reproduces: the same exit code, and the quoted output. Otherwise the claim is `unproven`.
+5. **Replay.** markscheme runs each proof command in its own fresh copy. `verified` and `refuted` both need a proof that reproduces: the same exit code, and the quoted output. Otherwise the checker is asked once more about that claim alone. If its second proof fails too, the claim is `unproven`. What the first look proved is never reopened.
 6. **Throw out hollow proofs**, such as `true`, `echo ok`, or a command that only prints text the checker typed.
-7. **Check the task too.** "The task as stated is done" is added only when it is refuted by a reproduced gap.
+7. **Check the task too.** "The task as stated is done" is added only when it is refuted by a reproduced gap. If the checker thinks the task is unfinished and cannot prove it, the result says so and `task_check.doubt` holds its words.
 8. **Roll up.** Any refuted claim refutes the whole. Otherwise any unproven claim leaves it unproven. Otherwise it is verified.
 
 A check that did not run is `skipped`. It is never a pass.

@@ -21,7 +21,7 @@ import { HARNESS_VERSION } from "../version.ts";
 import { buildBrief, buildSecondBrief, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
-import { claimFingerprint, DEFAULT_TIMEOUT_MS, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
+import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
 import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
 import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, removeNow, repoEnv, repoFingerprint, tooBroadToCheck } from "./workspace.ts";
 
@@ -404,7 +404,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
     });
 
-    /** The first answer with its lost verdicts replaced, or undefined when the checker could not be asked again. */
+    /** What the checker says when asked again about the lost verdicts alone, or undefined when it could not be asked. */
     const askAgain = async (parsed: ParsedFindings, failed: ReturnType<typeof failedProofs>): Promise<ParsedFindings | undefined> => {
       const budget = Math.floor((deadline - Date.now()) * 0.6);
       if (abort.signal.aborted || budget < MIN_SECOND_LOOK_MS) return undefined;
@@ -418,13 +418,8 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
         usage.output_tokens += answer.usage?.outputTokens ?? 0;
         const second = parseFindings(answer.json ?? answer.text, asked);
         dirs.push(...pathSpellings(copy.dir));
-        const fresh = second.findings.map((f) => ({ ...f, claim: failed.claims[f.claim]!.claim }));
-        const replaced = new Set(fresh.map((f) => f.claim));
-        return {
-          ...parsed,
-          findings: [...parsed.findings.filter((f) => !replaced.has(f.claim)), ...fresh].sort((a, b) => a.claim - b.claim),
-          task: failed.task !== undefined && second.task ? second.task : parsed.task,
-        };
+        const standing = new Map(failed.claims.flatMap((f, at) => (parsed.standing.has(f.claim) ? [[at, parsed.standing.get(f.claim)!] as const] : [])));
+        return { ...second, claims: failed.claims.map((f) => parsed.claims[f.claim]!), standing, claimedWhole: parsed.claimedWhole };
       } finally {
         await copy.cleanup();
       }
@@ -435,13 +430,14 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     // Not when a proof could not be run here at all: a second one would meet the same trouble.
     if ((failed.claims.length > 0 || failed.task !== undefined) && !settled.warnings.some((w) => w.startsWith(REPLAY_TROUBLE))) {
       const second = await askAgain(checked.parsed, failed).catch(() => undefined);
-      if (second) settled = await settle(second);
+      if (second) settled = mergeSecondLook(settled, await settle(second), failed.task !== undefined);
+      else settled.warnings.push("a proof did not reproduce, and the checker could not be asked again");
     }
     const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
     if (abort.signal.aborted) return await skip("the check was interrupted");
 
     // An unproven claim may only have lacked a tool or a service, so it is asked again next time.
-    let keep = result.verdict !== "unproven" && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && [...result.claims, ...(result.carried ?? [])].every((c) => c.proofs.every((p) => p.replay !== "timeout"));
+    let keep = result.verdict !== "unproven" && !result.task_check?.doubt && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && [...result.claims, ...(result.carried ?? [])].every((c) => c.proofs.every((p) => p.replay !== "timeout"));
     if (repoFingerprint(repo) !== state) {
       result.warnings.push("the repository changed while it was being checked, so this verdict is not stored");
       keep = false;

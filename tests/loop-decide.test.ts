@@ -67,6 +67,13 @@ describe("decide", () => {
     rounds.push(round(NULL_B));
     expect(decide(rounds, [diag(2), second]).action).toBe("stop");
   });
+  it("stays stopped after a hand-over, even when a later round is clean", () => {
+    const failing = { failures: [{ text: "Export drops rows that hold a comma" }], at: "2026-01-01T00:00:00Z" };
+    const rounds = [failing, failing, { failures: [], at: "2026-01-01T00:00:00Z" }] as unknown as Parameters<typeof decide>[0];
+    const diagnoses = [{ afterRound: 2, kind: "hand_over", why: "w", change: "c", at: "2026-01-01T00:00:00Z" }] as unknown as Parameters<typeof decide>[1];
+    expect(decide(rounds, diagnoses).action).toBe("stop");
+  });
+
   it("stops once handed over", () => {
     expect(decide([round(NULL_A), round(NULL_B)], [diag(2, { kind: "hand_over" })]).action).toBe("stop");
   });

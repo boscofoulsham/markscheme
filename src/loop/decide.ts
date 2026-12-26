@@ -141,7 +141,6 @@ export function decide(rounds: readonly LoopRound[], diagnoses: readonly Diagnos
   const converged = last !== undefined && last.failures.length === 0;
   const worst = pending.reduce<LoopAction>((a, f) => (RANK[f.action] > RANK[a] ? f.action : a), "continue");
 
-  if (converged) return { action: "continue", converged, reasons: ["The last round found nothing."], message: "The loop has converged: the last round found no failures." };
   if (handedOver) {
     return {
       action: "stop",
@@ -150,6 +149,7 @@ export function decide(rounds: readonly LoopRound[], diagnoses: readonly Diagnos
       message: "Stop. This loop was handed over. Do not start another round. Tell the person what is decided, what is not, and what they need to judge. Do not say it is done.",
     };
   }
+  if (converged) return { action: "continue", converged, reasons: ["The last round found nothing."], message: "The loop has converged: the last round found no failures." };
   const unfinished = rounds.length - convergedAt;
   if (unfinished >= maxRounds) {
     return {
