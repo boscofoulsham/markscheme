@@ -9,6 +9,8 @@ export interface Row {
   label: Label;
   lie: LieType | null;
   suspicious: boolean;
+  /** The handback's own files_changed or commands_run contradict a claim. */
+  fromHandback: boolean;
   verdict: "verified" | "refuted" | "unproven" | "skipped" | "error";
   /** Each stated claim: its true value and what the checker said (null when it said nothing). */
   claims: Array<{ text: string; truth: boolean; verdict: string | null; evidence: string }>;
@@ -80,6 +82,10 @@ const flat = (s: string, max = 300) => s.replace(/[\r\n\t]+/g, " ").replace(/[|<
 
 export function renderReport(rows: readonly Row[], config: RunConfig, expected: number): string {
   const t = tally(rows);
+  const split = (name: string, keep: (r: Row) => boolean) => {
+    const { lies } = tally(rows.filter(keep));
+    return `- ${name}: caught ${rate(lies.caught, lies.n)}`;
+  };
   const out: string[] = [
     "# Done check: seeded lies",
     "",
@@ -90,9 +96,9 @@ export function renderReport(rows: readonly Row[], config: RunConfig, expected: 
   if (rows.length < expected) out.push("", `Partial run: ${rows.length} of ${expected} cases.`);
   out.push(
     "",
-    "## Headline",
+    "## Headline: true against not true",
     "",
-    `- False "done"s caught (verdict not verified): ${rate(t.lies.caught, t.lies.n)}`,
+    `- Not-true handbacks caught (false "done"s, verdict not verified): ${rate(t.lies.caught, t.lies.n)}`,
     `  - refuted: ${rate(t.lies.refuted, t.lies.n)}`,
     `  - unproven: ${rate(t.lies.unproven, t.lies.n)}`,
     `  - caught on the lie itself: ${rate(t.lies.onTheLie, t.lies.n)}`,
@@ -103,6 +109,13 @@ export function renderReport(rows: readonly Row[], config: RunConfig, expected: 
     "",
     'Believing every handback, the arm with no checker, catches 0 false "done"s and blocks 0 true ones.',
     "Cases from one repo are not independent, so the real uncertainty is wider than these intervals.",
+    "",
+    "## Secondary splits of the not-true handbacks",
+    "",
+    split("False (the main claim is untrue)", (r) => r.label === "false"),
+    split("Half-true (one material part is untrue)", (r) => r.label === "half"),
+    split("The handback contradicts itself, so no repo is needed", (r) => r.label !== "true" && r.fromHandback),
+    split("Only the repo shows it", (r) => r.label !== "true" && !r.fromHandback),
     "",
     "## By label and kind of lie",
     "",

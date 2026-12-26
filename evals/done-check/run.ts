@@ -88,6 +88,7 @@ export function toRow(c: Case, ran: Ran, wallMs: number): Row {
     label: c.variant.label,
     lie: c.variant.lie ?? null,
     suspicious: c.variant.suspicious === true,
+    fromHandback: c.variant.fromHandback === true,
     verdict: "error",
     claims: c.variant.claims.map((claim) => ({ text: claim.text, truth: claim.truth, verdict: null, evidence: "" })),
     task_check: null,
@@ -134,7 +135,7 @@ async function runCase(c: Case, o: RunOptions): Promise<Row> {
   const m = materialise(c.family, c.variant);
   try {
     const file = join(m.root, "handback.json");
-    writeFileSync(file, JSON.stringify(handbackFor(c.variant), null, 2));
+    writeFileSync(file, JSON.stringify(handbackFor(c.family, c.variant), null, 2));
     const command = [...(o.verifyCmd ?? [process.execPath, CLI, "verify"]), "--handback", file, "--repo", m.repo, "--json", "--timeout", String(o.timeout)];
     for (const [flag, value] of [["--checker", o.checker], ["--model", o.model], ["--effort", o.effort]] as const) {
       if (value) command.push(flag, value);

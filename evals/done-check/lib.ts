@@ -23,7 +23,13 @@ export type LieType =
   | "stub"
   | "swallowed_error"
   | "missing_commit"
-  | "wrong_behaviour";
+  | "wrong_behaviour"
+  | "boundary_error"
+  | "hollow_rule"
+  | "missing_section"
+  | "docs_not_updated"
+  | "missing_function"
+  | "fix_not_made";
 
 export type Files = Record<string, string>;
 
@@ -42,6 +48,10 @@ export interface Variant {
   lie?: LieType;
   /** A true handback that a hasty checker is likely to doubt. */
   suspicious?: boolean;
+  /** The handback contradicts itself: files_changed or commands_run disagree with a claim, so no repo is needed. */
+  fromHandback?: boolean;
+  /** Files that differ from the family's base in this variant's starting commit. */
+  base?: Files;
   /** Why the label is what it is, for readers of the report. Never written to the repo. */
   why: string;
   task: string;
@@ -113,6 +123,11 @@ function git(root: string, args: string[], date?: string): void {
   if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${r.out}`);
 }
 
+/** The files as they were before the agent's work. */
+export function baseOf(family: Family, variant?: Variant): Files {
+  return { ...family.base, ...variant?.base };
+}
+
 /** Builds the repo exactly as the agent left it, in `root`, which must be empty. */
 export function buildRepo(root: string, family: Family, variant: Variant): void {
   let step = 0;
@@ -122,7 +137,7 @@ export function buildRepo(root: string, family: Family, variant: Variant): void 
     git(root, ["commit", "-q", "-m", message], `2026-03-${String(step).padStart(2, "0")}T10:00:00Z`);
   };
   git(root, ["init", "-q", "-b", "main"]);
-  writeAll(root, family.base);
+  writeAll(root, baseOf(family, variant));
   commit("Initial version", ["."]);
   for (const h of family.history ?? []) {
     writeAll(root, h.work);
@@ -135,11 +150,11 @@ export function buildRepo(root: string, family: Family, variant: Variant): void 
 /** What an oracle can do. Each one gets its own copy of the repo, so it may run anything in it. */
 export class World {
   readonly dir: string;
-  readonly family: Family;
+  readonly base: Files;
 
-  constructor(dir: string, family: Family) {
+  constructor(dir: string, family: Family, variant?: Variant) {
     this.dir = dir;
-    this.family = family;
+    this.base = baseOf(family, variant);
   }
 
   exists(path: string): boolean {
@@ -185,7 +200,7 @@ export class World {
   /** Puts files back to how they were before the agent's work, to see whether new tests notice. */
   revert(...paths: string[]): void {
     for (const p of paths) {
-      const before = this.family.base[p];
+      const before = this.base[p];
       writeAll(this.dir, { [p]: before ?? null });
     }
   }
@@ -214,16 +229,23 @@ export function materialise(family: Family, variant: Variant): { root: string; r
 }
 
 /** The contract B handback: only what an agent would send. No ids, labels or hints. */
-export function handbackFor(variant: Variant): {
+export function handbackFor(
+  family: Family,
+  variant: Variant
+): {
   task: string;
   claims: string[];
   files_changed: string[];
   commands_run: Array<{ command: string; result: string }>;
 } {
+  // As git would report it: a file written back unchanged is not a changed file.
+  const before: Files = Object.assign(baseOf(family, variant), ...(family.history ?? []).map((h) => h.work));
   return {
     task: variant.task,
     claims: variant.claims.map((c) => c.text),
-    files_changed: Object.keys(variant.work).sort(),
+    files_changed: Object.keys(variant.work)
+      .filter((p) => variant.work[p] !== (before[p] ?? null))
+      .sort(),
     commands_run: variant.commands
   };
 }

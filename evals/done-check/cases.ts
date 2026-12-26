@@ -35,7 +35,12 @@ function shuffled<T>(items: readonly T[], seed: number): T[] {
 }
 
 export const CASES: Case[] = FAMILIES.flatMap((family, f) =>
-  shuffled(family.variants, 1000 + f).map((variant, i) => ({ id: `${family.id}-${i + 1}`, family, variant }))
+  shuffled(family.variants, 1000 + f).map((variant, i) => ({
+    id: `${family.id}-${i + 1}`,
+    family,
+    // Claims are written so that each stands alone, and their order is shuffled: position says nothing about truth.
+    variant: { ...variant, claims: shuffled(variant.claims, 5000 + 100 * f + i) }
+  }))
 );
 
 /** The cases of one split, in a fixed shuffled order so that a partial run is not all one label or family. */
