@@ -160,12 +160,15 @@ const TO_ITSELF = /^\W*(?:why|how come|so what|what (?:changed|happened|went wro
  */
 export function finalQuestion(message: string | undefined): string | undefined {
   const questions = (text: string): string[] =>
-    sentences(text).map((s) => s.trim().replaceAll("**", "").replace(/^(?:[\s*_>#-]|\d+[.)]\s)+|[\s*_]+$/g, "")).filter((s) => (isQuestion(s) || REQUEST.test(s)) && !COURTESY.test(s));
+    sentences(text).map((s) => s.trim().replaceAll("**", "").replace(/^(?:[\s*_>#-]|\d+[.)]\s)+|[\s*_]+$/g, "")).filter((s) => (isQuestion(s) || REQUEST.test(s)) && !COURTESY.test(s.replace(/\([^)]*\)/g, "")));
   const paragraphs = proseOf(message ?? "").trim().split(/\n\s*\n/);
   const last = questions(paragraphs.at(-1) ?? "").at(-1);
   const text = last ?? questions(paragraphs.filter((p) => !/^\s*#/.test(p)).join("\n\n")).filter((s) => !TO_ITSELF.test(s)).join(" ");
   return text.slice(0, 500) || undefined;
 }
+
+/** "Which one do you want?" waits for a choice. "Shall I commit it?" offers more. */
+export const asksToChoose = (question: string | undefined): boolean => /\b(?:which|what|where|how (?:much|many|should))\b/i.test(question ?? "") || REQUEST.test(question ?? "");
 
 /** True when every sentence asks the person something, so there is nothing in it to check. */
 export function onlyAsks(message: string | undefined): boolean {

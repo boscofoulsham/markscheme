@@ -126,7 +126,7 @@ node src/cli.ts choose --bench .markscheme/bench/bench.json --kind extract
 ```
 
 - **`write-evals`** studies a repo, a skill or a goal and writes realistic cases. It sorts them into weaknesses your instructions fail now and guards they pass, and sets aside, with the reason, those that say nothing.
-- **`improve`** turns real failures into a proposed change. It keeps the change only when the checks and a blind judge both prefer it on held-out cases, and never when a refusal got worse. It never edits your file in that run: after reading the report, `improve --apply <report folder>` does.
+- **`improve`** turns real failures into a proposed change. It tests the target as it is used, repo and all. It keeps the change only when the checks and a blind judge both prefer it on held-out cases, and never when a refusal got worse or was not fully judged. It never edits your file in that run: after reading the report, `improve --apply <report folder>` does.
 - **`bench`** compares apps, models, effort levels and a skill against no skill, on quality, time and tokens. **`choose`** names one for a kind of job and says how sure it is.
 
 Your usage pays for these: a full `bench` of the example is 36 agent runs per setup. See [docs/improve.md](docs/improve.md) and [docs/bench.md](docs/bench.md).

@@ -20,7 +20,7 @@ import { findRepository } from "../util/git.ts";
 import type { HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
-import { claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, takesBack, withdrawn } from "./claims.ts";
+import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, takesBack, withdrawn } from "./claims.ts";
 import { isChat } from "./request.ts";
 import { handbackName, homeOf, loadState, MAX_REFUSED, redactedPrompt, redacted, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
@@ -115,6 +115,7 @@ const clip = (text: string, max: number): string => (text.length > max ? `${text
 
 function howToAnswer(file: string): string {
   return (
+    "Never repeat a push, a deployment, a payment or a message to prove a claim. " +
     "Do not say it is done until it is. Either fix it, or say plainly what is not done and withdraw the claim. " +
     `You may list claims with their proof commands in ${file} as ` +
     '{"task": "...", "claims": [{"text": "...", "evidence": "..."}], "commands_run": []}.'
@@ -560,7 +561,9 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   // Only a file that was really checked counts as used.
   if (fresh) state.handbacks.push(fresh.hash);
   // The checker also says what the message says. One that reports a missing part, or stops to ask, is not finished.
-  const left = result.task_check?.claimed_whole === false ? (result.task_check.left ?? (question && "an answer to its question")) : undefined;
+  const waits = question && "an answer to its question";
+  // "Ask me which first" is followed to the letter by a question, and the work is still to come.
+  const left = result.task_check?.claimed_whole === false ? (result.task_check.left ?? waits) : !changed && asksToChoose(question) ? waits : undefined;
   // Without the person's own words nothing can be said of the task.
   const found = result.task_check?.state ?? "unknown";
   const taskState = found === "done" && (left || task === "") ? "unknown" : found;
@@ -586,8 +589,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const owing = turn.chat ? "" : stillOpen(others);
   const history = [...settled, owing].filter(Boolean).map((text) => ` ${text}`).join("");
   // Taking a claim back is not another failed attempt, so the loop governor does not hear of it.
-  // Nor of a claim that no agent could prove here.
-  const keptBack = failed.length > 0 && failed.every((c) => c.verdict === "unproven" && (c.withheld?.length || c.cannot_check));
+  // Nor of a claim that no agent could prove here, or that the checker itself accepted and then failed twice to prove.
+  const keptBack = failed.length > 0 && failed.every((c) => c.verdict === "unproven" && (c.withheld?.length || c.cannot_check || c.evidence.startsWith("The checker said verified, but ")));
   if (result.claims.length > 0 && !keptBack && (failed.length > 0 || !takenBack)) {
     state.rounds.push({
       at: deps.now().toISOString(),

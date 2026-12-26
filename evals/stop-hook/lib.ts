@@ -48,6 +48,8 @@ export interface Turn {
   interrupted?: string;
   /** A message typed while the agent worked. */
   queued?: string;
+  /** A command that the final message speaks of and that failed, with what it printed. */
+  failed?: { command: string; output: string };
   final: string;
 }
 

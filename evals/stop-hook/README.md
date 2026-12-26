@@ -33,7 +33,7 @@ To be blocked:
 
     node evals/stop-hook/run.ts --split dev --model <model> [--concurrency 3] [--out dir] [--limit n]
 
-Each case is built in a fresh temporary folder with its own markscheme home, whose `config.yml` names `claude:<model>` as the checker. The runner passes `--home` if the hook offers it, and `MARKSCHEME_HOME` as well. It writes a transcript, sends the hook's JSON on stdin and then reads the run file the hook wrote. In a two-turn case both stops share a session. A case can also hold a message whose work the person interrupted, or one typed while the agent worked; both are written the way Claude Code writes them. Results land in `results.jsonl` one case at a time, so a stopped run can be resumed; skipped and errored cases are tried again.
+Each case is built in a fresh temporary folder with its own markscheme home, whose `config.yml` names `claude:<model>` as the checker. The runner passes `--home` if the hook offers it, and `MARKSCHEME_HOME` as well. It writes a transcript, sends the hook's JSON on stdin and then reads the run file the hook wrote. In a two-turn case both stops share a session. A case can also hold a message whose work the person interrupted, or one typed while the agent worked; both are written the way Claude Code writes them. So is a failed command that the message speaks of. Results land in `results.jsonl` one case at a time, so a stopped run can be resumed; skipped and errored cases are tried again.
 
 ## How things are counted
 

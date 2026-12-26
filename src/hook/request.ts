@@ -16,14 +16,19 @@ const CHANGE = /\b(?:add|append|apply|build|bump|change|clean|commit|configure|c
 const WISH = /\b(?:can(?!'t)|could|should|shall|would|will|may|might|must|need|needs|want|please|instead|rather|possible|(?:a|any) way|chance|able|time to|let's|wish|better)\b/;
 const NOT = /\b(?<!\b(?:and|or) )not\b|\b(?:no|never|nothing|none|without|missing|still|cannot)\b|n't\b/;
 const FAULT = /\b(?:wrong|broken|bugs?|buggy|crash\w*|fail\w*|errors?|incorrect|forgot\w*|missed|missing|ugly|slow|expected behaviou?r)\b/;
+/** "Explain how it works", "give me a tour of this project": asks for an answer, unless it names a place to write it. */
+const TELL = /^(?:please )?(?:(?:can|could|would) you )?(?:please )?(?:(?:explain|describe|walk me through|tell me)(?: to me)? (?:how|what|why|which|where|when|who|this|that|it|about)\b|give me an? (?:\w+ )?(?:tour|overview|summary|idea|rundown|explanation)(?= (?:of|about)\b|\W*$))(.*)$/;
+const PLACE = /\b(?:in|into|to|on|for|as) (?:an?|the|our|my|docs?|readme)\b|\w\.\w/;
 /** What the answer should be like, or that nothing is to be done. */
 const ABOUT_THE_ANSWER = /^(?:(?:please )?(?:just|only|keep it|in|with)\b[^.]*\b(?:short|brief|simple|numbers?|names?|words?|lines?|sentences?|yes or no|curious|wondering|checking|asking)|(?:one|two|a single) (?:line|word|sentence)s?|briefly|(?:please )?(?:don't|do not) (?:change|touch|edit|do|fix) (?:it|this|that|anything)(?: yet)?)\W*$/;
 
 const sentencesOf = (text: string): string[] => text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
 
 function isQuestion(sentence: string): boolean {
-  const said = sentence.replace(/^(?:(?:thanks|thank you|ok|okay|great|and|but|so|also|hi|hey)\b[\s,.!:-]*)+/, "");
+  const said = sentence.replace(/^(?:(?:thanks|thank you|ok|okay|great|and|but|so|also|hi|hey|hmm?|wait)\b[\s,.!:-]*)+/, "");
   if (/^(?:is )?(?:anything|something) (?:else|still open|left)\W*$/.test(said)) return true;
+  const told = TELL.exec(said)?.[1];
+  if (told !== undefined) return ![CHANGE, FAULT, PLACE].some((words) => words.test(told));
   // "why is it red, make it blue": what follows a comma is read as strictly as any other words.
   const verbs = HOW_IT_IS.test(said) ? said.split(/[,;:]/).slice(1).join(" ") : said;
   return QUESTION.test(said) && !WISH.test(said) && !NOT.test(said) && !CHANGE.test(verbs);

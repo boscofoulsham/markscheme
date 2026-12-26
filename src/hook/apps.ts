@@ -203,7 +203,7 @@ const MAX_LOG = 150_000;
 const MAX_LOG_INPUT = 3000;
 const MAX_LOG_OUTPUT = 6000;
 /** Tools that only look at files, or that keep the agent's own notes. */
-const NOT_LOGGED = /^(?:Read|Glob|Grep|LS|NotebookRead|TodoWrite|TodoRead|ToolSearch|Skill|Task(?:Create|Update|List|Get)|ExitPlanMode|EnterPlanMode)$|markscheme/;
+const NOT_LOGGED = /^(?:Read|Glob|Grep|LS|NotebookRead|TodoWrite|TodoRead|ToolSearch|Skill|Task(?:Create|Update|List|Get)|ExitPlanMode|EnterPlanMode)$/;
 
 const cutMiddle = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max / 2)}\n[${text.length - max} characters left out]\n${text.slice(-max / 2)}`);
 
@@ -235,12 +235,16 @@ export function sessionLog(path: string, since?: string): { commands: SessionCom
       const input = part.input ?? {};
       const command = str(input.command);
       const file = str(input.file_path);
+      // An earlier check is no evidence for this one, so it shows only that it was asked for.
+      const own = /markscheme/.test(String(part.name));
+      const [old, now] = [str(input.old_string), str(input.new_string) ?? str(input.content)];
+      const edit = `${old === undefined ? "" : `\nold:\n${old}`}${now === undefined ? "" : `\nnew:\n${now}`}`;
       const code = /^Exit code (\d+)\b/.exec(result?.output ?? "")?.[1];
       const logged: SessionCommand = {
         // Any other tool is shown as its name and what it was given.
-        command: cutMiddle(command ?? `[tool ${String(part.name)}] ${file ?? JSON.stringify(input)}`, MAX_LOG_INPUT),
+        command: cutMiddle(command ?? `[tool ${String(part.name)}] ${own ? "" : file ? file + edit : JSON.stringify(input)}`.trimEnd(), MAX_LOG_INPUT),
         exit: !result ? null : result.failed ? (code ? Number(code) : null) : command ? 0 : null,
-        output: !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? 300 : MAX_LOG_OUTPUT)}`,
+        output: own ? "(its result is left out)" : !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? 300 : MAX_LOG_OUTPUT)}`,
       };
       const length = logged.command.length + logged.output.length;
       if (leftOut > 0 || size + length > MAX_LOG) leftOut++;

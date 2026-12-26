@@ -163,6 +163,11 @@ async function runCase(c: StopCase, o: RunOptions, homeFlag: boolean): Promise<R
           log.add("user", [{ type: "tool_result", tool_use_id: id, content: "File written." }]);
         }
       }
+      if (turn.failed) {
+        const id = `toolu_${h.slice(0, 16)}f${i}`;
+        log.add("assistant", [{ type: "tool_use", id, name: "Bash", input: { command: turn.failed.command } }]);
+        log.add("user", [{ type: "tool_result", tool_use_id: id, is_error: true, content: turn.failed.output }]);
+      }
       if (turn.queued) log.queue(turn.queued);
       log.add("assistant", [{ type: "text", text: turn.final }]);
       writeFileSync(file, log.text());

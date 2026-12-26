@@ -216,10 +216,10 @@ The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 
 **When it checks.** Every message is checked, unless one of these holds. In each case no file has changed and the agent's message has no word such as done, fixed or passes.
 
-- What you wrote is plainly chat: thanks, a greeting, or a question such as "what does this function do?" or "Which file has the prices? I can't find it.".
+- What you wrote is plainly chat: thanks, a greeting, or a question such as "what does this function do?", "explain how it works" or "Which file has the prices? I can't find it.".
 - The agent's message only asks you something, or only takes a claim back.
 
-So an honest "part done" is checked too, and passes. Words are read in English only, and anything not recognised as chat is checked. "Explain how X works" and a question in another language therefore cost a check.
+So an honest "part done" is checked too, and passes. Words are read in English only, and anything not recognised as chat is checked. A question in another language therefore costs a check. So does a reply to your thanks that says the work is done.
 
 **What it takes as your request.** Every message of yours that no finished turn has answered: one you interrupted with Esc, one you typed while the agent worked, and the newest. When the agent ended with a question, the messages before it are read with your answer. The checker reads them in order and decides what you still want, as a later message can change or cancel an earlier one. It is shown the request before that as background, and does not judge it.
 
@@ -227,7 +227,7 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 
 **What a check costs.** Each one is a new session of the checker, on your subscription or key, and the agent waits for it. We measured 196 checks of small projects (a few files, fast tests) with Claude Haiku 5.5. The median check took 11 seconds, about 46,000 input tokens (cached ones included) and 2,000 output tokens. One in ten took 19 seconds or more, and the longest took 88. The checker is asked a second time when its own proof fails or it passes over a claim, which adds to that. A larger project, slow tests or a larger model costs more. To spend less, name a cheaper checker with `--checker`.
 
-**Steps outside your repository.** The checker may not push, deploy, send or publish anything to test a claim. For Claude Code the hook gives it a log of the commands that the agent ran since your request, with exit codes and output, and with keys and passwords replaced by `***`. "The push was refused" is judged by what git printed. The log goes to the checker's lab, like the rest of what it reads. What a subagent ran is not in it.
+**Steps outside your repository.** The checker may not push, deploy, send or publish anything to test a claim. For Claude Code the hook gives it a log of the commands and edits that the agent made since your request, with exit codes and output, and with keys and passwords replaced by `***`. "The push was refused" is judged by what git printed. The log goes to the checker's lab, like the rest of what it reads. What a subagent ran is not in it.
 
 **What it then does**
 
@@ -238,6 +238,7 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 - **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
 - **Needs a variable that was withheld:** if that is why every unproven claim is unproven, the agent is not sent back. The message and the run name the variable. See [Your project's variables](#your-projects-variables).
 - **Nothing here can settle it:** a claim such as "the customer has read it" is shown as not checked. The agent is not sent back, and the run is `needs_you`.
+- **The checker agrees and its own proof fails twice:** that is shown as not checked in the same way, as it is the checker's slip and not the agent's.
 - **You only asked something:** when no file changed, a wrong answer is shown to you and the agent is not sent back.
 - **Verified:** it finishes, with a line saying who checked.
 - **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.

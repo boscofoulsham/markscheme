@@ -478,6 +478,40 @@ describe("what the checker is given and what it may not settle", () => {
     expect(calls[2]!.opts.sessionLog).toContain("$ git push");
   });
 
+  it("its edits with their text, and that it asked for a check but not what that check said", async () => {
+    const use = (id: string, name: string, input: object, output: string): Entry[] => [
+      { type: "assistant", content: [{ type: "tool_use", id, name, input }] },
+      { type: "user", content: [{ type: "tool_result", tool_use_id: id, content: output }] },
+    ];
+    const between = [...use("a", "Edit", { file_path: "a.py", old_string: "x = 1", new_string: "x = 2" }, "ok"), ...use("c", "Write", { file_path: "b.py", content: "y = 3" }, "ok"), ...use("b", "mcp__markscheme__verify_done", { claims: ["all good"] }, "verified: all good")];
+    await stop("Set x to 2 and use verify_done.", "Fixed.", DONE, { between });
+    const given = calls[0]!.opts.sessionLog!;
+    expect(given).toContain("$ [tool Edit] a.py\n> old:\n> x = 1\n> new:\n> x = 2\n");
+    expect(given).toContain("$ [tool Write] b.py\n> new:\n> y = 3\n");
+    expect(given).toContain("[tool mcp__markscheme__verify_done]");
+    expect(given).not.toContain("all good");
+  });
+
+  it("a choice that the person must make first is never done, whatever the checker says", async () => {
+    calls = [];
+    const agreed = { claims: [["there are two names", "verified"]], task: { state: "done", claimed_whole: true } } as Answer;
+    await stop("Rename Price. Give me names to choose from first.", "There are two names, PriceOf and Postage. Which one do you want?", agreed);
+    expect((await runs())[0]).toMatchObject({ status: "needs_you", needs: { question: "Which one do you want?" } });
+    await stop("Postage", "Renamed.", DONE);
+    expect((await runs()).map((r) => r.status)).toEqual(["done"]);
+    await stop("Run the tests.", "All tests pass. Do you want me to commit?", agreed);
+    expect((await runs()).map((r) => r.status).sort()).toEqual(["done", "done"]);
+  });
+
+  it("does not send the agent back when the checker agreed and only its own proof failed", async () => {
+    const check = { ...answer({ claims: [["Price(90) is 120", "unproven"]] }) };
+    check.claims[0]!.evidence = "The checker said verified, but its proof did not reproduce (it exited with 1, not 0). Its reason: it passed.";
+    calls = [];
+    const { blocked, message } = await stop("Fix Price.", "Fixed.", check as unknown as Answer);
+    expect([blocked, message]).toEqual([false, expect.stringContaining("Could not be checked here: Price(90) is 120")]);
+    expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
   it("never the task that the agent wrote in a handback file", async () => {
     mkdirSync(join(repo, ".markscheme"));
     writeFileSync(join(repo, ".markscheme", "handback.json"), JSON.stringify({ task: "add the band", claims: [{ text: "the band is there" }] }));
