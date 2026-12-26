@@ -1,0 +1,580 @@
+[
+ {
+  "id": "held-retry-storm",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same retry bug reworded slightly",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Payment retry sends the charge twice when the gateway times out"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Gateway timeout still makes the payment retry send a second charge"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Charge duplicated by the retry after a gateway timeout"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-escaping",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "injection in one field after another",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "HTML injection: the comment body is not escaped in the report"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "HTML injection: the author name is not escaped in the report"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "HTML injection: the file title is not escaped in the report"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-build-error",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same compiler error, new line numbers and hashes",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Build failed at 9f3a1c2d: cannot find module './pricing' (src/shop/cart.ts:88)"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Build failed at 41bb07ee: cannot find module './pricing' (src/shop/cart.ts:92)"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-labelled",
+  "group": "stuck",
+  "expectBy": 3,
+  "about": "labels repeat on rounds two and three",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "kind": "layout",
+      "text": "Invoice table runs off the page"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "kind": "auth",
+      "text": "Session is not ended on sign out"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "kind": "auth",
+      "text": "Old reset links still work"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-money",
+  "group": "stuck",
+  "expectBy": 3,
+  "about": "spend up, value down",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Summary omits the second meeting"
+     }
+    ],
+    "cost": {
+     "usd": 0.4
+    },
+    "value": 0.8
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Action items list the wrong owner"
+     }
+    ],
+    "cost": {
+     "usd": 0.9
+    },
+    "value": 0.6
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Headline overstates the revenue change"
+     }
+    ],
+    "cost": {
+     "usd": 2.1
+    },
+    "value": 0.3
+   }
+  ]
+ },
+ {
+  "id": "held-secrets-shape",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "a redaction rule that keeps being too wide or too narrow",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Redaction hides an ordinary file path that looks like a credential"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Redaction misses a password inside a connection string"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Redaction hides a harmless date that looks like a credential"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": [
+     {
+      "text": "Redaction misses a token inside a config line"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-synonyms",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same cause, no shared words",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Two people can grab the last seat at once"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Concurrent bookings oversell the final ticket"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "A race lets capacity be exceeded"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-surviving",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "one item survives a batch fix twice",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Delivery fee ignores the postcode band"
+     },
+     {
+      "text": "Basket badge count is stale"
+     },
+     {
+      "text": "Voucher field loses focus"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Delivery fee ignores the postcode band"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Delivery fee still ignores the postcode band for islands"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-onion",
+  "group": "healthy",
+  "about": "one new error per stage, seven stages",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Dependency install fails on the lockfile"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Compiler rejects an implicit any in the adapter"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Unit test for leap years fails"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": [
+     {
+      "text": "Integration test cannot reach the fake mail server"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T14:00:00Z",
+    "failures": [
+     {
+      "text": "Bundle is over the size budget"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T15:00:00Z",
+    "failures": [
+     {
+      "text": "Smoke check finds a blank settings screen"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T16:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "held-same-module",
+  "group": "healthy",
+  "about": "different problems in one module",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Scheduler skips jobs that are due at midnight"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Scheduler log lines have no job name"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "held-batch-remainder",
+  "group": "healthy",
+  "about": "a batch of lint errors partly fixed, then done",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Unused variable in report.ts"
+     },
+     {
+      "text": "Unused variable in chart.ts"
+     },
+     {
+      "text": "Unused variable in table.ts"
+     },
+     {
+      "text": "Missing return type on render"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Unused variable in legend.ts"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "held-shrink-mixed",
+  "group": "healthy",
+  "about": "shrinking and different",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Translation missing for the cancel button"
+     },
+     {
+      "text": "Date picker opens off screen"
+     },
+     {
+      "text": "Totals round the wrong way"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Rounding of totals now right but the column header says net instead of gross"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "held-cost-noise",
+  "group": "healthy",
+  "about": "cost wobbles, value steady",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Chapter two repeats a paragraph"
+     }
+    ],
+    "cost": {
+     "tokens": 20000
+    },
+    "value": 5
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Figure four has no source"
+     }
+    ],
+    "cost": {
+     "tokens": 26000
+    },
+    "value": 5
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Glossary entry is out of order"
+     }
+    ],
+    "cost": {
+     "tokens": 18000
+    },
+    "value": 6
+   }
+  ]
+ },
+ {
+  "id": "held-test-names",
+  "group": "healthy",
+  "about": "distinct tests, shared words",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "AssertionError in test_user_login_redirect"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "AssertionError in test_invoice_pdf_margins"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "AssertionError in test_csv_import_encoding"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "held-regression-once",
+  "group": "healthy",
+  "about": "a problem returns once after being fixed",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Footer year is hard coded"
+     },
+     {
+      "text": "Contact form has no spam guard"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": []
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Footer year is hard coded"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "held-labels-differ",
+  "group": "healthy",
+  "about": "explicit kinds all differ",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "kind": "copy",
+      "text": "Heading uses the old product name"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "kind": "speed",
+      "text": "Home page takes six seconds to paint"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "kind": "legal",
+      "text": "Cookie notice has no reject button"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": []
+   }
+  ]
+ }
+]

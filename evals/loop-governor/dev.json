@@ -1,0 +1,628 @@
+[
+ {
+  "id": "dev-null-check",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same null error in a different file each time",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Missing null check on customer record in src/orders/total.ts line 41"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Missing null check on customer record in src/orders/invoice.ts line 12"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Missing null check for the customer record when refunding"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-flaky-test",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "one test keeps failing with different numbers",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "test_booking_overlap fails: expected 2 slots got 3"
+     },
+     {
+      "text": "lint: unused import in calendar module"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "test_booking_overlap fails: expected 2 slots got 4"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "test_booking_overlap still fails: expected 2 slots got 3"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-labelled-kind",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "reviewer labels the kind, wording differs completely",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "kind": "timezone",
+      "text": "Reminder goes out an hour late in Lisbon"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "kind": "timezone",
+      "text": "Daily digest counts yesterday's rows twice after the clocks change"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-whack-a-mole",
+  "group": "stuck",
+  "expectBy": 5,
+  "about": "two kinds alternate",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "CSV export drops the final row of the ledger"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "CSV export writes a duplicate header row"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "CSV export drops the final row of the ledger"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": [
+     {
+      "text": "CSV export writes a duplicate header row"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T14:00:00Z",
+    "failures": [
+     {
+      "text": "CSV export drops the final row of the ledger"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-cost-up-value-down",
+  "group": "stuck",
+  "expectBy": 3,
+  "about": "cost rises while value falls, failures all differ",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Sidebar overlaps the footer on narrow screens"
+     }
+    ],
+    "cost": {
+     "tokens": 40000
+    },
+    "value": 8
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Keyboard focus is lost after closing the dialog"
+     }
+    ],
+    "cost": {
+     "tokens": 70000
+    },
+    "value": 5
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Dark theme leaves the chart labels invisible"
+     }
+    ],
+    "cost": {
+     "tokens": 120000
+    },
+    "value": 2
+   }
+  ]
+ },
+ {
+  "id": "dev-claim-repeat",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same refuted claim",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "all tests pass"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "all tests pass"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "all tests pass"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-paraphrase",
+  "group": "stuck",
+  "expectBy": 2,
+  "about": "same cause described in different words, no label",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "The importer crashes when the upload has no lines in it"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "An empty file makes the parser throw"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Zero-length input still blows up the reader"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-new-bug-each-time",
+  "group": "stuck",
+  "expectBy": 6,
+  "about": "every round finds a new unrelated problem and the count never falls",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Login form accepts a blank password"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Search results are sorted oldest first"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Profile photo upload rejects PNG images"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": [
+     {
+      "text": "Currency symbol is missing from receipts"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T14:00:00Z",
+    "failures": [
+     {
+      "text": "Pagination skips the second page"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T15:00:00Z",
+    "failures": [
+     {
+      "text": "Webhook retries never back off"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T16:00:00Z",
+    "failures": [
+     {
+      "text": "Archive button deletes the record"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dev-shrinking-distinct",
+  "group": "healthy",
+  "about": "failures fall and differ",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Signup form accepts a blank email"
+     },
+     {
+      "text": "Price column is not aligned"
+     },
+     {
+      "text": "test_discount_rounding fails"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Signup error message is not announced to screen readers"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-pipeline-stages",
+  "group": "healthy",
+  "about": "a different stage fails each time, then done",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Type error: Property total does not exist on Basket"
+     },
+     {
+      "text": "Type error: Property tax does not exist on Basket"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "test_checkout_flow fails: expected status 200 got 500"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "eslint: prefer-const in src/basket.ts"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-worklist",
+  "group": "healthy",
+  "about": "a batch of findings worked off, all different",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Heading levels skip from one to three"
+     },
+     {
+      "text": "Button has no accessible name"
+     },
+     {
+      "text": "Contrast too low on the banner"
+     },
+     {
+      "text": "Table lacks a caption"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Contrast too low on the banner"
+     },
+     {
+      "text": "Video has no transcript"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-two-tests-same-shape",
+  "group": "healthy",
+  "about": "different tests, same boilerplate wording",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "test_parse_date fails: expected 3 got 4"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "test_export_csv fails: expected 1 got 0"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-value-rising",
+  "group": "healthy",
+  "about": "cost rises but value rises too",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Onboarding copy does not mention the free tier"
+     }
+    ],
+    "cost": {
+     "tokens": 30000
+    },
+    "value": 3
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Screenshot in step two is out of date"
+     }
+    ],
+    "cost": {
+     "tokens": 50000
+    },
+    "value": 6
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Link to the help centre returns 404"
+     }
+    ],
+    "cost": {
+     "tokens": 90000
+    },
+    "value": 9
+   }
+  ]
+ },
+ {
+  "id": "dev-converged-first",
+  "group": "healthy",
+  "about": "one round, done",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-quoted-fields",
+  "group": "healthy",
+  "about": "different missing things",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Schema rejects the payload: missing field 'email'"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Retry queue grows without limit when the broker is down"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": []
+   }
+  ]
+ },
+ {
+  "id": "dev-long-healthy",
+  "group": "healthy",
+  "about": "seven rounds with a steadily shorter list",
+  "rounds": [
+   {
+    "at": "2026-03-01T10:00:00Z",
+    "failures": [
+     {
+      "text": "Map pins overlap"
+     },
+     {
+      "text": "Zoom resets on refresh"
+     },
+     {
+      "text": "Legend hides the scale"
+     },
+     {
+      "text": "Search ignores accents"
+     },
+     {
+      "text": "Offline tiles missing"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T11:00:00Z",
+    "failures": [
+     {
+      "text": "Cluster count is stale"
+     },
+     {
+      "text": "Popup clips at the edge"
+     },
+     {
+      "text": "Route line drawn under water"
+     },
+     {
+      "text": "Compass spins"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T12:00:00Z",
+    "failures": [
+     {
+      "text": "Gesture conflicts with the browser back swipe"
+     },
+     {
+      "text": "Print view is blank"
+     },
+     {
+      "text": "Marker colour unreadable"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T13:00:00Z",
+    "failures": [
+     {
+      "text": "Share link loses the viewport"
+     },
+     {
+      "text": "Distance shown in the wrong unit"
+     },
+     {
+      "text": "Attribution covered"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T14:00:00Z",
+    "failures": [
+     {
+      "text": "Loading spinner never hides"
+     },
+     {
+      "text": "Retina icons blurry"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T15:00:00Z",
+    "failures": [
+     {
+      "text": "Favourites not restored"
+     }
+    ]
+   },
+   {
+    "at": "2026-03-01T16:00:00Z",
+    "failures": []
+   }
+  ]
+ }
+]
