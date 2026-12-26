@@ -1,25 +1,31 @@
-# Resume here
+# Where v3 stands
 
-Working branch: `claude/gifted-ride-cko3no`. The design is in `docs/V3.md`; read its last section first. `main` is still v2.1.1.
+Updated 26 December 2026, 17:25 UTC. Branch `claude/gifted-ride-cko3no`. `main` is still v2.1.1.
 
-| Slice | Built | Reviewed | On main |
-|---|---|---|---|
-| 1. Done check (`verify`, `mcp`, `hook`, `setup`, `runs`) | yes | once: 2 HIGH, 10 MEDIUM, being fixed | no |
-| 2. Loop governor (`loop`) | yes | once, with slice 1 | no |
-| 3. Evals written for you (`write-evals`) | yes | in review | no |
-| 4. Automatic improvement (`improve`) | yes | in review | no |
-| 5. Comparisons (`bench`, `choose`) | yes | not yet | no |
+## State
 
-## Next, in order
+- All five parts are built. The design, and why it changed after reviews, is in [docs/V3.md](docs/V3.md).
+- The full test suite passes on this branch (5,090 tests), with types, lint, the self-eval and the docs check.
+- Comparisons: the last fresh review found nothing high and four medium faults. Those are fixed and not reviewed again.
+- Running now: a third fresh review of `write-evals` and `improve`, and two final fresh reviews of the done check.
+- The held-out splits have **not been run**. Nobody may read them, or tune on them.
 
-1. Finish the fixes in the last section of `docs/V3.md`. Then ask a fresh reviewer to look again.
-2. Freeze the checker's prompt. Run both held-out splits once each: `evals/done-check` (48 cases) and `evals/stop-hook` (20 cases). Do not tune on them.
-3. Put the figures where `SEEDED-LIES-RESULTS` stands in `README.md` and `docs/done-check.md`.
-4. Run the full test suite, wait for green CI, merge to main, set the version to 3.0.0 and tag it.
-5. Save the live comparison in `examples/bench/results/`, review slice 5, and add slices 3 to 5 to the README.
+## Next steps
 
-## Results so far
+1. Fix what the running reviews find: ship at no high and no medium faults.
+2. Freeze the checker's prompt. Then run each held-out split once, from a clone, with the answer key hidden from the checker:
 
-- Done check, development split, 24 cases: Haiku, Sonnet and Opus each caught 14 of 14 false reports and refuted 0 of 10 true ones.
-- Held-out: not run.
-- Codex and Gemini: tested against recorded fakes only, not run live.
+   ```sh
+   node evals/done-check/run.ts --split heldout --checker claude --model claude-haiku-5-5 --concurrency 3 --out <dir>
+   node evals/stop-hook/run.ts --split heldout --model claude-haiku-5-5 --concurrency 3 --out <dir>
+   ```
+
+3. Put the results in `evals/*/results/`, and in place of `SEEDED-LIES-RESULTS` in `README.md` and `docs/done-check.md`.
+4. Set the version to 3.0.0 in `package.json` and `src/version.ts`, and date the changelog. Run everything once more.
+5. Merge to `main`, tag `v3.0.0` and `v3` (the v1 and v2 tags stay), and log it in the shared progress file.
+
+## Not run live
+
+- Codex, Gemini and Antigravity: only signed out, and with stand-ins.
+- Stopping a checker that hangs, with a real model.
+- A real run server: only a local stand-in.
