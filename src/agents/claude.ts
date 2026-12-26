@@ -7,10 +7,14 @@
 // Claude Code session). "read" is held to the working folder: Read, Grep and Glob outside it are refused, by an absolute
 // path, by ".." or through a symbolic link (checked live, version 2.1.358). "run" and "write" have a shell, which can
 // read and write anywhere the user can, so cwd must be disposable and a copy is not a sandbox.
+//
+// A done check gives a shellGuard. Claude Code starts every shell command with it (CLAUDE_CODE_SHELL_PREFIX, checked
+// live, version 2.1.358), and the plainest pushes and publishes are denied by name as well.
 
 import { parseAnswer, validate } from "./answer.ts";
 import { askSignIn, clip, failure, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
 import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
+import { NOT_FROM_A_CHECK } from "./outside.ts";
 import { labProgram } from "./program.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn, ToolLevel } from "./types.ts";
 import { CLAUDE_BIN_VARIABLE } from "./variables.ts";
@@ -81,6 +85,7 @@ export function claudeArgs(req: AgentRequest): string[] {
     "--tools", tools,
   ];
   if (tools) args.push("--allowedTools", allowedTools(req.tools));
+  if (req.shellGuard && tools.includes("Bash")) args.push("--disallowedTools", NOT_FROM_A_CHECK.map((start) => `Bash(${start}:*)`).join(","));
   if (req.schema) args.push("--json-schema", JSON.stringify(req.schema));
   if (req.model) args.push("--model", req.model);
   if (req.effort) args.push("--effort", req.effort);
@@ -161,7 +166,7 @@ export function createClaudeAdapter(env: Env, avoid: readonly string[] = []): Ag
     return withCall(NAME, program, env, req, async (call) => {
       const refused = refusal(await signIn());
       if (refused) return refused;
-      const ran = await spawnCall(call, claudeArgs(req), { env: claudeEnvironment(env, req.effort), stdin: req.prompt });
+      const ran = await spawnCall(call, claudeArgs(req), { env: { ...claudeEnvironment(env, req.effort), ...(req.shellGuard ? { CLAUDE_CODE_SHELL_PREFIX: req.shellGuard } : {}) }, stdin: req.prompt });
       if ("result" in ran) return ran.result;
       const { code, stdout, stderr } = ran.exit;
       const ms = Date.now() - call.started;

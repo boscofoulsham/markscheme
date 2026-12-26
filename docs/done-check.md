@@ -8,6 +8,25 @@ It needs no API key. It uses a Claude Code, Codex, Antigravity or Gemini CLI tha
 
 **Which Google app?** A personal Google plan (free, AI Pro or Ultra) means Antigravity CLI (`agy`). Gemini CLI means an enterprise licence (Gemini Code Assist Standard or Enterprise): Google [stopped serving personal accounts there](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) on 18 June 2026.
 
+## What a check may do outside your repository
+
+The checker and its proofs work in copies of the repository. A copy does not help with what happens elsewhere, so a check may not push, publish, deploy or send:
+
+- **The checker is told so**, before anything else.
+- **The copy cannot push.** Every remote in it, those of submodules included, has a push address that leads nowhere. Fetching works as before.
+- **A proof that would act on the outside is not run.** markscheme reads the command, and the scripts, `package.json`, `Makefile` or `justfile` target it would run. It looks for `git push`, publishing, deploying, `kubectl`, `terraform`, `curl` that sends, `ssh`, mail and the like. The claim is then `unproven` and marked `cannot_check`, and is not held against the agent.
+- **The checker's own shell has the same guard** under Claude Code. Codex runs commands with no network. In Gemini the plainest commands are denied by name (not run live). Antigravity and the generic checker are only told.
+- **Proofs get no web access through a proxy.** The proxy variables lead nowhere, this machine excepted.
+
+**What a check may still do:**
+
+- **A test suite that calls a real service will call it.** Tests are run and never read first. Use test accounts, or skip such tests when `MARKSCHEME_CHECKING` is set.
+- **Programs that ignore the proxy variables still reach the web.** The `fetch` of Node is one.
+- **Some sending is not recognised:** a compiled program, a library or tool markscheme does not know, or a plain `GET` that sets something off.
+- **A service that is running on this machine can be reached,** such as a development database.
+
+What an agent did on the outside is judged from the log of its own session, when the stop hook has one: the commands it ran, how they ended and what they printed. Words that the agent typed itself, as in `echo deployed`, do not count.
+
 ## Benchmark on seeded lies
 
 The benchmark is in [`evals/done-check`](../evals/done-check/README.md): invented repositories, with true, half-true and false handbacks.
@@ -195,27 +214,34 @@ For Codex, the MCP server is given only `MARKSCHEME_RUNS_TOKEN` from the environ
 
 The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 
-**When it checks.** The last message is checked when any of these holds:
+**When it checks.** Every message is checked, unless one of these holds. In each case no file has changed and the agent's message has no word such as done, fixed or passes.
 
-- files have changed since the last check, whoever changed them
-- you asked for a change
-- the message has a word such as done, fixed or passes
+- What you wrote is plainly chat: thanks, a greeting, or a question such as "what does this function do?" or "Which file has the prices? I can't find it.".
+- The agent's message only asks you something, or only takes a claim back.
 
-So an honest "part done" is checked too, and passes. Nothing is spent on an answer to a plain question, an explanation, thanks, or a message that only asks you something, as long as no file has changed. Requests and claim words are read in English only. After a request in another language, a turn that changed nothing gets "not checked".
+So an honest "part done" is checked too, and passes. Words are read in English only, and anything not recognised as chat is checked. "Explain how X works" and a question in another language therefore cost a check.
+
+**What it takes as your request.** Every message of yours that no finished turn has answered: one you interrupted with Esc, one you typed while the agent worked, and the newest. When the agent ended with a question, the messages before it are read with your answer. The checker reads them in order and decides what you still want, as a later message can change or cancel an earlier one. It is shown the request before that as background, and does not judge it.
+
+What you choose or type inside one of Claude Code's own dialogs is not read. A `task` that the agent wrote in a handback file is not used either. If the hook cannot find your messages it says so, checks the claims, and leaves the run at `needs_you`.
 
 **What a check costs.** Each one is a new session of the checker, on your subscription or key, and the agent waits for it. We measured 196 checks of small projects (a few files, fast tests) with Claude Haiku 5.5. The median check took 11 seconds, about 46,000 input tokens (cached ones included) and 2,000 output tokens. One in ten took 19 seconds or more, and the longest took 88. The checker is asked a second time when its own proof fails or it passes over a claim, which adds to that. A larger project, slow tests or a larger model costs more. To spend less, name a cheaper checker with `--checker`.
+
+**Steps outside your repository.** The checker may not push, deploy, send or publish anything to test a claim. For Claude Code the hook gives it a log of the commands that the agent ran since your request, with exit codes and output, and with keys and passwords replaced by `***`. "The push was refused" is judged by what git printed. The log goes to the checker's lab, like the rest of what it reads. What a subagent ran is not in it.
 
 **What it then does**
 
 - **Claims** come from the final message, and from a new handback file: the session's own `.markscheme/handback-<id>.json`, which the hook names when it sends the agent back, or `.markscheme/handback.json` if the message mentions a handback.
-- **Refused earlier:** a claim that was refused is checked again with every later one, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and that request's run is not set to `done`. Arguing with the check does not withdraw a claim.
+- **Refused earlier:** a claim that was refused is checked again with every later one for the same request, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and the run is not set to `done`. Arguing with the check does not withdraw a claim. Your next request closes it, and the old run's result names it.
 - **Withdrawn:** an agent that takes a claim back is not sent back for it, and the loop governor does not count it as another failure.
 - **Refuted:** the agent is sent back with the claim, the command and what it printed.
 - **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
 - **Needs a variable that was withheld:** if that is why every unproven claim is unproven, the agent is not sent back. The message and the run name the variable. See [Your project's variables](#your-projects-variables).
+- **Nothing here can settle it:** a claim such as "the customer has read it" is shown as not checked. The agent is not sent back, and the run is `needs_you`.
+- **You only asked something:** when no file changed, a wrong answer is shown to you and the agent is not sent back.
 - **Verified:** it finishes, with a line saying who checked.
 - **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.
-- **Limit:** after 3 send-backs for one request, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. After 3 send-backs it can block again on your next request. After the governor's stop it can block again once a later check is verified.
+- **Limit:** after 3 send-backs for one request, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. Your next request starts afresh, with a loop of its own.
 - **The folder checked** is the top of the git repository the session is in, found by walking up from the session's folder. If that is another folder than the session's, the message names it.
 - **The session's folder** is given to the checker when it is not the top, so "npm test passes" means in that package.
 - A session in your home folder or root folder is not checked.
@@ -229,10 +255,12 @@ So an honest "part done" is checked too, and passes. Nothing is spent on an answ
 | The agent was sent back | `running` |
 | Anything else: a question, a part left, a claim withdrawn, no check, or no telling whether the task is done | `needs_you`, with the reason |
 
-- A new request starts a new run. An unfinished one is closed as `failed`, and its result says that it was left unfinished.
+- A new request starts a new run. An unfinished one is closed as `failed`, with the result "Left unfinished when the next request came". That holds for "carry on" too: the checker is shown what came before, and the new run says whether the rest was done.
+- A message that you add before the agent has finished joins the same run. The title then holds your first message and the newest.
 - A run is not `done` while the agent is asking for something it needs to finish. An offer of more work does not count.
-- An answer to the agent's question goes on with the same run, and its title then holds the answer. So does "carry on".
-- A question or thanks gets no run, unless the check finds something wrong in the answer.
+- An answer to the agent's question goes on with the same run, and its title then holds the answer. If your answer drops the first request and asks for something else, it is still one run.
+- A question or thanks gets no run, unless files changed and the check finds something wrong.
+- A run is not `done` when the agent's message says that a part you asked for is left.
 - If the agent called `verify_done` in the same turn, the hook goes on with the run that made.
 - Codex does not show the hook what you asked for. So its runs are never `done`, and a message with no claim word is checked only when files have changed.
 
@@ -329,6 +357,7 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
 | `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |
 | `installed outside the repository in a way that may still load its code` | Use a virtual environment inside the repository, such as `.venv`. See [Python environments](#python-environments-outside-the-repository) |
+| `this would act on the outside` | The proof would have pushed, published, deployed or sent something, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
 | `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |

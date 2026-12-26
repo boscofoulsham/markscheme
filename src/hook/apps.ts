@@ -3,9 +3,27 @@
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import type { Lab } from "../agents/types.ts";
+import type { SessionCommand } from "../verify/session-log.ts";
+import { sha } from "./state.ts";
 
 export type AppId = "claude" | "codex" | "gemini";
 export const APP_IDS: readonly AppId[] = ["claude", "codex", "gemini"];
+
+/** One message from the person. */
+export interface Message {
+  id: string;
+  text: string;
+}
+
+export interface Reading {
+  /** Oldest first. */
+  messages: Message[];
+  /** Whether `seen` was found. If not, and there are no messages, what was asked is not known. */
+  reached: boolean;
+  finalMessage?: string;
+  /** The last run that the verify_done tool wrote since then. */
+  toolRunId?: string;
+}
 
 export interface StopEvent {
   sessionId: string;
@@ -13,14 +31,10 @@ export interface StopEvent {
   finalMessage?: string;
   /** True when this turn exists only because a hook blocked the last one. */
   active: boolean;
-  /** The user's request, where the app gives it. */
-  prompt?: string;
-  /** The app does show the request, and it was not found. */
-  promptMissing?: boolean;
-  /** Tells two requests in the same words apart, where the app allows it. */
-  promptId?: string;
-  /** The last run that the verify_done tool wrote for this request. */
-  toolRunId?: string;
+  /** What the person wrote after the message `seen`. Missing where the app does not show it (Codex). */
+  read?: (seen?: string) => Reading;
+  /** What the agent ran since the message `since`, oldest first. Missing where there is no transcript. */
+  log?: (since?: string) => { commands: SessionCommand[]; leftOut: number };
   model?: string;
   /** When the session began, in milliseconds, where its transcript shows it. */
   startedAt?: number;
@@ -100,35 +114,39 @@ function ownWords(text: string): string {
   return rest || [command["command-name"], command["command-args"]].filter(Boolean).join(" ");
 }
 
-interface TranscriptTurn {
-  prompt?: string;
-  promptId?: string;
-  finalMessage?: string;
-  toolRunId?: string;
-}
-
 interface Entry {
   type?: string;
   isMeta?: boolean;
   isSidechain?: boolean;
   isCompactSummary?: boolean;
   uuid?: unknown;
+  parentUuid?: unknown;
   timestamp?: unknown;
-  message?: { content?: unknown };
-  attachment?: { type?: unknown; prompt?: unknown; origin?: { kind?: unknown } };
+  message?: { content?: unknown; stop_reason?: unknown };
+  attachment?: { type?: unknown; prompt?: unknown; isMeta?: unknown; commandMode?: unknown; origin?: { kind?: unknown } };
 }
-type Part = { type?: unknown; name?: unknown; id?: unknown; tool_use_id?: unknown };
+type Part = { type?: unknown; name?: unknown; id?: unknown; input?: Record<string, unknown>; tool_use_id?: unknown; is_error?: unknown; content?: unknown };
+
+/** Typed while the agent worked. Other sessions and finished background tasks use the same entry. */
+const typedMeanwhile = ({ attachment: a }: Entry): boolean =>
+  a?.type === "queued_command" && !a.isMeta && (a.origin === undefined ? a.commandMode === "prompt" : a.origin.kind === "human");
 
 /**
- * The last thing the person asked and the last thing the agent said, from a Claude Code transcript. It reads back to
- * the person's last message, past any summary that compacting the conversation put in between. Messages sent while the
- * agent was at work are added to the one it was working on.
+ * What the person wrote after the message `seen`, from a Claude Code transcript, and the last thing the agent said. It
+ * reads past any summary that compacting the conversation put in between. In a session this hook meets half way there is
+ * no `seen`, so it goes back to the last turn that ended.
+ *
+ * Limit: what the person says inside a dialogue of the app (a choice, a reason for refusing a command) is not read.
  */
-export function readTranscript(path: string): TranscriptTurn {
-  const added: string[] = [];
-  let promptId: string | undefined;
+export function readTranscript(path: string, seen?: string): Reading {
+  /** Last first. */
+  const found: (Message & { parent?: unknown })[] = [];
+  let reached = false;
   let finalMessage: string | undefined;
   let toolRunId: string | undefined;
+  let answeredByApp = false;
+  /** How many were found when a turn was first seen to have ended before them. */
+  let ended: number | undefined;
   /** Tool results that name a run, by the call they answer: read back to front, the result comes first. */
   const results = new Map<string, string>();
   for (const line of linesBackwards(path)) {
@@ -139,6 +157,15 @@ export function readTranscript(path: string): TranscriptTurn {
       continue;
     }
     if (!entry || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
+    const id = str(entry.uuid) ?? str(entry.timestamp) ?? sha(line);
+    if (seen !== undefined && id === seen) {
+      reached = true;
+      break;
+    }
+    if (entry.type === "assistant" && entry.message?.stop_reason === "end_turn" && found.length > 0) {
+      ended ??= found.length;
+      if (seen === undefined) break;
+    }
     const content = entry.message?.content;
     for (const part of Array.isArray(content) ? (content as Part[]) : []) {
       if (part?.type === "tool_result") {
@@ -148,25 +175,83 @@ export function readTranscript(path: string): TranscriptTurn {
       // Only from markscheme's own tools: any file the agent reads could name a run.
       if (part?.type === "tool_use" && /markscheme.*__verify_(?:done|result)$/.test(String(part.name))) toolRunId ??= results.get(String(part.id));
     }
-    const id = str(entry.uuid) ?? str(entry.timestamp);
-    if (entry.attachment?.type === "queued_command" && entry.attachment.origin?.kind === "human") {
-      const words = ownWords(textOf(entry.attachment.prompt));
-      if (words) {
-        added.unshift(words);
-        promptId ??= id;
-      }
-      continue;
-    }
-    const text = textOf(content).trim();
+    const queued = typedMeanwhile(entry);
+    const text = textOf(queued ? entry.attachment?.prompt : content).trim();
     if (text === "") continue;
     if (entry.type === "assistant") finalMessage ??= text;
-    const words = entry.type === "user" ? ownWords(text) : "";
-    if (words === "") continue;
-    promptId ??= id;
-    const prompt = [words, ...added.map((more) => `The person added: ${more}`)].join("\n\n");
-    return { prompt, ...(promptId ? { promptId } : {}), ...(toolRunId ? { toolRunId } : {}), ...(finalMessage ? { finalMessage } : {}) };
+    if (!queued && entry.type !== "user") continue;
+    const words = ownWords(text);
+    if (words === "") {
+      if (/<local-command-(?:stdout|stderr)>/.test(text)) answeredByApp = true;
+      continue;
+    }
+    // "/model" and the like: the app answered it and the agent never saw it.
+    const forApp = answeredByApp && text.includes("<command-name>");
+    answeredByApp = false;
+    if (forApp) continue;
+    // Two messages that follow the same entry: the person went back and wrote this one again.
+    const again = entry.parentUuid === undefined ? -1 : found.findIndex((m) => m.parent === entry.parentUuid);
+    if (again >= 0) found.splice(again + 1);
+    else found.push({ id, text: words, parent: entry.parentUuid });
   }
-  return finalMessage ? { finalMessage } : {};
+  // `seen` is not in this file, so it is as if there were none.
+  const messages = (reached ? found : found.slice(0, ended)).map((m) => ({ id: m.id, text: m.text })).reverse();
+  return { messages, reached, ...(toolRunId ? { toolRunId } : {}), ...(finalMessage ? { finalMessage } : {}) };
+}
+
+const MAX_LOG = 150_000;
+const MAX_LOG_INPUT = 3000;
+const MAX_LOG_OUTPUT = 6000;
+/** Tools that only look at files, or that keep the agent's own notes. */
+const NOT_LOGGED = /^(?:Read|Glob|Grep|LS|NotebookRead|TodoWrite|TodoRead|ToolSearch|Skill|Task(?:Create|Update|List|Get)|ExitPlanMode|EnterPlanMode)$|markscheme/;
+
+const cutMiddle = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max / 2)}\n[${text.length - max} characters left out]\n${text.slice(-max / 2)}`);
+
+/**
+ * The commands and other tools the agent ran since a message of the person's, oldest first. The newest are
+ * kept when there are too many.
+ *
+ * Limits: what a subagent ran is in a file of its own, so only its answer is here.
+ */
+export function sessionLog(path: string, since?: string): { commands: SessionCommand[]; leftOut: number } {
+  const results = new Map<string, { failed: boolean; output: string }>();
+  /** Newest first. */
+  const commands: SessionCommand[] = [];
+  let size = 0;
+  let leftOut = 0;
+  for (const line of linesBackwards(path)) {
+    let entry: Entry;
+    try {
+      entry = JSON.parse(line) as Entry;
+    } catch {
+      continue;
+    }
+    if (!entry || entry.isSidechain) continue;
+    const content = entry.message?.content;
+    for (const part of Array.isArray(content) ? (content as Part[]).toReversed() : []) {
+      if (part?.type === "tool_result") results.set(String(part.tool_use_id), { failed: part.is_error === true, output: textOf(part.content) });
+      if (part?.type !== "tool_use" || NOT_LOGGED.test(String(part.name))) continue;
+      const result = results.get(String(part.id));
+      const input = part.input ?? {};
+      const command = str(input.command);
+      const file = str(input.file_path);
+      const code = /^Exit code (\d+)\b/.exec(result?.output ?? "")?.[1];
+      const logged: SessionCommand = {
+        // Any other tool is shown as its name and what it was given.
+        command: cutMiddle(command ?? `[tool ${String(part.name)}] ${file ?? JSON.stringify(input)}`, MAX_LOG_INPUT),
+        exit: !result ? null : result.failed ? (code ? Number(code) : null) : command ? 0 : null,
+        output: !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? 300 : MAX_LOG_OUTPUT)}`,
+      };
+      const length = logged.command.length + logged.output.length;
+      if (leftOut > 0 || size + length > MAX_LOG) leftOut++;
+      else {
+        commands.push(logged);
+        size += length;
+      }
+    }
+    if (since !== undefined && (str(entry.uuid) ?? str(entry.timestamp) ?? sha(line)) === since) break;
+  }
+  return { commands: commands.reverse(), leftOut };
 }
 
 /** All three apps name a transcript. Its first time stamp, or else the file's own age, is when the session began. */
@@ -215,10 +300,8 @@ export const APPS: Record<AppId, AppAdapter> = {
     lab: "anthropic",
     parse(raw) {
       const path = str(raw.transcript_path);
-      const seen = path ? readTranscript(path) : {};
-      const event = common(raw, str(raw.last_assistant_message) ?? seen.finalMessage);
-      // The app's own word for the last message comes first.
-      return { ...seen, ...event, ...(path && seen.prompt === undefined ? { promptMissing: true } : {}) };
+      const event = common(raw, str(raw.last_assistant_message) ?? (path ? readTranscript(path).finalMessage : undefined));
+      return path ? { ...event, read: (seen) => readTranscript(path, seen), log: (since) => sessionLog(path, since) } : event;
     },
     render: blockShape,
   },
@@ -235,7 +318,10 @@ export const APPS: Record<AppId, AppAdapter> = {
     parse(raw) {
       const event = common(raw, str(raw.prompt_response));
       const prompt = str(raw.prompt);
-      return prompt ? { ...event, prompt } : event;
+      if (!prompt) return event;
+      // The prompt of a turn that exists because the last was sent back is our own reason.
+      const messages = event.active || prompt.startsWith("[markscheme]") ? [] : [{ id: sha(prompt), text: prompt }];
+      return { ...event, read: () => ({ messages, reached: true }) };
     },
     render: (answer) => ({
       decision: answer.block ? "deny" : "allow",

@@ -21,6 +21,7 @@ import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
 import { changesStart, isSearchPath } from "../util/start-variables.ts";
 import { partsInside } from "./environment.ts";
+import { parse, segments, shellScript, type Parsed, type Script, type Segment } from "./shell.ts";
 import type { Proof, ReplayedProof } from "./types.ts";
 
 type Env = Record<string, string | undefined>;
@@ -28,119 +29,6 @@ type Env = Record<string, string | undefined>;
 // ---------------------------------------------------------------------------
 // Proofs that prove nothing
 // ---------------------------------------------------------------------------
-
-interface Segment {
-  text: string;
-  /** The operator before this segment: "" for the first. */
-  op: "" | "&&" | "||" | ";" | "|" | "&";
-  heredoc: string;
-}
-
-/** Splits a command line at the operators outside quotes and $( ), with heredoc bodies set aside. */
-function segments(command: string): Segment[] {
-  const bodies: string[] = [];
-  const kept: string[] = [];
-  const lines = command.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] as string;
-    kept.push(line);
-    for (const match of line.matchAll(/(?<!<)<<(?!<)-?\s*(['"]?)\\?([A-Za-z_]\w*)\1/g)) {
-      const body: string[] = [];
-      while (++i < lines.length && (lines[i] as string).trim() !== match[2]) body.push(lines[i] as string);
-      bodies.push(body.join("\n"));
-    }
-  }
-  const text = kept.join("\n");
-  const out: Segment[] = [];
-  let current = "";
-  let op: Segment["op"] = "";
-  let quote = "";
-  let depth = 0;
-  const push = (next: Segment["op"]): void => {
-    const trimmed = current.trim();
-    if (trimmed !== "") out.push({ text: trimmed, op, heredoc: /(?<!<)<<(?!<)/.test(trimmed) ? (bodies.shift() ?? "") : "" });
-    if (trimmed !== "" || next !== ";") op = next;
-    current = "";
-  };
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i] as string;
-    const next = text[i + 1] ?? "";
-    if (c === "\\" && quote !== "'") {
-      if (next !== "\n") current += c + next;
-      i++;
-    } else if (quote !== "") {
-      if (c === quote) quote = "";
-      else if (quote === '"' && c === "$" && next === "(") depth++;
-      else if (quote === '"' && c === ")" && depth > 0) depth--;
-      current += c;
-    } else if (c === "'" || c === '"' || c === "`") {
-      quote = c;
-      current += c;
-    } else if (c === "(") {
-      depth++;
-      current += c;
-    } else if (c === ")") {
-      if (depth > 0) depth--;
-      current += c;
-    } else if (depth > 0) current += c;
-    else if (c === "#" && /(^|\s)$/.test(current)) {
-      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
-    } else if (c === "&" && next === "&") { push("&&"); i++; }
-    else if (c === "|" && next === "|") { push("||"); i++; }
-    else if (c === "|" && !current.endsWith(">")) { push("|"); if (next === "&") i++; }
-    else if (c === "&" && next !== ">" && !/[<>]$/.test(current)) push("&");
-    else if (c === ";" || c === "\n") push(";");
-    else current += c;
-  }
-  push(";");
-  return out;
-}
-
-interface Parsed {
-  name: string;
-  args: string[];
-  /** Run only if something before it succeeded or failed, or inside an if or a loop. */
-  conditional: boolean;
-  redirected: boolean;
-  /** Its output is thrown away. */
-  silent: boolean;
-}
-
-function words(text: string): Array<{ value: string; quoted: boolean }> {
-  const out: Array<{ value: string; quoted: boolean }> = [];
-  for (const match of text.matchAll(/(?:'[^']*'?|"(?:\\.|[^"\\])*"?|\$\((?:[^()]|\([^()]*\))*\)|\\.|[^\s'"])+/g)) {
-    const raw = match[0];
-    out.push({ value: raw.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_m, single: string | undefined, double: string | undefined) => single ?? (double ?? "").replace(/\\(["\\$`])/g, "$1")), quoted: /^['"]/.test(raw) });
-  }
-  return out;
-}
-
-function parse(segment: Segment): Parsed {
-  let conditional = segment.op === "&&" || segment.op === "||";
-  const list = words(segment.text.replace(/^[({\s]+/, ""));
-  while (list.length > 0 && !list[0]?.quoted) {
-    const word = (list[0] as { value: string }).value;
-    if (/^(then|else|elif|do|if|while|until)$/.test(word)) conditional = true;
-    else if (!/^(!|\{|time|[A-Za-z_]\w*=.*)$/.test(word)) break;
-    list.shift();
-  }
-  const args: string[] = [];
-  let redirected = false;
-  let silent = false;
-  for (let i = 1; i < list.length; i++) {
-    const { value, quoted } = list[i] as { value: string; quoted: boolean };
-    const redirect = quoted ? null : /^(\d*|&)(>>?|<<-?|<<<|<)(&?)(.*)$/.exec(value);
-    if (!redirect) args.push(value);
-    else {
-      if (redirect[2]?.startsWith(">") && redirect[1] !== "2" && redirect[3] !== "&") {
-        if ((redirect[4] || list[i + 1]?.value) === "/dev/null") silent = true;
-        else redirected = true;
-      }
-      if (redirect[4] === "") i++;
-    }
-  }
-  return { name: (list[0]?.value ?? "").replace(/^.*\//, ""), args, conditional, redirected, silent };
-}
 
 const DOES_NOTHING = new Set(["", "true", "false", ":", "echo", "printf", "exit", "sleep", "cd", "pwd", "export", "set", "unset", "wait", "date", "whoami", "hostname", "uname", "id", "uptime", "fi", "done", "esac", "}", ")"]);
 const FILTERS = new Set(["grep", "egrep", "fgrep", "head", "tail", "sed", "awk", "tr", "sort", "uniq", "wc", "cut", "rev", "tee", "cat"]);
@@ -153,22 +41,6 @@ function literalScript(p: Parsed, heredoc: string): string | undefined {
   const code = at >= 0 ? (p.args[at + 1] ?? "") : p.args.every((a) => a === "-") ? heredoc : "";
   const lines = code.split(/[;\n]/);
   return code.trim() !== "" && lines.every((l) => LITERAL_PRINT.test(l)) ? code : undefined;
-}
-
-interface Script {
-  text: string;
-  /** Options given to the shell itself: stop at the first failure, and count a failure inside a pipe. */
-  strict: boolean;
-  pipefail: boolean;
-}
-
-/** What `sh -c '...'` runs. */
-function shellScript(p: Parsed): Script | undefined {
-  if (!/^(?:ba|da|z|k)?sh$/.test(p.name)) return undefined;
-  const at = p.args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-  if (at < 0) return undefined;
-  const options = p.args.slice(0, at + 1);
-  return { text: p.args[at + 1] ?? "", strict: options.some((a) => /^-[a-z]*e/.test(a)), pipefail: options.includes("pipefail") };
 }
 
 function doesNothing(segment: Segment): boolean {
@@ -207,11 +79,23 @@ function guarded(before: readonly Segment[], inert: readonly boolean[]): boolean
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-const inertParts = (all: readonly Segment[]): boolean[] => {
+/** For each part, whether it depends on nothing but the command itself. */
+export const inertParts = (all: readonly Segment[]): boolean[] => {
   const inert: boolean[] = [];
   all.forEach((segment, i) => inert.push(doesNothing(segment) || (inert[i - 1] === true && isPureFilter(segment))));
   return inert;
 };
+
+/** The texts a command holds only to print them: what is given to echo, a heredoc, a script of literals. */
+export function typedText(command: string): string[] {
+  return segments(command).flatMap((segment) => {
+    const p = parse(segment);
+    const script = shellScript(p);
+    if (script) return typedText(script.text);
+    if (p.name === "echo" || p.name === "printf") return [p.args.filter((a) => !/^-[neE]+$/.test(a)).join(" ").replace(/\\[nt]/g, "\n")];
+    return [segment.heredoc, literalScript(p, segment.heredoc)?.replace(/^\s*[\w.]+\s*\(?\s*['"]|['"]\s*\)?\s*$/gm, "") ?? ""];
+  });
+}
 
 /** True when the command itself prints the quoted words, whatever the repository holds. */
 function typesQuote(command: string, quote: string): boolean {
@@ -367,6 +251,7 @@ export function environmentFailure(output: string, exitCode: number | null, repo
   const command = /(?:^|\n)\s*(?:\/(?:usr\/)?bin\/)?(?:ba|da|z)?sh:(?: line \d+:| \d+:)? ([^\s:/]+): (?:command )?not found/.exec(output) ?? /(?:^|\n)env: .?([\w.-]+).?: No such file or directory/.exec(output);
   if (command) return `the program "${command[1]}" is not installed where the proof was replayed`;
   if (/could not determine executable to run/.test(output)) return "a program the command needs is not installed";
+  if (/127\.0\.0\.1(?: port |:)9\b(?!\d)|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/.test(output)) return "the command needs the network";
   if (/\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution|Network is unreachable/.test(output)) return "the command needs the network";
   if (/\bENOSPC\b|No space left on device|heap out of memory|Cannot allocate memory/.test(output)) return "the machine ran out of disk or memory";
   const node = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(output)?.[1];

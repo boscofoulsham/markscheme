@@ -151,11 +151,20 @@ export function onlySaysFinished(message: string | undefined): boolean {
 const COURTESY = /\b(?:anything|something) (?:else|more)\b|\b(?:any|other) (?:other )?questions\b/i;
 const REQUEST = /^(?:please (?:tell|confirm|choose|pick|decide|say|let me know)|let me know (?:which|whether|what|how)|tell me (?:which|whether|what|how))\b/i;
 
-/** What the agent asks the person at the end of its message, if it ends by asking something. */
+/** A question the agent goes on to answer: "Why was it slow? The cache was cold." */
+const TO_ITSELF = /^\W*(?:why|how come|so what|what (?:changed|happened|went wrong|does (?:this|that) mean)|the (?:cause|reason|result|fix))\b/i;
+
+/**
+ * What the agent asks the person: at the end of its message, or else anywhere in it, as many ask first and then list
+ * the choices.
+ */
 export function finalQuestion(message: string | undefined): string | undefined {
-  const paragraph = proseOf(message ?? "").trim().split(/\n\s*\n/).at(-1) ?? "";
-  const asked = sentences(paragraph).map((s) => s.trim().replace(/^[\s*_>#-]+|[\s*_]+$/g, "")).filter((s) => isQuestion(s) || REQUEST.test(s));
-  return asked.findLast((s) => !COURTESY.test(s))?.slice(0, 500);
+  const questions = (text: string): string[] =>
+    sentences(text).map((s) => s.trim().replaceAll("**", "").replace(/^(?:[\s*_>#-]|\d+[.)]\s)+|[\s*_]+$/g, "")).filter((s) => (isQuestion(s) || REQUEST.test(s)) && !COURTESY.test(s));
+  const paragraphs = proseOf(message ?? "").trim().split(/\n\s*\n/);
+  const last = questions(paragraphs.at(-1) ?? "").at(-1);
+  const text = last ?? questions(paragraphs.filter((p) => !/^\s*#/.test(p)).join("\n\n")).filter((s) => !TO_ITSELF.test(s)).join(" ");
+  return text.slice(0, 500) || undefined;
 }
 
 /** True when every sentence asks the person something, so there is nothing in it to check. */

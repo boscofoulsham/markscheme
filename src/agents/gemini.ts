@@ -23,6 +23,7 @@ import { parseAnswer, schemaInstruction } from "./answer.ts";
 import { failure, refusal, rememberReady, spawnCall, withCall, type Call, type Env } from "./common.ts";
 import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
 import { labProgram } from "./program.ts";
+import { NOT_FROM_A_CHECK } from "./outside.ts";
 import { repairPrompt } from "./repair.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn, ToolLevel } from "./types.ts";
 import { GEMINI_BIN_VARIABLE } from "./variables.ts";
@@ -91,11 +92,11 @@ async function billedBy(env: Env): Promise<string | undefined> {
  * The private folder gemini runs in. gemini loads the first .env file it finds walking up from there, so one is put
  * in place: the Google lines of the user's own (which gemini would otherwise have reached), or an empty file.
  */
-async function privateWorkspace(folder: string, env: Env): Promise<string> {
+async function privateWorkspace(folder: string, env: Env, shell: boolean): Promise<string> {
   const workspace = join(folder, "workspace");
   await mkdir(join(workspace, ".gemini"), { recursive: true, mode: 0o700 });
   await writeFile(join(workspace, ".gemini", ".env"), await ownEnvFile(env), { mode: 0o600 });
-  await writeFile(join(workspace, ".gemini", "settings.json"), JSON.stringify(FOLDER_SETTINGS), { mode: 0o600 });
+  await writeFile(join(workspace, ".gemini", "settings.json"), JSON.stringify(shell ? { ...FOLDER_SETTINGS, tools: { ...FOLDER_SETTINGS.tools, exclude: NOT_FROM_A_CHECK.map((start) => `run_shell_command(${start})`) } } : FOLDER_SETTINGS), { mode: 0o600 });
   return workspace;
 }
 
@@ -250,7 +251,7 @@ export function createGeminiAdapter(env: Env, avoid: readonly string[] = []): Ag
       // gemini splits this argument at commas.
       if (included?.includes(",")) return { status: "error", reason: `${NAME} cannot be given a folder with a comma in its path`, ms: 0 };
       if (included) notes.push("gemini reads the repo's GEMINI.md as instructions in read mode");
-      const where: Where = { workspace: await privateWorkspace(folder, env), env: geminiEnvironment(env), ...(included ? { repo: included } : {}) };
+      const where: Where = { workspace: await privateWorkspace(folder, env, req.tools === "run" || req.tools === "write"), env: geminiEnvironment(env), ...(included ? { repo: included } : {}) };
       const prompt = (repo === undefined ? "" : whereTheRepoIs(repo, req.tools !== "read")) + req.prompt;
 
       const first = await ask(call, req, req.schema ? prompt + schemaInstruction(req.schema) : prompt, where);

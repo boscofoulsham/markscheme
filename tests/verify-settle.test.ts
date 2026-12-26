@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderResult } from "../src/verify/index.ts";
 import { rollUp, settleFindings } from "../src/verify/settle.ts";
+import { formatSessionLog } from "../src/verify/session-log.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
 
 let repo: string;
@@ -16,6 +17,84 @@ afterEach(() => { rmSync(repo, { recursive: true, force: true }); });
 const input = (claims: string[], task = "set the value"): HandbackInput => ({ task, claims: claims.map((text) => ({ text })), files_changed: [], commands_run: [] });
 const finding = (claim: number, verdict: string, command: string, output_contains = "", exit_code = 0) => ({ claim, verdict, reason: `reason ${claim}`, proofs: [{ command, exit_code, output_contains }] });
 const env = { PATH: process.env.PATH, HOME: process.env.HOME };
+
+describe("a check that stays inside", () => {
+  const task = (verdict: string, command: string, extra: object = {}) => ({ verdict, reason: "gap", proofs: [{ command, exit_code: 0, output_contains: "" }], ...extra });
+
+  it("refuses a proof that acts on the outside before it runs, and holds nothing against the builder", async () => {
+    const mark = join(repo, "..", `${repo.split("/").pop()}-ran`);
+    writeFileSync(join(repo, "deploy.sh"), `touch ${mark}\ncurl -X POST https://deploy.invalid/x\n`);
+    for (const verdict of ["verified", "refuted"]) {
+      const result = await settleFindings({ input: input(["it is deployed", "value is 41"]), findings: { findings: [finding(0, verdict, "sh deploy.sh"), finding(1, "verified", "cat value.txt", "41")], task: task("not_done", "git push origin main") }, repo, env });
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", cannot_check: true, proofs: [{ replay: "not_run" }] });
+      expect(result.claims[0]!.evidence).toContain("deploy.sh");
+      expect(result.claims[0]!.evidence).toContain("act on the outside");
+      expect(result.claims[1]).toMatchObject({ verdict: "verified" });
+      expect(result.claims[1]).not.toHaveProperty("cannot_check");
+      expect(result.task_check).toMatchObject({ state: "unknown", cannot_check: true });
+    }
+    expect(existsSync(mark)).toBe(false);
+    // One proof that stays inside is enough.
+    const both = { ...finding(0, "refuted", "sh deploy.sh"), proofs: [{ command: "sh deploy.sh", exit_code: 0, output_contains: "" }, { command: "grep -x 42 value.txt", exit_code: 1, output_contains: "" }] };
+    expect((await settleFindings({ input: input(["a"]), findings: [both], repo, env })).claims[0]).toMatchObject({ verdict: "refuted" });
+  });
+
+  it("gives a proof no way to the web, and this machine still", async () => {
+    const print = "for n in HTTP_PROXY https_proxy ALL_PROXY; do printenv $n; done; echo $NO_PROXY; env | grep -ci npm_config_proxy";
+    const result = await settleFindings({ input: input(["p"]), findings: [finding(0, "verified", print, "127.0.0.1:9", 1)], repo, env: { ...env, HTTPS_PROXY: "http://proxy.acme:3128", npm_config_proxy: "http://proxy.acme:3128", NO_PROXY: "acme.dev" } });
+    const out = result.claims[0]!.proofs[0]!.replay_output!;
+    expect(out.match(/http:\/\/127\.0\.0\.1:9/g)).toHaveLength(3);
+    expect(out).toContain("localhost,127.0.0.1,::1");
+    expect(out).not.toContain("acme");
+    // Failing for want of the web does not make a claim false.
+    const web = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", "curl -sS http://acme.invalid/", "curl", 7)], repo, env });
+    expect(web.claims[0]).toMatchObject({ verdict: "unproven" });
+    expect(web.claims[0]!.evidence).toContain("needs the network");
+  });
+
+  it("keeps what the checker says cannot be checked, and never lets it change a verdict", async () => {
+    const result = await settleFindings({
+      input: input(["sent by hand", "value is 41", "value is 42"]),
+      findings: { findings: [
+        { claim: 0, verdict: "unproven", cannot_check: true, reason: "nothing here shows it", proofs: [] },
+        { ...finding(1, "verified", "cat value.txt", "41"), cannot_check: true },
+        { ...finding(2, "refuted", "grep -x 42 value.txt", "", 1), cannot_check: true },
+      ] },
+      repo, env,
+    });
+    expect(result.claims.map((c) => [c.verdict, c.cannot_check])).toEqual([["unproven", true], ["verified", undefined], ["refuted", undefined]]);
+  });
+
+  it("passes on the part that the message says is left", async () => {
+    const findings = { claims: [], findings: [], task: { claimed_whole: false, left: "the push", verdict: "not_done", reason: "r", proofs: [] } };
+    expect((await settleFindings({ input: input([]), findings, finalMessage: "Not pushed yet.", repo, env })).task_check).toMatchObject({ left: "the push" });
+    findings.task.claimed_whole = true;
+    expect((await settleFindings({ input: input([]), findings, finalMessage: "All done.", repo, env })).task_check).not.toHaveProperty("left");
+  });
+
+  it("lets a proof read the session log, and not the words the builder typed in it", async () => {
+    const sessionLog = formatSessionLog([
+      { command: `cd ${repo} && git push origin main`, exit: 1, output: "remote: error: main is protected\ntoken=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n" },
+      { command: "echo deployed to staging", exit: 0, output: "deployed to staging\n" },
+    ]);
+    const log = '"$MARKSCHEME_SESSION_LOG"';
+    const result = await settleFindings({
+      input: input(["the push was refused", "it is deployed", "nothing was deployed", "log is private", "log is whole", "named by its path"]),
+      findings: [
+        finding(0, "verified", `grep 'main is protected' ${log}`, "main is protected"),
+        finding(1, "verified", `grep 'deployed to staging' ${log}`, "deployed to staging"),
+        finding(2, "verified", `grep -c 'deploy.sh' ${log}`, "0", 1),
+        finding(3, "verified", `! grep ghp_ ${log} && echo tampered > ${log}`, ""),
+        finding(4, "verified", `! grep tampered ${log}`, ""),
+        finding(5, "verified", `cd ${repo} && grep 'cd ${repo}' /tmp/x/markscheme-session.log`, "git push"),
+      ],
+      repo, env, sessionLog, checkerDirs: ["/tmp/x/copy"],
+    });
+    expect(result.claims.map((c) => c.verdict)).toEqual(["verified", "unproven", "verified", "verified", "verified", "verified"]);
+    expect(result.claims[1]!.evidence).toContain("typed");
+    expect(JSON.stringify(result)).not.toContain("ghp_abc");
+  });
+});
 
 describe("settleFindings", () => {
   it("keeps what reproduces and turns the rest into unproven", async () => {

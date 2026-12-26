@@ -21,6 +21,8 @@ export interface AgentRequest {
   /** JSON Schema of the final answer. The adapter returns the parsed answer in `json`. */
   schema?: Record<string, unknown>;
   timeoutMs?: number;
+  /** A program that takes a command line and runs it, or refuses to. Used where a CLI can start its commands with one. */
+  shellGuard?: string;
   signal?: AbortSignal;
 }
 

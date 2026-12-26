@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -300,6 +300,68 @@ describe("runDoneCheck", () => {
     expect(JSON.stringify(result)).not.toContain("hunter2hunter2");
   });
 
+  describe("a check that stays inside", () => {
+    const saying = (...findings: object[]) => fake(findings.map((f) => ({ ...ok, json: { findings: [{ ...answer.findings[0], ...f }], task: answer.task } } as AgentResult)));
+    const LOG = "$ git push origin main\n[exit 1]\n| remote: main is protected\n";
+
+    it("gives the checker and the proofs the session log, and removes it", async () => {
+      const adapter = saying({ proofs: [{ command: 'grep "main is protected" "$MARKSCHEME_SESSION_LOG"', exit_code: 0, output_contains: "main is protected" }] });
+      let path = "";
+      let seen = "";
+      const opts = options([adapter], { sessionLog: LOG });
+      const pick = opts.pick!;
+      const check = (extra = {}) => runDoneCheck(input, { ...opts, ...extra, pick: (o) => { path = o.env.MARKSCHEME_SESSION_LOG ?? ""; expect(childEnvironment(o.env).MARKSCHEME_SESSION_LOG).toBe(path); return pick(o); } });
+      const run = adapter.run;
+      adapter.run = async (req) => { seen = readFileSync(path, "utf8"); expect(path.startsWith(`${req.cwd}/`)).toBe(false); return run(req); };
+      expect((await check()).verdict).toBe("verified");
+      expect(seen).toBe(LOG);
+      expect(existsSync(path)).toBe(false);
+      expect(adapter.requests[0]!.prompt).toContain("MARKSCHEME_SESSION_LOG");
+      expect((await check()).warnings.join(" ")).toContain("reused");
+      // Another log is another check.
+      await check({ sessionLog: `${LOG}\n$ ls\n[exit 0]\n` });
+      expect(adapter.requests).toHaveLength(2);
+      // With none, no variable of the person's own is taken for one.
+      const none = saying({});
+      const plain = options([none], { env: { ...options([]).env, MARKSCHEME_SESSION_LOG: "/etc/passwd" } });
+      await runDoneCheck(input, { ...plain, fresh: true, pick: (o) => { expect(o.env.MARKSCHEME_SESSION_LOG).toBeUndefined(); return pick(o); } });
+      expect(none.requests[0]!.prompt).not.toContain("MARKSCHEME_SESSION_LOG");
+    });
+
+    it("asks once more for a proof that stays inside, and then lets the claim be", async () => {
+      const push = { verdict: "refuted", proofs: [{ command: "git push", exit_code: 0, output_contains: "" }] };
+      const stubborn = saying(push);
+      const result = await runDoneCheck(input, options([stubborn]));
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", cannot_check: true });
+      expect(stubborn.requests).toHaveLength(2);
+      expect(stubborn.requests[1]!.prompt).toContain("act on the outside");
+      const better = saying(push, { proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "41" }] });
+      const second = await runDoneCheck(input, options([better], { fresh: true }));
+      expect(second.claims[0]).toMatchObject({ verdict: "verified" });
+      expect(second.claims[0]).not.toHaveProperty("cannot_check");
+      const cannot = saying({ verdict: "unproven", cannot_check: true, proofs: [] });
+      expect((await runDoneCheck(input, options([cannot], { fresh: true }))).claims[0]).toMatchObject({ cannot_check: true });
+      expect(cannot.requests).toHaveLength(1);
+    });
+
+    it("gives the checker's shell a guard that does not run such a command", async () => {
+      writeFileSync(join(repo, "deploy.sh"), `touch ${base}/deployed\ncurl -d x https://deploy.invalid\n`);
+      const adapter = saying({});
+      const ran: string[] = [];
+      const run = adapter.run;
+      adapter.run = async (req) => {
+        const shell = (command: string): string => { const r = spawnSync(req.shellGuard!, [command], { cwd: req.cwd, encoding: "utf8" }); return `${r.status} ${r.stdout}${r.stderr}`; };
+        ran.push(shell("sh deploy.sh"), shell("source /x 2>/dev/null || true && eval 'git push origin '\"'\"'main'\"'\"'' < /dev/null && pwd -P >| /dev/null"), shell("echo a b | tr a c; echo $HTTPS_PROXY; exit 3"));
+        return run(req);
+      };
+      await runDoneCheck(input, options([adapter]));
+      expect(ran[0]).toMatch(/^126 .*act on the outside.*deploy\.sh/s);
+      expect(ran[1]).toMatch(/^126 .*git push origin main/s);
+      expect(ran[2]).toBe("3 c b\nhttp://127.0.0.1:9\n");
+      expect(existsSync(join(base, "deployed"))).toBe(false);
+    });
+  });
+
   describe("the project's environment", () => {
     const url = "postgres://shop:hunter2hunter2@db/shop";
     const saying = (finding: object, task: object = answer.task) => fake([{ ...ok, json: { findings: [{ ...answer.findings[0], ...finding }], task } } as AgentResult]);
@@ -342,7 +404,9 @@ describe("runDoneCheck", () => {
       expect(result.claims[0]).toMatchObject({ verdict: "unproven", withheld: ["DATABASE_URL"] });
       expect(result.claims[0]!.evidence).toContain("not checked here: DATABASE_URL was withheld");
       expect(result.task_check).toEqual({ state: "unknown", claimed_whole: true, withheld: ["DATABASE_URL"] });
-      expect(result.warnings.join(" ")).toContain("pass_env");
+      expect(result.warnings.join(" ")).toContain("pass_env in ~/.markscheme/config.yml");
+      const elsewhere = await runDoneCheck(input, options([saying({ verdict: "refuted", reason: "the test fails", proofs: [needs] })], { env: { ...env, MARKSCHEME_HOME: join(base, "home") } }));
+      expect(elsewhere.warnings.join(" ")).toContain(`pass_env in ${join(base, "home", "config.yml")}`);
       expect(result.claims).toHaveLength(1);
       // Nothing is gained by asking the checker again, and nothing is stored.
       expect(adapter.requests).toHaveLength(1);

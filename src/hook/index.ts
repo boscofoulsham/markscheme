@@ -25,8 +25,11 @@ Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
   --setup <n>       written by setup: which version of it wrote the command
 The environment does not choose any of them, because a repository can set it for the app.
 
-A final message is checked when files have changed since the last check, when you asked for a change, or when it says
-that something is done. Each check spends some usage of the checker's plan.
+A final message is checked unless no file has changed since the last check, it claims nothing, and you only said thanks
+or asked a plain question. Each check spends some usage of the checker's plan.
+
+Your request is every message that no finished turn has answered, and what came before a question of the agent's. The
+checker reads them and decides what is still asked for.
 
 A run is one request. It is done only when every claim is verified and the task is found done, and running only while
 the agent has been sent back. Otherwise it is needs_you, with the reason: a question, a part that is left, a claim taken

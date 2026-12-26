@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBrief, parseFindings } from "../src/verify/brief.ts";
+import { buildBrief, buildSecondBrief, parseFindings } from "../src/verify/brief.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
 
 const input: HandbackInput = {
@@ -10,13 +10,14 @@ const input: HandbackInput = {
 };
 const finding = (claim: number, verdict = "verified") => ({ claim, verdict, reason: "r", proofs: [{ command: "node cli.js --version", exit_code: 0, output_contains: "1.2" }] });
 
-/** Every object in a strict structured-output schema must require all its properties and allow no others. */
+/** Every object in a strict structured-output schema must require all its properties but the two that came later, and allow no others. */
 function assertStrict(node: unknown): void {
   if (!node || typeof node !== "object") return;
   const obj = node as Record<string, unknown>;
   if (obj.type === "object") {
     expect(obj.additionalProperties).toBe(false);
-    expect([...(obj.required as string[])].sort()).toEqual(Object.keys(obj.properties as object).sort());
+    const optional = ["cannot_check", "left"];
+    expect([...(obj.required as string[])].sort()).toEqual(Object.keys(obj.properties as object).filter((name) => !optional.includes(name)).sort());
   }
   Object.values(obj).forEach(assertStrict);
 }
@@ -133,10 +134,30 @@ describe("parseFindings", () => {
     expect([...parseFindings(answer, carrying, { finalMessage: "m" }).standing]).toEqual([[0, "withdraws"], [1, "silent"], [2, "repeats"]]);
   });
 
-  it("does not take a finished request as saying again what an earlier one claimed", () => {
-    const carrying: HandbackInput = { ...input, claims: [{ text: "a", carried: true, earlier: true }, { text: "b", carried: true }] };
-    const answer = { claims: [], findings: [], carried: [], task: { claimed_whole: true, verdict: "unclear", reason: "", proofs: [] } };
-    expect([...parseFindings(answer, carrying, { finalMessage: "Finished." }).standing]).toEqual([[0, "silent"], [1, "repeats"]]);
+  it("shows what came before apart from the task, and says that it is not judged", () => {
+    const { prompt } = buildBrief({ ...input, background: "Add <slug>" });
+    expect(prompt).toMatch(/What came before[\s\S]*<background>Add &lt;slug&gt;<\/background>\n<task>/);
+    expect(buildBrief(input).prompt).not.toContain("<background>");
+  });
+
+  it("says before anything else that nothing outside may be touched", () => {
+    const { prompt } = buildBrief(input);
+    expect(prompt.indexOf("First rule: act on nothing outside")).toBeGreaterThan(0);
+    expect(prompt.indexOf("First rule")).toBeLessThan(prompt.indexOf("Where you are"));
+  });
+
+  it("speaks of the session log only when there is one", () => {
+    expect(buildBrief(input).prompt).not.toContain("SESSION_LOG");
+    expect(buildBrief(input, { sessionLog: true }).prompt).toContain(`grep -A5 '^\\$ git push' "$MARKSCHEME_SESSION_LOG"`);
+    expect(buildSecondBrief(input, [{ claim: 0, text: "x", why: "y" }], undefined, [], true).prompt).toContain("MARKSCHEME_SESSION_LOG");
+  });
+
+  it("reads what could not be checked, and what the message says is left", () => {
+    const finding = { claim: 0, cannot_check: true, reason: "", proofs: [] };
+    const read = (verdict: string) => parseFindings({ claims: [], findings: [{ ...finding, verdict }], task: { claimed_whole: false, left: "the README", verdict: "done", reason: "", proofs: [] } }, { ...input, claims: [{ text: "pushed" }] }, { finalMessage: "m" });
+    expect(read("unproven").findings[0]?.cannot_check).toBe(true);
+    expect(read("verified").findings[0]?.cannot_check).toBeUndefined();
+    expect(read("verified").task?.left).toBe("the README");
   });
 
   it("says where the builder worked, when that is not the top", () => {

@@ -1,6 +1,7 @@
 // The MCP tool "loop_check", as plain data and a handler. The integrator registers it with registerTool.
 
 import type { McpTool } from "../mcp/tools.ts";
+import { markschemeHome } from "../runstate/home.ts";
 import { checkLoopId, decideLoop, loadLoop, parseRound, recordDiagnosis, recordRound } from "./store.ts";
 import { DIAGNOSIS_KINDS } from "./types.ts";
 
@@ -59,7 +60,7 @@ export const loopTools: McpTool[] = [
         }
         const file = loadLoop(ctx.env, id);
         if (!file) throw new Error(`no loop called ${id}`);
-        const decision = decideLoop(file);
+        const decision = decideLoop(file, { home: markschemeHome(ctx.env) });
         const notes = [
           recorded === false ? "The round was refused and not recorded." : "",
           refused ? `Diagnosis refused: ${refused}` : "",

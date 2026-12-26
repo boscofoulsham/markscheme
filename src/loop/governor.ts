@@ -8,13 +8,13 @@ import { markschemeHome } from "../runstate/home.ts";
 import { decideLoop, syncRounds, type Env } from "./store.ts";
 import type { LoopRound } from "./types.ts";
 
-export function hookLoopId(app: string, sessionId: string): string {
-  return `hook-${app.replace(/[^A-Za-z0-9]/g, "").slice(0, 20)}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 16)}`;
+export function hookLoopId(app: string, sessionId: string, request: string): string {
+  return `hook-${app.replace(/[^A-Za-z0-9]/g, "").slice(0, 20)}-${createHash("sha256").update(`${sessionId} ${request}`).digest("hex").slice(0, 16)}`;
 }
 
 export function governorFor(env: Env): Governor {
-  return ({ app, sessionId, rounds }) => {
-    const id = hookLoopId(app, sessionId);
+  return ({ app, sessionId, request, rounds }) => {
+    const id = hookLoopId(app, sessionId, request);
     const file = syncRounds(
       env,
       id,

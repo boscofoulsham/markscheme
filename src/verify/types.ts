@@ -12,8 +12,6 @@ export interface ClaimInput {
   evidence?: string;
   /** Refused earlier in the session and brought along by the hook. It counts only if the builder says it again. */
   carried?: boolean;
-  /** Carried from an earlier request, so saying that this one is finished does not say it again. */
-  earlier?: boolean;
 }
 
 export interface CommandRun {
@@ -62,6 +60,8 @@ export interface CheckerFinding {
   verdict: "verified" | "refuted" | "unproven";
   reason: string;
   proofs: Proof[];
+  /** With "unproven": nothing here could settle it, the session log included. */
+  cannot_check?: boolean;
 }
 
 export interface ClaimResult {
@@ -74,6 +74,8 @@ export interface ClaimResult {
   implicit?: boolean;
   /** Secret-looking variables that were not passed on and that the finding rests on. The verdict is then unproven. */
   withheld?: string[];
+  /** Nothing the checker had could settle it, so it is not held against the builder. The verdict is then unproven. */
+  cannot_check?: boolean;
 }
 
 /** A carried claim the final message did not repeat. It is reported, and has no part in the verdict. */
@@ -110,6 +112,10 @@ export interface TaskCheck {
   state: "done" | "not_done" | "unknown";
   /** True when the builder said the whole task is done; false when it said that part is left, or asked something. */
   claimed_whole: boolean;
+  /** Set when every proof of the gap would have acted on the outside, so state is unknown and `doubt` is not the builder's to answer. */
+  cannot_check?: boolean;
+  /** The part of the task that the builder's message itself says is not done, or needs an answer for. */
+  left?: string;
   /** What is missing, when state is not_done. */
   gap?: string;
   /** Set when the checker said the task is not done and no proof of that held, so state is unknown. Its words. */

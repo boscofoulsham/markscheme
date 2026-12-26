@@ -6,25 +6,29 @@
 // state covers). The checker's work and the replays run in copies, which protect the repository but are not a sandbox.
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { findBinary } from "../agents/program.ts";
 import type { AgentAdapter, AgentResult, Lab } from "../agents/types.ts";
 import { UsageError } from "../errors.ts";
 import type { postVerdict as PostVerdict } from "../runstate/index.ts";
 import type { RunStore } from "../runstate/types.ts";
+import { redactTyped, secretValues } from "../secrets.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
+import { shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
+import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
 import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
-import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, removeNow, repoEnv, repoFingerprint, tooBroadToCheck } from "./workspace.ts";
+import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, removeNow, repoEnv, repoFingerprint, replacePaths, tooBroadToCheck, type RepoCopy } from "./workspace.ts";
 
 export { repoFingerprint };
 
@@ -50,6 +54,11 @@ export interface DoneCheckOptions {
   timeoutMs?: number;
   /** The builder's final message: its claims are read out by the checker and checked too. */
   finalMessage?: string;
+  /**
+   * The commands the builder ran, as its app recorded them, written by formatSessionLog (session-log.ts). The checker
+   * and the proofs can read it, so that what was done on the outside is judged without doing it again.
+   */
+  sessionLog?: string;
   signal?: AbortSignal;
   adapters?: AgentAdapter[];
   /** Set by the stop hook and the MCP server, where the stand-in checker for tests must never run. */
@@ -106,7 +115,7 @@ function inside(parent: string, child: string): boolean {
 
 /** A change to the brief changes what a verdict means, so it is part of the key. */
 const briefVersion = (): string =>
-  [undefined, "x"].map((finalMessage) => JSON.stringify(buildBrief({ task: "x", claims: [], files_changed: [], commands_run: [] }, { disposable: true, finalMessage, withheld: ["X"] }))).join("");
+  [undefined, "x"].map((finalMessage) => JSON.stringify(buildBrief({ task: "x", claims: [], files_changed: [], commands_run: [] }, { disposable: true, finalMessage, withheld: ["X"], sessionLog: true }))).join("");
 
 /** The checker the user's own config names. A change there must not bring back a verdict from the old checker. */
 async function configuredChecker(env: Env): Promise<string> {
@@ -137,7 +146,7 @@ async function cacheFile(opts: DoneCheckOptions, project: ProjectEnvironment, re
     return undefined;
   }
   const key = createHash("sha256")
-    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env)]))
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env), ...(opts.sessionLog === undefined ? [] : [createHash("sha256").update(opts.sessionLog).digest("hex")])]))
     .digest("hex");
   return join(dir, `${key}.json`);
 }
@@ -327,6 +336,17 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   try {
     const root = join(holder, "copy");
     const env = repoEnv(checkerEnvironment(opts.env, project), pathSpellings(repo), join(root, basename(await realpath(repo))));
+    delete env[SESSION_LOG];
+    if (opts.sessionLog !== undefined) env[SESSION_LOG] = join(root, LOG_FILE);
+    const bash = findBinary("bash", opts.env, pathSpellings(repo));
+    const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), bash);
+    /** The copy for a checker, with the session log beside it. */
+    const copyForChecker = async (): Promise<RepoCopy> => {
+      const copy = await copyRepo(repo, { root, signal: abort.signal });
+      const log = opts.sessionLog === undefined ? undefined : redactTyped(opts.sessionLog, secretValues({ ...opts.proofEnv, ...opts.env }));
+      if (log !== undefined) writeFileSync(join(root, LOG_FILE), replacePaths(log, pathSpellings(repo), copy.dir), { mode: 0o600 });
+      return copy;
+    };
     // The builder can write anywhere in its own repository, so the checker's program must come from outside it.
     const outer = enclosingRepository(await realpath(repo));
     const avoid = [...pathSpellings(repo), ...(outer === undefined || tooBroadToCheck(outer) ? [] : pathSpellings(outer)), holder];
@@ -342,7 +362,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     // Worth saying when a missing checker changed who checked: with another lab's chosen, it did not.
     if (picked.candidates[0]?.independence !== "other-lab") warnings.push(...reasons.map((r) => `checker skipped, ${r}`));
 
-    const { prompt, schema } = buildBrief(input, { disposable: true, withheld: project.withheld, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
+    const { prompt, schema } = buildBrief(input, { disposable: true, withheld: project.withheld, sessionLog: opts.sessionLog !== undefined, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
     for (const candidate of picked.candidates.slice(0, MAX_ATTEMPTS)) {
       const left = deadline - Date.now();
       if (abort.signal.aborted || left <= 0) {
@@ -355,7 +375,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       };
       let copy;
       try {
-        copy = await copyRepo(repo, { root, signal: abort.signal });
+        copy = await copyForChecker();
       } catch (err) {
         failed(`the repository could not be copied (${message(err)})`);
         break;
@@ -366,7 +386,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
         const budget = Math.max(1000, deadline - Date.now() - Math.min(120_000, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 4));
         const model = opts.model ?? candidate.model;
         const answer = await ask(candidate.adapter, {
-          prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget,
+          prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget, ...(guard ? { shellGuard: guard } : {}),
           ...(model === undefined ? {} : { model }),
           ...(opts.effort === undefined ? {} : { effort: opts.effort }),
         }, budget, abort.signal);
@@ -413,17 +433,18 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       fingerprint,
       signal: abort.signal,
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
+      ...(opts.sessionLog === undefined ? {} : { sessionLog: opts.sessionLog }),
     });
 
     /** What the checker says when asked again about the lost verdicts alone, or undefined when it could not be asked. */
     const askAgain = async (parsed: ParsedFindings, failed: ReturnType<typeof failedProofs>): Promise<ParsedFindings | undefined> => {
       const budget = Math.floor((deadline - Date.now()) * 0.6);
       if (abort.signal.aborted || budget < MIN_SECOND_LOOK_MS) return undefined;
-      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task, project.withheld);
-      const copy = await copyRepo(repo, { root, signal: abort.signal });
+      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task, project.withheld, opts.sessionLog !== undefined);
+      const copy = await copyForChecker();
       try {
         const model = opts.model ?? candidate.model;
-        const answer = await ask(candidate.adapter, { prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget, ...(model === undefined ? {} : { model }), ...(opts.effort === undefined ? {} : { effort: opts.effort }) }, budget, abort.signal);
+        const answer = await ask(candidate.adapter, { prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget, ...(guard ? { shellGuard: guard } : {}), ...(model === undefined ? {} : { model }), ...(opts.effort === undefined ? {} : { effort: opts.effort }) }, budget, abort.signal);
         if (answer.status !== "ok") return undefined;
         usage.input_tokens += answer.usage?.inputTokens ?? 0;
         usage.output_tokens += answer.usage?.outputTokens ?? 0;

@@ -96,6 +96,15 @@ describe("setup", () => {
     expect(read(join(home, ".gemini", "settings.json")).mcpServers.markscheme.args.slice(CLEAR.length + 1)).toEqual([launcher.cli, "mcp", "--setup", SETUP_VERSION, "--checker", "codex"]);
   });
 
+  it("does not tell someone who chose a checker to choose one, and names the settings file in use", () => {
+    const said = (...args: string[]): string => { let out = ""; runSetup(["claude", ...args], { stdout: (t: string) => { out += t; }, stderr: () => {}, env: { HOME: home }, cwd: repo } as never); return out; };
+    expect(said()).toContain("checker: in ~/.markscheme/config.yml");
+    expect(said("--home", "/srv/ms")).toContain("checker: in /srv/ms/config.yml");
+    const chosen = said("--checker", "codex");
+    expect(chosen).toContain("The checker is codex");
+    expect(chosen).not.toContain("chosen from the CLIs");
+  });
+
   it("says which other variables the hook will not see, and refuses a checker it could not use", () => {
     const { out } = setupWith({ MARKSCHEME_ALLOW_API_KEYS: "1", MARKSCHEME_CLAUDE_BIN: "/x/claude" }, "claude");
     expect(out).toMatch(/MARKSCHEME_ALLOW_API_KEYS, MARKSCHEME_CLAUDE_BIN.*config\.yml/);

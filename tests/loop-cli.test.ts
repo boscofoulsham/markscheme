@@ -83,6 +83,7 @@ describe("governorFor", () => {
   const state = (rounds: string[][]) => ({
     app: "claude",
     sessionId: "session ../../1",
+    request: "r1",
     repo: dir,
     blocks: rounds.length - 1,
     rounds: rounds.map((failures, i) => ({ at: `2026-03-01T10:0${i}:00Z`, verdict: failures.length ? ("refuted" as const) : ("verified" as const), failures, tokens: 10, ms: 10 })),
@@ -126,6 +127,7 @@ describe("loop_check tool", () => {
     await tool?.call({ loop: "m", round: { failures: [{ text: A }] } }, ctx);
     const second = await tool?.call({ loop: "m", round: { failures: [{ text: B }] } }, ctx);
     expect(second?.structured).toMatchObject({ action: "diagnose", recorded: true });
+    expect(second?.text).toContain(`--home ${join(dir, "home")}`);
     const third = await tool?.call({ loop: "m", diagnosis: { why: "Callers build the customer by hand so nothing guarantees it", change: "Load customers through one checked function", kind: "fix_cause" } }, ctx);
     expect(third?.structured).toMatchObject({ action: "continue" });
     expect((await tool?.call({ loop: "../bad" }, ctx))?.isError).toBe(true);

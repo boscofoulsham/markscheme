@@ -80,6 +80,13 @@ describe("claude adapter", () => {
     }
   });
 
+  it("starts the shell's commands with the guard it is given, and denies the plainest pushes by name", async () => {
+    const run = runCalls((await runWith([{ stdout: success() }], { CLAUDE_CODE_SHELL_PREFIX: "/theirs" }, { tools: "run", shellGuard: "/x/shell" })).cli).at(-1)!;
+    expect(run.env.CLAUDE_CODE_SHELL_PREFIX).toBe("/x/shell");
+    expect(run.argv[run.argv.indexOf("--disallowedTools") + 1]!.split(",")).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(npm publish:*)"]));
+    expect(runCalls((await runWith([{ stdout: success() }], {}, { tools: "run" })).cli).at(-1)!.argv).not.toContain("--disallowedTools");
+  });
+
   it("gives the child its sign-in variables but no paid keys, other secrets or parent session", async () => {
     const extra = {
       ANTHROPIC_API_KEY: "paid-one",

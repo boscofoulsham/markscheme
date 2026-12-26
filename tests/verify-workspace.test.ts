@@ -252,6 +252,40 @@ describe("copyRepo", () => {
     }
   });
 
+  it("cannot push from the copy, and can still fetch from a remote on this machine", async () => {
+    const repo = makeRepo();
+    const heads = (bare: string): string => git(bare, "for-each-ref");
+    const remote = (name: string): string => { const bare = join(base, name); git(base, "init", "-q", "-b", "main", "--bare", bare); return bare; };
+    const [origin, second, lib] = [remote("origin.git"), remote("second.git"), remote("lib.git")] as [string, string, string];
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "add", "two", second);
+    git(repo, "remote", "set-url", "--add", "--push", "two", second);
+    git(repo, "remote", "set-url", "--add", "--push", "two", origin);
+    git(repo, "push", "-q", lib, "main");
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib");
+    git(repo, "commit", "-qm", "with lib");
+    const tree = join(base, "tree");
+    git(repo, "worktree", "add", "-q", "-b", "side", tree);
+    const before = [origin, second, lib].map(heads);
+    for (const from of [repo, tree]) {
+      const copy = await copyRepo(from);
+      try {
+        const dirs = [copy.dir, ...(from === repo ? [join(copy.dir, "lib")] : [])];
+        for (const dir of dirs) {
+          git(dir, "commit", "-q", "--allow-empty", "-m", "more");
+          for (const args of [["push"], ["push", "origin", "HEAD:main"], ["push", "two", "HEAD:x"], ["push", "--force", "origin", "HEAD:other"]]) expect(() => execFileSync("git", args, { cwd: dir, stdio: "pipe" }), `${dir} ${args.join(" ")}`).toThrow();
+          git(dir, "fetch", "-q", "origin");
+          expect(git(dir, "remote", "get-url", "origin").trim()).toBe(dir === copy.dir ? origin : lib);
+        }
+      } finally {
+        await copy.cleanup();
+      }
+    }
+    expect([origin, second, lib].map(heads)).toEqual(before);
+    expect(git(repo, "remote", "get-url", "--push", "origin").trim()).toBe(origin);
+  });
+
   it("refuses the home folder and the root, and a missing folder", async () => {
     await expect(copyRepo(homedir())).rejects.toThrow(/home folder/);
     await expect(copyRepo("/")).rejects.toThrow();

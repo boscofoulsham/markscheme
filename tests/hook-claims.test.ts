@@ -102,6 +102,9 @@ describe("finalQuestion", () => {
     ["discount() is fixed.\n\nIs the rate a percentage or a fraction? I need that before I can write tax().", "Is the rate a percentage or a fraction?"],
     ["**Which port should it use?**", "Which port should it use?"],
     ["discount() is fixed. Please tell me which rate to use.", "Please tell me which rate to use."],
+    // Asked first, with the choices after it.
+    ["Which currency should I add? The project is in pounds.\n\n1. Euros\n2. Dollars\n\nI'd suggest euros.", "Which currency should I add?"],
+    ["Two things first.\n\n1. **Weight:** From what weight?\n2. **Price:** What should it cost?\n\nOver 1000 g it replaces the old band.", "Weight: From what weight? Price: What should it cost?"],
   ])("finds the question in %j", (message, question) => {
     expect(finalQuestion(message)).toBe(question);
   });

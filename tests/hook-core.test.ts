@@ -77,6 +77,13 @@ class Fake {
   };
 }
 
+/** Claude Code's transcript when the person has asked for one thing. */
+function asked(text: string): { transcript_path: string } {
+  const path = join(root, "asked.jsonl");
+  writeFileSync(path, JSON.stringify({ type: "user", uuid: text, message: { content: text } }));
+  return { transcript_path: path };
+}
+
 async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Record<string, unknown>; env?: Record<string, string>; governor?: Governor; args?: string[]; signal?: AbortSignal } = {}) {
   const app = extra.app ?? "claude";
   let out = "";
@@ -155,11 +162,12 @@ describe("stop hook", () => {
   it("finishes the run when verified, and still checks a new claim on an unchanged repo", async () => {
     const fake = new Fake();
     fake.verdict = "verified";
-    expect((await hook(fake, "All tests pass.")).out.systemMessage).toContain("verified 1");
+    const raw = asked("fix sum");
+    expect((await hook(fake, "All tests pass.", { raw })).out.systemMessage).toContain("verified 1");
     expect(fake.updates).toContainEqual({ id: "r1", finished: "done" });
     // Verified once is not verified for ever: this claim is a different one, and it is false.
     fake.verdict = "refuted";
-    expect((await hook(fake, "The linter is clean too, all done.")).out.decision).toBe("block");
+    expect((await hook(fake, "The linter is clean too, all done.", { raw })).out.decision).toBe("block");
     expect(fake.calls).toHaveLength(2);
   });
 
@@ -186,10 +194,10 @@ describe("stop hook", () => {
   it("keeps saying NOT DONE when the agent stops claiming after a refusal", async () => {
     const fake = new Fake();
     await hook(fake, "All tests pass.");
+    fake.noClaims = true;
     const { out } = await hook(fake, "Sorry, the sum test still fails.");
     expect(out.decision).toBeUndefined();
     expect(out.systemMessage).toContain("NOT DONE");
-    expect(fake.calls).toHaveLength(1);
     expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
   });
 
@@ -227,6 +235,7 @@ describe("stop hook", () => {
 
   it("takes claims from a new handback file, once, even from a quiet message", async () => {
     const fake = new Fake();
+    fake.verdict = "verified";
     mkdirSync(join(repo, ".markscheme"));
     writeFileSync(join(repo, ".markscheme", "handback.json"), JSON.stringify({ claims: [{ text: "sum handles zero" }] }));
     await hook(fake, "Handing back.");
@@ -353,26 +362,28 @@ describe("stop hook", () => {
     });
 
     it("settles it when the fix is made, though the message claims something else", async () => {
+      const raw = asked("fix sum");
       const fake = await refuse("all tests pass");
       fake.carried = { "all tests pass": { verdict: "verified" } };
-      const { out } = await hook(fake, "The docs are updated.");
+      const { out } = await hook(fake, "The docs are updated.", { raw });
       expect(out.systemMessage).toContain('Now true: "all tests pass"');
       expect(out.systemMessage).not.toContain("Still not true");
       expect(fake.updates).toContainEqual(finished);
-      await hook(fake, "The docs are updated again.");
+      await hook(fake, "The docs are updated again.", { raw });
       expect(fake.calls[2]?.input.claims).toEqual([]);
     });
 
     it("lets it go when it is withdrawn, says so once and leaves the run to the task check", async () => {
       for (const [state, status] of [["done", "done"], ["unknown", "needs_you"]] as const) {
+        const raw = asked(`fix sum, ${state}`);
         const fake = await refuse("all tests pass");
         fake.carried = { "all tests pass": { withdrawn: true } };
         fake.task = { state, claimed_whole: false };
-        const { out } = await hook(fake, "The docs are updated. I withdraw the claim that all tests pass.");
+        const { out } = await hook(fake, "The docs are updated. I withdraw the claim that all tests pass.", { raw });
         expect(out.systemMessage).toContain('Withdrawn by the agent: "all tests pass"');
         if (status === "done") expect(fake.updates).toContainEqual(finished);
         else expect(fake.updates.at(-1)).toMatchObject({ status });
-        expect((await hook(fake, "The docs are updated again.")).out.systemMessage).not.toContain("all tests pass");
+        expect((await hook(fake, "The docs are updated again.", { raw })).out.systemMessage).not.toContain("all tests pass");
       }
     });
 
@@ -405,12 +416,11 @@ describe("stop hook", () => {
         const r = result("refuted", "The task as stated is done", { state: "not_done", claimed_whole: true, gap: "no sum()" });
         return { ...r, claims: [{ ...r.claims[0]!, implicit: true }] };
       };
-      await gemini("Finished.", "add sum()");
-      await gemini("Finished.", "add sum()");
+      for (let i = 0; i < 4; i++) await hook(fake, "Finished.", { app: "gemini", raw: { prompt: "add sum()", stop_hook_active: i > 0 } });
       expect(fake.calls[1]?.input.claims).toEqual([]);
       await gemini("Finished.", "add mean()");
       expect(fake.updates).toContainEqual({ id: "r1", finished: "failed" });
-      expect(fake.calls[2]?.input).toMatchObject({ task: "add mean()", claims: [] });
+      expect(fake.calls[4]?.input).toMatchObject({ task: "add mean()", claims: [] });
     });
 
     it("says which one it forgets when there are too many", async () => {
@@ -604,24 +614,19 @@ describe("the folder that is checked", () => {
 });
 
 describe("what the hook keeps and says", () => {
-  it("keeps no key from the person's prompt, and still knows the same prompt again", async () => {
+  it("keeps no key from the person's prompt", async () => {
     const key = ["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
     const fake = new Fake();
-    const prompt = `Deploy with ${key} please`;
-    const raw = { prompt };
-    await hook(fake, "All tests pass.", { app: "gemini", raw });
+    await hook(fake, "All tests pass.", { app: "gemini", raw: { prompt: `Deploy with ${key} please` } });
     const dir = join(home, ".markscheme", "sessions");
     const saved = () => readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8")).join("\n");
     expect(saved()).not.toContain(key);
     expect(saved()).toContain("Deploy with");
     expect(fake.calls[0]!.input.task).not.toContain(key);
-    // A state file from before the hash held the prompt itself.
-    const file = join(dir, readdirSync(dir)[0]!);
-    const { promptHash, ...old } = JSON.parse(readFileSync(file, "utf8"));
-    expect(promptHash).toBe(sha(prompt));
-    writeFileSync(file, JSON.stringify({ ...old, prompt, asked: "Which one?", task: "the first task" }));
-    await hook(fake, "All tests pass.", { app: "gemini", raw });
-    expect(fake.calls[1]!.input.task).toBe("the first task");
+    // An older version kept the request under another name, and once in clear.
+    writeFileSync(join(dir, readdirSync(dir)[0]!), JSON.stringify({ task: `log in, the password is ${key}`, refused: [] }));
+    await hook(fake, "All tests pass.", { app: "gemini", raw: { prompt: "and now?" } });
+    expect(fake.calls[1]!.input.background).toMatch(/^log in, the password is \*+/);
     expect(saved()).not.toContain(key);
   });
 

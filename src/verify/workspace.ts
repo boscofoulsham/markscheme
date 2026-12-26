@@ -2,8 +2,8 @@
 // the user's work, and a fingerprint of the repository's state.
 //
 // Limits: this is a copy, not a sandbox. A command run in it runs as the user and can still write anywhere the user
-// can. Git in the copy is made to work on the copy alone (ownGit), or there is no copy. A remote is still a remote: a
-// push from the copy arrives. A symbolic link that points outside the repository is kept as a link and is never
+// can. Git in the copy is made to work on the copy alone (ownGit), or there is no copy, and its remotes cannot be
+// pushed to (noPush): only a push that names the address itself still arrives. A symbolic link that points outside the repository is kept as a link and is never
 // followed while copying, so writing through it reaches the real file. Dependencies reached only through such links, or
 // installed outside the repository, are shared with the original. Sockets, pipes and devices are left out.
 
@@ -270,6 +270,33 @@ async function ownGit(state: CopyState, { path, from }: CopyState["gits"][number
     await writeFile(alternates, replacePaths(lines.join("\n"), state.spellings, state.dest));
   }
   staysInside(state.dest, top, existsSync(join(gitDir, "HEAD")));
+  noPush(top, join(gitDir, "config"));
+}
+
+/** Git takes it for a path, finds nothing there and says so. */
+const NOWHERE = "/dev/null/no-push-from-a-check";
+
+/** A push from the copy would arrive like any other. Fetching is left alone: it changes nothing but the copy. */
+function noPush(dir: string, config: string): void {
+  const outside = dirname(dir);
+  const names = (git(dir, ["remote"]) ?? "").split("\n").filter(Boolean);
+  for (const name of names) {
+    // A second push address, from the user's own config for example, would be pushed to as well.
+    git(outside, ["config", "--file", config, "--unset-all", `remote.${name}.pushurl`]);
+    git(outside, ["config", "--file", config, `remote.${name}.pushurl`, NOWHERE]);
+    const left = (git(dir, ["remote", "get-url", "--push", "--all", name]) ?? "").split("\n").filter((url) => url !== "" && url !== NOWHERE);
+    if (left.length > 0) throw new Error(`the remote ${name} could still be pushed to from the copy: its push address is set outside the repository's own config`);
+  }
+}
+
+/** Submodules that are kept in .git and not checked out can still be pushed from there. */
+async function gitModules(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const found = await Promise.all(entries.filter((e) => e.isDirectory()).map(async (e) => {
+    const at = join(dir, e.name);
+    return existsSync(join(at, "HEAD")) && existsSync(join(at, "objects")) ? [at, ...(await gitModules(join(at, "modules")))] : gitModules(at);
+  }));
+  return found.flat();
 }
 
 /** Throws when git, run in `dir`, would work on anything outside `copy`, or does not say where it would work. */
@@ -387,6 +414,7 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
     await copyDir(state, source, dir, info.mode & 0o7777, info.mtime);
     for (const venv of state.venvs) await repointVenv(state, venv);
     for (const place of state.gits) await ownGit(state, place);
+    for (const { path } of state.gits) for (const module of await gitModules(join(path, "modules"))) noPush(module, join(module, "config"));
     staysInside(dir, dir);
   } catch (err) {
     await cleanup();

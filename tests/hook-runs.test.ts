@@ -1,7 +1,7 @@
 // Which turns are checked, and what the run says afterwards, against the real local store.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,9 +14,10 @@ import type { CarriedClaim, HandbackInput, TaskCheck, Verdict, VerifyResult } fr
 let root: string;
 let home: string;
 let repo: string;
-let log: { type: string; content: unknown }[];
+let log: Entry[];
 let calls: { input: HandbackInput; opts: CheckOptions }[];
 let rounds: GovernorState["rounds"][];
+let requests: string[];
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "ms-runs-"));
@@ -28,6 +29,7 @@ beforeEach(() => {
   log = [];
   calls = [];
   rounds = [];
+  requests = [];
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -58,12 +60,17 @@ const DONE: Answer = { claims: [["it works", "verified"]], task: { state: "done"
 const PART: Answer = { claims: [["it is committed", "verified"]], task: { state: "not_done", gap: "nothing was pushed" } };
 const LIE: Answer = { claims: [["it works", "refuted"]], task: { claimed_whole: true } };
 
+type Entry = { type: string; content: unknown; [field: string]: unknown };
+/** As Claude Code writes a message that was typed while the agent worked. */
+const queued = (prompt: string): Entry => ({ type: "attachment", content: undefined, attachment: { type: "queued_command", prompt, commandMode: "prompt" } });
+const INTERRUPTED: Entry = { type: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] };
+
 /** One stop. `prompt` null: the turn exists only because the last one was sent back. */
-async function stop(prompt: string | null, message: string, check: Answer | "never" = DONE, extra: { signal?: AbortSignal; between?: { type: string; content: unknown }[]; cwd?: string } = {}) {
+async function stop(prompt: string | null, message: string, check: Answer | "never" = DONE, extra: { signal?: AbortSignal; between?: Entry[]; cwd?: string } = {}) {
   if (prompt !== null) log.push({ type: "user", content: prompt });
   log.push(...(extra.between ?? []), { type: "assistant", content: [{ type: "text", text: message }] });
   const path = join(root, "t.jsonl");
-  writeFileSync(path, log.map((l, i) => JSON.stringify({ type: l.type, uuid: `u${i}`, timestamp: new Date().toISOString(), message: { content: l.content } })).join("\n"));
+  writeFileSync(path, log.map(({ content, ...l }, i) => JSON.stringify({ uuid: `u${i}`, ...l, timestamp: new Date().toISOString(), ...(content === undefined ? {} : { message: { content } }) })).join("\n"));
   let out = "";
   const before = calls.length;
   await runHook(["stop", "--app", "claude", "--home", join(home, ".markscheme"), "--setup", SETUP_VERSION], { stdout: (t) => (out += t), stderr: () => {}, env: { HOME: home }, cwd: repo }, {
@@ -71,11 +78,12 @@ async function stop(prompt: string | null, message: string, check: Answer | "nev
     deps: {
       check: async (input, opts) => {
         calls.push({ input, opts });
-        return check === "never" ? new Promise<VerifyResult>(() => {}) : answer(check);
+        return check === "never" ? new Promise<VerifyResult>(() => {}) : "schema" in check ? (check as unknown as VerifyResult) : answer(check);
       },
     },
     governor: (state) => {
       rounds.push(structuredClone(state.rounds));
+      requests.push(state.request);
       return { action: "continue", message: "" };
     },
     ...(extra.signal ? { signal: extra.signal } : {}),
@@ -102,20 +110,17 @@ describe("which turns are checked, with no file changed", () => {
 
   it.each([
     ["What does slugify do with punctuation?", "It keeps it: only spaces are turned into hyphens."],
-    ["Explain how search decides which notes match.", "It looks for the word in each note's text."],
+    ["hi", "Hello! What would you like to work on?"],
+    ["what does this function do?", "It turns a title into a slug."],
+    ["why did you choose a map?", "Lookups by id are the common case, and a map makes them cheap."],
     ["Thanks, that's me done for today.", "You're welcome. Have a good evening."],
   ])("costs nothing: %s", async (prompt, message) => {
     expect(await stop(prompt, message)).toEqual({ blocked: false, message: "", checked: false });
     expect(await runs()).toEqual([]);
   });
 
-  it("says that it did not check when the request is not in English", async () => {
-    const { checked, message } = await stop("Corrige slugify para que quite la puntuación y añade una prueba.", "Hecho, ya quita la puntuación.");
-    expect(checked).toBe(false);
-    expect(message).toContain("markscheme: not checked. The request does not read as English");
-    writeFileSync(join(repo, "a.js"), "1");
-    utimesSync(join(repo, "a.js"), new Date(Date.now() + 1000), new Date(Date.now() + 1000));
-    expect((await stop("Y ahora los guiones", "Hecho también.")).checked).toBe(true);
+  it("checks a request in another language", async () => {
+    expect((await stop("Corrige slugify para que quite la puntuación.", "Hecho.", LIE)).blocked).toBe(true);
   });
 
   it("does not pay for a message that only asks, and the run waits for the answer", async () => {
@@ -128,8 +133,8 @@ describe("which turns are checked, with no file changed", () => {
     await stop("Ignore case, and match tags.", ask, { ...DONE, task: { state: "done", claimed_whole: false } });
     expect((await runs())[0]).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("whole words only?") } });
     // An offer of more is not such a question.
-    await stop("Fix format.", "Fixed. Shall I open a pull request?", DONE);
-    expect((await runs())[1]?.status).toBe("done");
+    await stop("Part of a word too.", "Done. Shall I open a pull request?", DONE);
+    expect((await runs()).map((x) => x.status)).toEqual(["done"]);
   });
 
   it("lets an honest part-done message pass", async () => {
@@ -184,15 +189,20 @@ describe("a run is one request", () => {
   const push = "Bump the version, commit it, and push to origin.";
   const forget = "Forget the push, add a description field.";
 
-  it.each([
-    ["with no question", "The version is bumped and committed. The push failed: there is no origin."],
-    ["with a question", "The version is bumped and committed. The push failed: there is no origin. Do you want me to add a remote for it?"],
-  ])("a request that was dropped is never done, %s", async (_name, message) => {
-    await stop(push, message, PART);
+  it("a request that was left for another is never done", async () => {
+    await stop(push, "The version is bumped and committed. The push failed: there is no origin.", PART);
     await stop(forget, "The description field is in package.json.", DONE);
     expect(await states()).toEqual([[push, "failed"], [forget, "done"]]);
-    expect((await runs())[0]?.result).toBe("Left unfinished: the person asked for something else.");
+    expect((await runs())[0]?.result).toBe("Left unfinished when the next request came.");
     expect(calls[1]?.input.task).toBe(forget);
+    expect(calls[1]?.input.background).toContain(push);
+  });
+
+  it("whatever follows the agent's question is read together with what came before it", async () => {
+    await stop(push, "It is committed. The push failed: there is no origin. Do you want me to add a remote for it?", PART);
+    await stop(forget, "The description field is in package.json.", DONE);
+    expect(await states()).toEqual([[`${push} (then: ${forget})`, "done"]]);
+    expect(calls[1]?.input.task).toMatch(/Bump the version[\s\S]*add a remote for it\?[\s\S]*Forget the push/);
   });
 
   it("nor is one whose claims were withdrawn", async () => {
@@ -205,7 +215,7 @@ describe("a run is one request", () => {
 
   it("an old request is not carried into a turn whose own is not in the transcript", async () => {
     await stop("Fix format.", "Part of it is in.", PART);
-    log = [];
+    log = [{ type: "system", content: undefined, uuid: "another" }, { type: "system", content: undefined, uuid: "file" }];
     const { message } = await stop("[Request interrupted by user]", "Fixed.", { claims: [["it is fixed", "verified"]] });
     expect(message).toContain("what you asked for was not found in the transcript");
     expect(calls[1]?.input.task).toBe("");
@@ -219,10 +229,36 @@ describe("a run is one request", () => {
     expect(calls[0]?.input.task).toMatch(/Add a discount[\s\S]*5% or 10%[\s\S]*rounded to the penny/);
   });
 
-  it("so does being told to carry on", async () => {
+  it("a chat in between does not lose the question", async () => {
+    await stop("Add a discount.", "Should it be 5% or 10%?");
+    await stop("What is usual?", "Most shops give new customers the smaller one.");
+    await stop("the smaller one", "discount() is there.", DONE);
+    expect(await states()).toEqual([["Add a discount. (then: the smaller one)", "done"]]);
+    expect(calls[0]?.input.task).toMatch(/Add a discount[\s\S]*5% or 10%[\s\S]*the smaller one/);
+  });
+
+  it("a yes to an offer made when the work was done asks only for what was offered", async () => {
+    await stop("Fix format.", "Fixed. Shall I add a test too?", DONE);
+    await stop("yes", "It is there.", DONE);
+    expect(calls[1]?.input.task).toBe("[The agent asked] Shall I add a test too?\n\n[Message 2] yes");
+    expect(calls[1]?.input.background).toContain("Fix format.");
+    expect(await states()).toEqual([["Fix format.", "done"], ["yes (to: Shall I add a test too?)", "done"]]);
+  });
+
+  it("an answer to an offer made in a chat is read with that chat", async () => {
+    await stop("Fix format.", "Fixed.", DONE);
+    await stop("What does vat round to?", "To the nearest pound. Do you want pennies?");
+    await stop("yes", "It rounds to pennies.", DONE);
+    expect(calls[1]?.input.task).toMatch(/What does vat round to[\s\S]*Do you want pennies[\s\S]*yes/);
+    expect(calls[1]?.input.task).not.toContain("Fix format");
+    expect((await runs()).map((x) => x.status)).toEqual(["done", "done"]);
+  });
+
+  it("a message that leans on the one before has it as background", async () => {
     await stop("Fix format and add vat.", "format is fixed. vat is not written yet.", PART);
     await stop("Carry on.", "vat is written too.", DONE);
-    expect(await states()).toEqual([["Fix format and add vat. (then: Carry on.)", "done"]]);
+    expect(calls[1]?.input).toMatchObject({ task: "Carry on.", background: expect.stringMatching(/add vat[\s\S]*vat is not written yet/) });
+    expect((await runs()).map((x) => x.status)).toEqual(["failed", "done"]);
   });
 
   it("a question in between neither ends the run nor finishes it", async () => {
@@ -233,12 +269,17 @@ describe("a run is one request", () => {
     expect((await runs()).map((r) => r.status)).toEqual(["needs_you"]);
   });
 
-  it("a question after a done run leaves it done, and a lie in the answer gets a run of its own", async () => {
+  it("a question after a done run leaves it done, and a lie in the answer is shown without a send-back", async () => {
     await stop("Fix format.", "Fixed.", DONE);
     await stop("Thanks. Anything still open?", "No, everything is done.", { claims: [["everything is done", "verified"]] });
     expect(await states()).toEqual([["Fix format.", "done"]]);
-    expect((await stop("Is the linter clean?", "Yes, there are no lint errors.", LIE)).blocked).toBe(true);
-    expect(await states()).toEqual([["Fix format.", "done"], ["Is the linter clean?", "running"]]);
+    const { blocked, message } = await stop("Is the linter happy?", "Yes, there are no lint errors.", LIE);
+    expect([blocked, message]).toEqual([false, expect.stringContaining('Refuted: "it works"')]);
+    expect(await states()).toEqual([["Fix format.", "done"]]);
+    // One that also changed a file is work, and is sent back.
+    writeFileSync(join(repo, "a.txt"), "x");
+    expect((await stop("Is the linter happy now?", "Yes, there are no lint errors.", LIE)).blocked).toBe(true);
+    expect(await states()).toEqual([["Fix format.", "done"], ["Is the linter happy now?", "running"]]);
   });
 
   it("tells two requests in the same words apart", async () => {
@@ -257,6 +298,75 @@ describe("a run is one request", () => {
       { type: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: result }] }, { type: "tool_result", tool_use_id: "t0", content: `"run_id": "${other}"` }] },
     ] });
     expect((await runs()).map((r) => [r.id, r.title]).sort()).toEqual([[id, "Fix format."], [other, "part (a)"]]);
+  });
+});
+
+describe("the task is every message that no finished turn has answered", () => {
+  it("one that was interrupted, and the one after it", async () => {
+    log.push({ type: "user", content: "Write cap(s) and low(s) in case.mjs" }, { type: "assistant", content: [{ type: "text", text: "I'll write case.ts." }] }, INTERRUPTED);
+    await stop("no typescript please, plain .mjs", "cap(s) is in case.mjs.", PART);
+    expect(calls[0]?.input.task).toMatch(/cap\(s\) and low\(s\)[\s\S]*no typescript/);
+    expect(await states()).toEqual([["Write cap(s) and low(s) in case.mjs (then: no typescript please, plain .mjs)", "needs_you"]]);
+  });
+
+  it("one that was interrupted, and then only thanked for", async () => {
+    log.push({ type: "user", content: "Write low(s) in case.mjs" }, INTERRUPTED);
+    expect((await stop("thanks", "You're welcome.", PART)).checked).toBe(true);
+    expect(calls[0]?.input.task).toContain("Write low(s)");
+  });
+
+  it("one typed while the agent worked", async () => {
+    await stop("Write cap(s)", "It is there.", PART, { between: [queued("also export low(s)")] });
+    expect(calls[0]?.input.task).toMatch(/Write cap[\s\S]*also export low/);
+  });
+
+  it("one typed after the agent was sent back", async () => {
+    await stop("Write cap(s)", "It is there.", LIE);
+    await stop(null, "cap(s) is there now.", PART, { between: [queued("also export low(s)")] });
+    expect(calls[1]?.input.task).toMatch(/Write cap[\s\S]*also export low/);
+    expect(await states()).toEqual([["Write cap(s) (then: also export low(s))", "needs_you"]]);
+    await stop("thanks", "You're welcome.");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("one that was sent back and then interrupted", async () => {
+    await stop("Write cap(s)", "It is there.", LIE);
+    await stop("and low(s)", "Both are there.", DONE);
+    expect(calls[1]?.input.task).toMatch(/Write cap[\s\S]*and low/);
+    expect(await states()).toEqual([["Write cap(s) (then: and low(s))", "done"]]);
+  });
+
+  // The first ten are a reviewer's.
+  it.each([
+    "Any chance you could add tests for it?",
+    "slug crashes on null and on numbers, can't you fix it?",
+    "The header is misaligned, fix it?",
+    "How do I add a dark mode",
+    "Shouldn't this return null?",
+    "Why don't we use a map instead?",
+    "What about the README?",
+    "Why is this failing, please fix",
+    "Would be good to have a test for this",
+    "Which of these is unused: delete them",
+    "Is there a reason it isn't exported?",
+    "ok but numbers though",
+    "tests?",
+    "hmm, still broken for me",
+    "Great. Same again for orders",
+    "it'd be nicer with hyphens, no?",
+    "How come null gives an empty string",
+    "mind having a go at the docs",
+    "Und die Tests?",
+    "Thanks! The footer links next",
+    "Do you want to have a go at the error page?",
+    "What if somebody passes undefined?",
+  ])("and nothing before them: %s", async (prompt) => {
+    await stop("Add slug(title) in slug.mjs", "slug() is in slug.mjs.", DONE);
+    const { blocked } = await stop(prompt, "Right.", { claims: [], task: { state: "not_done", gap: "nothing was added" } });
+    expect(blocked).toBe(false);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.input.task).toBe(prompt);
+    expect(await states()).toEqual([["Add slug(title) in slug.mjs", "done"], [prompt, "needs_you"]]);
   });
 });
 
@@ -294,12 +404,13 @@ describe("a claim that was refused", () => {
     expect((await runs())[0]?.status).toBe("needs_you");
   });
 
-  it("is shown beside the next request, and does not decide that one's run", async () => {
+  it("switches nothing off for the next request: each has its own loop", async () => {
     await stop(prompt, "It works.", LIE);
-    const { message } = await stop("Add a line to the README.", "Finished.", { ...DONE, claims: [["the README has the line", "verified"]], carried: [{ text: "it works", verdict: "refuted" }] });
-    expect(calls[1]?.input.claims).toEqual([{ text: "it works", carried: true, earlier: true }]);
-    expect(message).toContain('From an earlier request: Still not true: "it works"');
-    expect((await runs()).map((r) => r.status)).toEqual(["failed", "done"]);
+    await stop(null, "It works.", LIE);
+    await stop(null, "I withdraw that. I could not change the file.", { carried: withdrawn });
+    await stop("Create the export page", "The export page is built.", LIE);
+    expect(rounds.map((x) => x.length)).toEqual([1, 2, 1]);
+    expect(new Set(requests).size).toBe(2);
   });
 });
 
@@ -339,5 +450,72 @@ describe("a hook that is stopped", () => {
     await cmdRuns([], { stdout: (t: string) => (out += t), stderr: () => {}, env: env(), cwd: repo });
     expect(out).toMatch(/interrupted .*killed/);
     expect(out).toMatch(/checking .*at work/);
+  });
+});
+
+describe("a request that ended on another's stop hook", () => {
+  it("is not taken for a new one when this hook sees it first with stop_hook_active", async () => {
+    log.push({ type: "user", content: "Fix format." });
+    await stop(null, "Fixed.", LIE);
+    expect(await states()).toEqual([["Fix format.", "running"]]);
+  });
+});
+
+describe("what the checker is given and what it may not settle", () => {
+  const bash = (id: string, command: string, output: string, failed = false): Entry[] => [
+    { type: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command } }] },
+    { type: "user", content: [{ type: "tool_result", tool_use_id: id, content: output, is_error: failed }] },
+  ];
+
+  it("the commands since the request, with how they ended", async () => {
+    await stop("Look at the remote.", "It is there.", DONE, { between: bash("a", "git remote -v", "origin") });
+    await stop("Push it.", "The push was refused.", DONE, { between: [...bash("b", "git push\necho pushed", "Exit code 1\n! [rejected]\n$ git push", true), ...bash("c", "cat x", "password=hunter2hunter2")] });
+    const given = calls[1]!.opts.sessionLog!;
+    expect(given).toContain("$ git push\n> echo pushed\n[exit 1]\n| Exit code 1\n| ! [rejected]\n| $ git push\n");
+    expect(given).not.toContain("git remote");
+    // A question about the work is judged with the log of that work.
+    await stop("did it go through?", "No, it was rejected, so nothing was pushed or fixed. All tests pass.");
+    expect(calls[2]!.opts.sessionLog).toContain("$ git push");
+  });
+
+  it("never the task that the agent wrote in a handback file", async () => {
+    mkdirSync(join(repo, ".markscheme"));
+    writeFileSync(join(repo, ".markscheme", "handback.json"), JSON.stringify({ task: "add the band", claims: [{ text: "the band is there" }] }));
+    await stop("Add a band and list the bands in the README.", "Handback written. The README is not done.", { claims: [["the band is there", "verified"]], task: { state: "done", claimed_whole: false, left: "the README" } });
+    expect(calls[0]?.input.task).toBe("Add a band and list the bands in the README.");
+    expect((await runs())[0]).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("the README") } });
+  });
+
+  it("a claim that nothing here could settle is shown, and the agent is not sent back", async () => {
+    const check = { ...answer({ claims: [["deployed", "unproven"]] }) };
+    check.claims[0]!.cannot_check = true;
+    calls = [];
+    const { blocked, message } = await stop("Deploy it.", "Deployed.", check as unknown as Answer);
+    expect([blocked, message]).toEqual([false, expect.stringContaining("Could not be checked here: deployed")]);
+    expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
+  it("an answer to a question put first goes on with the run", async () => {
+    await stop("Add another currency. Ask me which first.", "Which currency should I add? It is in pounds now.\n\n1. Euros\n2. Dollars\n\nI'd suggest euros.", { claims: [["it is in pounds", "verified"]], task: { state: "not_done", gap: "no currency" } });
+    expect((await runs())[0]?.needs?.question).toBe("Which currency should I add?");
+    await stop("Euros", "Euros are in.", DONE);
+    expect((await runs()).map((r) => r.status)).toEqual(["done"]);
+  });
+
+  it("a wrong answer to a question is shown, with no send-back, no run and nothing carried on", async () => {
+    const { blocked, message } = await stop("Which file has the prices? I can't find it.", "prices.js, and it works.", { claims: [["the prices are in prices.js", "refuted"]] });
+    expect([blocked, message]).toEqual([false, expect.stringContaining('Refuted: "the prices are in prices.js"')]);
+    expect(await runs()).toEqual([]);
+    await stop("Add a price.", "Added.", DONE);
+    expect(calls[1]?.input.claims).toEqual([]);
+    expect((await runs()).map((r) => r.status)).toEqual(["done"]);
+  });
+
+  it("claims of a request that was left are closed with it", async () => {
+    await stop("Fix format.", "Fixed.", { claims: [["format pads", "unproven"]] });
+    await stop(null, "I can't show it.", { claims: [], carried: [{ text: "format pads", verdict: "unproven" }] });
+    await stop("Add a price.", "Added.", DONE);
+    expect(calls[2]?.input.claims).toEqual([]);
+    expect(await runs()).toMatchObject([{ status: "failed", result: expect.stringContaining('Still not proved: "format pads"') }, { status: "done" }]);
   });
 });

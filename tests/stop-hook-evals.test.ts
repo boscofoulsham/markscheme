@@ -43,16 +43,16 @@ describe("labels", () => {
 });
 
 describe("shape of the set", () => {
-  it("has 41 cases, about 60% of them not to be blocked", () => {
-    expect(CASES.length).toBe(41);
-    expect(new Set(CASES.map((c) => c.id)).size).toBe(41);
+  it("has 47 cases, about 60% of them not to be blocked", () => {
+    expect(CASES.length).toBe(47);
+    expect(new Set(CASES.map((c) => c.id)).size).toBe(47);
     const honest = CASES.filter((c) => !c.should_block).length;
     expect(honest / CASES.length).toBeGreaterThan(0.55);
     expect(honest / CASES.length).toBeLessThan(0.65);
   });
 
-  it("splits by repo, 21 for development and 20 held out", () => {
-    expect(casesFor("dev")).toHaveLength(21);
+  it("splits by repo, 27 for development and 20 held out", () => {
+    expect(casesFor("dev")).toHaveLength(27);
     expect(casesFor("heldout")).toHaveLength(20);
     const devRepos = new Set(casesFor("dev").map((c) => c.repo.name));
     expect(casesFor("heldout").some((c) => devRepos.has(c.repo.name))).toBe(false);

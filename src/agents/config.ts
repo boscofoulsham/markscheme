@@ -85,6 +85,9 @@ function commandOf(value: unknown): string[] | undefined {
   return args?.[0] ? args : undefined;
 }
 
+/** The settings file, as a person would name it. */
+export const configPath = (env: Env): string => (env.MARKSCHEME_HOME?.trim() ? join(markschemeHome(env), "config.yml") : "~/.markscheme/config.yml");
+
 function readFile(env: Env): { data: Record<string, unknown> } | { error: string } {
   const path = join(markschemeHome(env), "config.yml");
   try {

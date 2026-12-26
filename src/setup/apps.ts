@@ -2,6 +2,7 @@
 // the person still has to do by hand. With src/hook/apps.ts, the only place outside src/agents/ that tells apps apart.
 
 import { join } from "node:path";
+import { configPath } from "../agents/config.ts";
 import { SETUP_VERSION } from "../agents/trusted.ts";
 import type { AppId } from "../hook/apps.ts";
 import { DEFAULT_HOOK_TIMEOUT_S } from "../hook/index.ts";
@@ -168,8 +169,16 @@ function mcpChange(path: string, server: Json): Change {
   };
 }
 
-const COMMON_NOTES = [
-  "The checker is chosen from the CLIs you are signed in to. To fix it, write checker: in ~/.markscheme/config.yml, or run setup again with --checker. The hook and the MCP server ignore the MARKSCHEME_CHECKER variable, because a repository can set it.",
+/** Who checks, and where that is changed. */
+function checkerNote(pinned: readonly string[]): string {
+  const given = (flag: string): string | undefined => (pinned.includes(flag) ? pinned[pinned.indexOf(flag) + 1] : undefined);
+  const checker = given("--checker");
+  if (checker) return `The checker is ${checker}. To change it, run setup again with --checker.`;
+  return `The checker is chosen from the CLIs you are signed in to. To fix it, write checker: in ${configPath({ MARKSCHEME_HOME: given("--home") })}, or run setup again with --checker. The hook and the MCP server ignore the MARKSCHEME_CHECKER variable, because a repository can set it.`;
+}
+
+const commonNotes = (pinned: readonly string[]): string[] => [
+  checkerNote(pinned),
   "The hook runs as you, so an agent that sets out to edit these settings can turn it off.",
 ];
 
@@ -190,7 +199,7 @@ function claudePlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
     notes: [
       "Restart Claude Code, then check with /hooks and /mcp.",
       ...(user ? ["Close Claude Code first: it rewrites .claude.json while running."] : ["Claude Code asks you to approve a project's .mcp.json server. It holds a local path, so think before committing it."]),
-      ...COMMON_NOTES,
+      ...commonNotes(pinned),
     ],
   };
 }
@@ -259,7 +268,7 @@ function codexPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pla
       "Codex will not run a new or changed hook until you trust it, and skips it without saying so. Start codex, type /hooks, and trust the markscheme Stop hook. Do this again if the command changes.",
       ...(user ? [] : ["Project settings load only after you have told Codex you trust this project."]),
       "In an existing [mcp_servers.markscheme] entry only the lines that setup wrote are changed. If it is laid out another way, setup says so and leaves it to you.",
-      ...COMMON_NOTES,
+      ...commonNotes(pinned),
     ],
   };
 }
@@ -279,7 +288,7 @@ function geminiPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
       "In a folder Gemini does not trust it turns MCP servers off, user ones too: trust the folder (/permissions) before expecting the tools.",
       "Gemini asks before running a project hook it has not seen, and hides variables that look like secrets from hooks, so run-state posting to a remote store may not work from the hook.",
       "Set up one scope only, or each turn is checked twice.",
-      ...COMMON_NOTES,
+      ...commonNotes(pinned),
     ],
   };
 }
@@ -293,7 +302,7 @@ function antigravityPlan({ scope, home, repo, launcher, pinned }: PlanInput): Pl
       "There is no stop hook for Antigravity yet, so nothing is checked by itself: ask the agent to call verify_done before it says it is done.",
       "Restart Antigravity, then check with /mcp. It asks before it calls an MCP tool.",
       ...(scope === "user" ? [] : ["The file holds a local path, so think before committing it."]),
-      COMMON_NOTES[0]!,
+      checkerNote(pinned),
     ],
   };
 }

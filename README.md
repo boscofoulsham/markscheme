@@ -26,6 +26,8 @@ One rule applies everywhere: **a check that did not run is reported as skipped a
 
 `markscheme verify` takes a handback: the task, and what the agent says is now true. A separate checker tries to prove or refute each claim in a copy of your repository. markscheme then runs the checker's proofs itself. A claim with no proof that reproduces is `unproven`, and a check that did not run is `skipped`, never a pass.
 
+**A check may not push, publish, deploy or send.** The copy cannot push, and a proof that would do any of these is refused. That catches the ordinary cases, not all of them. **A test suite that calls a real service will still call it.** See [what a check may do outside your repository](docs/done-check.md#what-a-check-may-do-outside-your-repository).
+
 **You need:** Node.js 22.18 or newer, git, and one of Claude Code, Codex, Antigravity or Gemini CLI, signed in with a subscription. No API key.
 
 **1. Get the code.**
@@ -85,7 +87,7 @@ node src/cli.ts setup antigravity --write   # personal Google plans; adds the MC
 node src/cli.ts setup gemini --write   # Gemini CLI needs an enterprise licence now
 ```
 
-This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message when files have changed, when you asked for a change, or when the message says that something is done. A plain question or thanks costs nothing. It sends the agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
+This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message, unless no file has changed, the message claims nothing, and you only said thanks or asked a plain question. It sends the agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
 
 | App | Run live? |
 |---|---|
@@ -841,7 +843,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **Live judge numbers cover one judge only.** `calibrate` has been run live with Claude Haiku 5.5 through a signed-in Claude CLI: see [examples/calibration/live](examples/calibration/live/README.md). The data is synthetic, with one run per rubric. The direct API path (`anthropic:` and `openai-compatible:`) and judges from other labs are still not run live. The example calibration files use verdicts recorded in agent sessions: see [About the example calibration numbers](#about-the-example-calibration-numbers).
 - **The done check's checker is a model and can be wrong.** Replay shows that a command behaves as the checker said, not that the command tests the claim.
 - **Codex, Antigravity and Gemini are not run live** as checkers or with the hook.
-- **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can reach anything you can. Do not check a repository you do not trust on a machine that matters.
+- **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can reach anything you can. Commands that act on the outside are refused when markscheme recognises them. Do not check a repository you do not trust on a machine that matters.
 - **The hook can be removed.** It runs as the same user as the agent, which could edit its settings or state.
 - **A project can fake the hook's answer.** Claude Code lets a project's settings file run commands as you, through hooks or `BASH_ENV`, before markscheme starts. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 - **The hook reads requests in English only.** With a request in another language and no file changed, it says "not checked", unless the message has an English claim word.
