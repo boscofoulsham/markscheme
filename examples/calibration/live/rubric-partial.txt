@@ -1,0 +1,13 @@
+Rubric rubric-partial (sha256 a03a4ea8a601), judge claude-cli:claude-haiku-5-5 (live)
+Labels: 100 labelled, 60 unlabelled. Split (seed 1): train 20, dev 40, test 40.
+Few-shot examples in the judge prompt: 8 of 20 train items (at most 8, balanced pass and fail).
+
+split   n   TPR   TNR  accuracy  kappa  TP  FN  FP  TN  unknown
+dev    40  0.36  1.00      0.65   0.34   8  14   0  18        0
+test   40  0.50  1.00      0.72   0.47  11  11   0  18        0
+
+Corrected pass rate on 60 unlabelled items: 0.60 (95% interval 0.33 to 1.00, 2000 bootstrap resamples); the judge passed 0.30 of them.
+
+Warnings:
+- test TNR is 1.00 (18 of 18 human fails), so it is the same in every bootstrap resample: the corrected pass rate interval leaves out the uncertainty in TNR and is too narrow
+
