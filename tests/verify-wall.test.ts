@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeOff, findWall, linuxWalls, macProfile, missingNote, needsClosed, notCovered, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
 import { runCommand } from "../src/verify/replay.ts";
 import { settleFindings } from "../src/verify/settle.ts";
+import { killTree } from "../src/util/process-tree.ts";
 import { running } from "./running.ts";
 
 const has = (program: string): boolean => spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
@@ -152,13 +153,14 @@ describe.skipIf(!linux)("the wall on Linux", () => {
       expect(running(word)).toBe(false);
     }, 30_000);
 
-    it.skipIf(!wall.processes)("ends all of it when its own program is killed outright", async () => {
+    it.skipIf(!wall.processes)("ends all of it when the check is killed, also what left its session", async () => {
       const word = long();
       const [program, ...args] = through(wall, ["sh", "-c", `setsid sleep ${word} & echo up; sleep ${word}`], []);
       const child = spawn(program!, args);
       await new Promise((done) => { child.stdout.once("data", done); });
       expect(running(word)).toBe(true);
-      child.kill("SIGKILL");
+      // Not the wall's program alone: where AppArmor puts bubblewrap under a profile of its own, what it starts outlives it.
+      killTree(child.pid);
       for (let i = 0; i < 100 && running(word); i++) await new Promise((done) => setTimeout(done, 20));
       expect(running(word)).toBe(false);
     }, 30_000);
@@ -245,6 +247,7 @@ describe("without a wall", () => {
   it("leaves the project's own tests the variables that they always have", () => {
     const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128", DOCKER_CONTEXT: "prod" };
     closeOff(env, { tests: true });
+    expect(env.npm_config_update_notifier).toBe("false");
     expect(env.https_proxy).toBe("http://proxy.example:3128");
     expect(env.HTTPS_PROXY ?? env.NODE_USE_ENV_PROXY ?? env.DOCKER_CONTEXT).toBeUndefined();
   });

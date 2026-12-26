@@ -284,6 +284,8 @@ const DEAD_PROXY = "http://127.0.0.1:9";
 export function closeOff(env: Env, { wall, tests = false }: { wall?: Wall | undefined; tests?: boolean | undefined }): void {
   if (wall || !tests) for (const name of Object.keys(env)) if (/^(npm_config_)?(https?|all|ftp|no)?_?proxy$/i.test(name)) delete env[name];
   if (wall || !tests) sayOffline(env);
+  // npm's news of a later version comes last, so it would push the result out of `npm test | tail -3`.
+  env.npm_config_update_notifier = "false";
   if (wall?.closes === "machine") ownGradle(env);
   if (!wall && !tests) {
     for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY"]) env[name] = env[name.toLowerCase()] = DEAD_PROXY;
