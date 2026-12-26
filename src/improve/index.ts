@@ -63,10 +63,13 @@ interface Round {
 
 /** Tries that gave nothing to score, after one retry each. */
 interface Lost {
-  current: { dev: number; heldout: number };
-  candidate: { dev: number; heldout: number };
+  current: { dev: number; heldout: number; retried: number };
+  candidate: { dev: number; heldout: number; retried: number };
   judge: number;
 }
+
+/** A candidate lost on the first try this much more often than the current version is not kept, whatever retries gave. */
+const MAX_EXTRA_RETRIED = 0.1;
 
 interface Settings {
   /** The instructions as the runner gets them: with the skill's other files when it has any. */
@@ -88,6 +91,8 @@ async function runCases(instructions: string, cases: readonly SuiteCase[], s: Se
 
 interface Heldout {
   lost: { current: number; candidate: number; judge: number };
+  /** Held-out tries lost the first time, and so run again. */
+  retried: { current: number; candidate: number };
   pairs: CasePair[];
   checks?: GateResult;
   judge?: JudgeResult;
@@ -122,16 +127,23 @@ export async function evaluateHeldout(
   const of = (id: string, arm: string) => done.filter((d) => d.c.id === id && d.arm === arm).sort((a, b) => a.r - b.r).map((d) => d.result);
   const lostBy = (arm: string) => lostIn(done.filter((d) => d.arm === arm).map((d) => d.result));
   const lost = { current: lostBy("current"), candidate: lostBy("candidate"), judge: 0 };
+  const retriedBy = (arm: string) => done.filter((d) => d.arm === arm && d.result.retried).length;
+  const retried = { current: retriedBy("current"), candidate: retriedBy("candidate") };
   if (lost.current > 0) {
     const why = done.find((d) => d.arm === "current" && d.result.lost !== undefined)!.result.lost;
-    return { lost, pairs: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
+    return { lost, retried, pairs: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
   }
   const pairs: CasePair[] = cases.map((c) => ({ id: c.id, current: passRate(of(c.id, "current"))!, candidate: passRate(of(c.id, "candidate"))! }));
   const answers = (id: string, arm: string) => of(id, arm).map((a) => (a.lost === undefined ? a.output : undefined));
   const judged: JudgedCase[] = cases.map((c) => ({ id: c.id, input: c.input, must: must.get(c.id)!, current: answers(c.id, "current"), candidate: answers(c.id, "candidate") }));
   const checks = judgePairs(pairs, alpha, look);
   const judge = await blindJudge(judged, s.judges, look, s.timeoutMs);
-  return { lost: { ...lost, judge: judge.lost ?? 0 }, pairs, checks, judge, ...combine(checks, judge) };
+  const result = { lost: { ...lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, ...combine(checks, judge) };
+  const tries = cases.length * s.repeat;
+  if (result.verdict === "keep" && retried.candidate - retried.current > tries * MAX_EXTRA_RETRIED) {
+    return { ...result, verdict: "not enough evidence", reason: `the candidate was lost on the first try ${retried.candidate} times in ${tries}, the current version ${retried.current}: a second try must not hide that` };
+  }
+  return result;
 }
 
 const lostAll = (results: Map<string, Attempt[]>): number => lostIn([...results.values()].flat());
@@ -167,7 +179,7 @@ function report(rounds: Round[], final: Round, extra: string[]): string {
   for (const r of rounds) {
     lines.push(`## Round ${r.round}: ${r.outcome}`, "", r.reason);
     const l = r.lost;
-    lines.push(`Lost tries, after one retry: current version ${l.current.dev} dev, ${l.current.heldout} held-out; candidate ${l.candidate.dev} dev, ${l.candidate.heldout} held-out; judge comparisons ${l.judge}.`);
+    lines.push(`Lost tries, after one retry: current version ${l.current.dev} dev, ${l.current.heldout} held-out; candidate ${l.candidate.dev} dev, ${l.candidate.heldout} held-out; judge comparisons ${l.judge}. Held-out tries run twice: current ${l.current.retried}, candidate ${l.candidate.retried}.`);
     if (r.dev) lines.push(`Dev pass rate: ${pc(r.dev.current)} now, ${pc(r.dev.candidate)} with the candidate.`);
     if (r.heldout) {
       const h = r.heldout;
@@ -287,7 +299,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   let candidate: string | undefined;
   // A skill's other files are part of it: the runner gets a copy to read, without the suite or the reports.
   let folder = basename(given) === "SKILL.md" ? loadTarget(dirname(given)) : undefined;
-  const exclude = [suiteDir, out];
+  const exclude = [suiteDir, out, ...(v.failures ? [resolve(io.cwd, v.failures)] : [])];
   if (folder) {
     const probe = mkdtempSync(join(tmpdir(), "markscheme-skill-"));
     try {
@@ -326,7 +338,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     const diagnoses: Diagnosis[] = [];
     const history: string[] = [];
     const maxChars = Math.min(MAX_TARGET_CHARS, Math.max(Math.floor(before.length * maxGrowth), before.length + GROWTH_SLACK));
-    const noneLost = (): Lost => ({ current: { dev: lostAll(currentDev), heldout: 0 }, candidate: { dev: 0, heldout: 0 }, judge: 0 });
+    const noneLost = (): Lost => ({ current: { dev: lostAll(currentDev), heldout: 0, retried: 0 }, candidate: { dev: 0, heldout: 0, retried: 0 }, judge: 0 });
     for (let n = 1; n <= maxRounds; n++) {
       if (failures.length === 0) {
         rounds.push({ round: n, outcome: "no candidate", reason: "there is no failure to learn from", changes: [], flags: [], lost: noneLost() });
@@ -397,6 +409,8 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
           round.lost.current.heldout = h.lost.current;
           round.lost.candidate.heldout = h.lost.candidate;
           round.lost.judge = h.lost.judge;
+          round.lost.current.retried = h.retried.current;
+          round.lost.candidate.retried = h.retried.candidate;
           if (h.checks) round.heldout = h.checks;
           if (h.judge) round.judge = h.judge;
           round.pairs = h.pairs;
@@ -426,7 +440,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     return 3;
   }
 
-  const final = rounds.at(-1) ?? { round: 0, outcome: "no candidate" as const, reason: "no round ran", changes: [], flags: [], lost: { current: { dev: 0, heldout: 0 }, candidate: { dev: 0, heldout: 0 }, judge: 0 } };
+  const final = rounds.at(-1) ?? { round: 0, outcome: "no candidate" as const, reason: "no round ran", changes: [], flags: [], lost: { current: { dev: 0, heldout: 0, retried: 0 }, candidate: { dev: 0, heldout: 0, retried: 0 }, judge: 0 } };
   const verdict: Verdict = final.outcome === "keep" ? "keep" : final.outcome === "not enough evidence" ? "not enough evidence" : "reject";
   mkdirSync(out, { recursive: true });
   const patch = candidate === undefined ? "" : unifiedDiff(basename(targetPath), before, candidate);

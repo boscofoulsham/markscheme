@@ -92,10 +92,10 @@ describe("the two held-out tests together", () => {
   const none = judgePairs(pairs([1, 1]), 0.05, 1);
   const judge = (wins: number, losses: number, p: number, prefers: string) => ({ status: "ok" as const, wins, losses, ties: 0, p, prefers });
   it("keeps only when both pass", () => {
-    expect(combine(six, judge(6, 0, 0.031, "candidate"))).toMatchObject({ verdict: "keep", disagree: false });
+    expect(combine(six, judge(7, 0, 0.016, "candidate"))).toMatchObject({ verdict: "keep", disagree: false });
     expect(combine(six, judge(5, 1, 0.22, "candidate"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
     expect(combine(six, judge(0, 6, 0.031, "current"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
-    expect(combine(none, judge(6, 0, 0.031, "candidate"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
+    expect(combine(none, judge(7, 0, 0.016, "candidate"))).toMatchObject({ verdict: "not enough evidence", disagree: true });
     expect(combine(none, judge(0, 0, 1, "neither"))).toMatchObject({ verdict: "reject" });
     expect(combine(six, { status: "skipped", reason: "signed out" })).toMatchObject({ verdict: "not enough evidence" });
   });

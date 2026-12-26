@@ -67,7 +67,8 @@ export function copyTarget(target: Target, dest: string, exclude: readonly strin
   let bytes = 0;
   const walk = (from: string, to: string): void => {
     // A folder of generated evals is never copied: an agent given it would see the held-out cases.
-    if (from !== target.path && isFile(join(from, "heldout.yml"))) return;
+    // Nor a report from improve, which describes held-out results.
+    if (from !== target.path && (isFile(join(from, "heldout.yml")) || isFile(join(from, "candidate.patch")))) return;
     for (const name of readdirSync(from).sort()) {
       const source = join(from, name);
       // Beside a held-out file, everything markscheme wrote there stays out too.

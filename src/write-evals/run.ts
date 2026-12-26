@@ -64,6 +64,8 @@ export interface Attempt extends Scored {
   tokens: number;
   /** Set when the try was lost: no answer, or an answer that could not be judged. */
   lost?: string;
+  /** The first try was lost, and this is the second. */
+  retried?: true;
 }
 
 async function once(version: Version, c: { id: string; input: string; assert: Assertion[] }, runner: Agent, judge: Judge | undefined, timeoutMs: number): Promise<Attempt> {
@@ -79,7 +81,7 @@ async function once(version: Version, c: { id: string; input: string; assert: As
 /** One try and its score, run once more if it is lost. A skipped model stops everything: it is never a failure of the target. */
 export async function attempt(version: Version, c: { id: string; input: string; assert: Assertion[] }, runner: Agent, judge: Judge | undefined, timeoutMs: number): Promise<Attempt> {
   const first = await once(version, c, runner, judge, timeoutMs);
-  return first.lost === undefined ? first : once(version, c, runner, judge, timeoutMs);
+  return first.lost === undefined ? first : { ...(await once(version, c, runner, judge, timeoutMs)), retried: true };
 }
 
 export const lostIn = (attempts: readonly Scored[]): number => attempts.filter((a) => a.passed === null).length;

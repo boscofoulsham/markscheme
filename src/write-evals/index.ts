@@ -18,7 +18,7 @@ import { copyTarget, loadTarget, sha256, type Target } from "./target.ts";
 
 export const WRITE_EVALS_HELP = `markscheme write-evals --target <repo folder | skill folder | file> [--goal "..."] --out <dir>
 
-  --count 20          cases to ask for
+  --count 30          cases to ask for
   --holdout 0.4       share kept back in heldout.yml
   --seed 1            seed of the split
   --agent <spec>      writer, as adapter[:model] (default: the first signed in)
@@ -97,7 +97,7 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
   if (!v.out) throw new UsageError("--out <dir> is required");
   const goal = v.goal?.trim().slice(0, 4000) || undefined;
   if (!v.target && !goal) throw new UsageError("give --target, --goal or both");
-  const count = numberFlag(v.count, "--count", 20, 1, MAX_CASES);
+  const count = numberFlag(v.count, "--count", 30, 1, MAX_CASES);
   const holdout = numberFlag(v.holdout, "--holdout", 0.4, 0.1, 0.9, false);
   const seed = numberFlag(v.seed, "--seed", 1, 0, 2 ** 31);
   const repeat = numberFlag(v.repeat, "--repeat", 2, 1, 10);
@@ -209,7 +209,7 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
       refusedChecks: refused,
       flagged: notScored,
       // Pass rates for every case tried, so the flags can be checked by eye.
-      cases: tried.map((t) => ({ id: t.id, split: flagged.has(t.id) ? "flagged" : dev.some((c) => c.id === t.id) ? "dev" : "heldout", current: t.current, reference: t.reference, broken: t.broken, lost: t.lost })),
+      cases: tried.map((t) => ({ id: t.id, split: flagged.has(t.id) ? "flagged" : dev.some((c) => c.id === t.id) ? "dev" : "heldout", current: t.current, reference: t.reference, broken: t.broken, ...(t.own ? { own: t.own } : {}), lost: t.lost })),
       // Held-out ids only: their results stay out of anything a proposer might be handed.
       targetFails: tried.filter((t) => t.note && dev.some((c) => c.id === t.id)).map((t) => ({ id: t.id, note: t.note })),
       targetFailsHeldout: tried.filter((t) => t.note && heldout.some((c) => c.id === t.id)).length,

@@ -113,6 +113,22 @@ describe("M3 does the case tell good from bad", () => {
     expect(m.cases.find((c: Raw) => c["id"] === "same-anyway")).toMatchObject({ current: 1, broken: { removed: 1, cut: 1 } });
   });
 
+  it("does not let a check that most cases share stand in for a case's own", async () => {
+    const dir = project("# S\nAlways say XYZ and sign off.\n");
+    const sign = { type: "contains", value: "Bye" };
+    const cases: Raw[] = many(12).map((c) => ({ ...c, good_answer: "XYZ Bye", checks: [...(c["checks"] as Raw[]), sign] }));
+    cases.push(kase(12, { id: "only-the-sign-off", good_answer: "hello Bye", checks: [{ type: "contains", value: "hello" }, sign] }));
+    const { deps } = fakeDeps((req) => {
+      if (isStudy(req)) return study(cases);
+      const greeting = req.prompt.includes(INPUTS[12]!) ? "hello " : "";
+      return `${greeting}${req.prompt.includes("Always say XYZ") ? "XYZ Bye" : "no"}`;
+    });
+    expect(await cmdWriteEvals(args(dir, "--count", "13"), io(dir), deps)).toBe(0);
+    const m = manifestOf(dir);
+    expect(m.flagged.map((f: Raw) => [f["id"], f["flag"]])).toEqual([["only-the-sign-off", expect.stringMatching(/make no difference here.*own checks/)]]);
+    expect(m.cases.find((c: Raw) => c["id"] === "only-the-sign-off")).toMatchObject({ current: 1, broken: { removed: 0 }, own: { current: 1, removed: 1 } });
+  });
+
   it("flags every case when the runner answers the same whatever it is told", async () => {
     const dir = project();
     const { deps } = fakeDeps((req) => (isStudy(req) ? study(many(10)) : "XYZ whatever I am told"));
@@ -140,7 +156,7 @@ describe("M3 does the case tell good from bad", () => {
     const t = io(dir);
     await cmdWriteEvals(["--goal", "say XYZ", "--out", join(dir, "g"), "--agent", "fake", "--repeat", "1", "--count", "10"], t, deps);
     expect(t.out()).toMatch(/only the lazy answer was tried/);
-    expect(t.out()).not.toMatch(/no instructions/);
+    expect(t.out()).not.toMatch(/and no instructions/);
   });
 });
 

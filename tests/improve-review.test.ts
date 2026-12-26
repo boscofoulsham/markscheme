@@ -80,6 +80,15 @@ describe("H1 lost tries", () => {
     expect(reportOf(dir).rounds[0].lost).toMatchObject({ candidate: { heldout: 0 }, current: { heldout: 0 } });
   });
 
+  it("does not keep a candidate that has to be asked twice far more often than the current version", async () => {
+    const dir = project();
+    const { deps: d } = deps((arm, _id, n) => (arm === "candidate" && n === 1 ? TIMEOUT : better(arm)));
+    expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
+    expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence" });
+    expect(reportOf(dir).reason).toMatch(/lost on the first try/);
+    expect(reportOf(dir).rounds[0].lost).toMatchObject({ candidate: { heldout: 0, retried: 8 }, current: { retried: 0 } });
+  });
+
   it("gives no verdict when the current version loses held-out tries", async () => {
     const dir = project();
     const { fake, deps: d } = deps((arm, id) => (arm === "current" && id === "yak" ? TIMEOUT : better(arm)));
