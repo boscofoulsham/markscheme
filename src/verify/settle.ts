@@ -21,7 +21,7 @@ import { stopLeftovers } from "./holder.ts";
 import { fakeProofReason, judgeReplay, lacked, outputContains, runCommand, type CommandOutcome } from "./replay.ts";
 import { LOG_FILE, SESSION_LOG, withoutTyped } from "./session-log.ts";
 import type { CarriedClaim, CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
-import { findWall, needsClosed, notCovered, notCoveredNote, noWallNote, socketsToClose, type FoundWall } from "./wall.ts";
+import { findWall, missingNote, needsClosed, notCovered, notCoveredNote, socketsToClose, type FoundWall } from "./wall.ts";
 import { copyRepo, onInterrupt, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
@@ -345,7 +345,8 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const checker: CheckerInfo = o.checker ?? { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
   const by = checker.id === "self-reported" ? checker.id : `${checker.id}:${checker.model ?? "default"}`;
   const found = o.wall ?? (await findWall(o.env ?? process.env, { avoid: pathSpellings(o.repo) }));
-  if (!found.wall && checker.id !== "none") warnings.push(noWallNote(found));
+  const missing = missingNote(found);
+  if (missing !== undefined && checker.id !== "none") warnings.push(missing);
   const open = found.wall && checker.id !== "none" ? await notCovered(found.wall, socketsToClose(o.env ?? process.env)) : [];
   if (open.length > 0) warnings.push(notCoveredNote(open));
   const { replay, withheld } = replayer(o, warnings, found.wall);

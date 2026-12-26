@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeHolder, sweepHolders } from "../src/verify/holder.ts";
+import { running } from "./running.ts";
 
 let dir: string;
 let before: string | undefined;
@@ -18,7 +19,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 const src = (path: string): string => JSON.stringify(new URL(`../src/verify/${path}`, import.meta.url).href);
-const gone = (pid: string): boolean => { try { return / Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return true; } };
+let checks = 0;
 const until = async (done: () => boolean): Promise<void> => { for (let i = 0; i < 200 && !done(); i++) await new Promise((go) => setTimeout(go, 50)); };
 
 describe.skipIf(process.platform !== "linux")("what a check leaves behind", () => {
@@ -44,37 +45,36 @@ describe.skipIf(process.platform !== "linux")("what a check leaves behind", () =
   });
 
   /** A check whose proof starts a daemon and goes on for good. */
-  const check = (): { child: ReturnType<typeof spawn>; pid: () => string } => {
+  const check = (walled: boolean): { child: ReturnType<typeof spawn>; word: string } => {
     const repo = join(dir, "repo");
-    const pid = join(dir, "pid");
+    const word = `300.${process.pid}${++checks}`;
     mkdirSync(repo);
     writeFileSync(join(repo, "a.txt"), "a\n");
-    writeFileSync(join(repo, "d.sh"), `(setsid sh -c 'sleep 300 & echo $! > ${pid}; exit' >/dev/null 2>&1 &)\nsleep 300\n`);
-    const code = `import(${src("settle.ts")}).then((m) => m.settleFindings({ input: { task: "", claims: [{ text: "a" }], files_changed: [], commands_run: [] }, repo: ${JSON.stringify(repo)}, findings: [{ claim: 0, verdict: "verified", reason: "r", proofs: [{ command: "sh d.sh", exit_code: 0, output_contains: "" }] }] }))`;
-    return { child: spawn(process.execPath, ["--no-warnings", "-e", code], { env: process.env, stdio: "ignore" }), pid: () => { try { return readFileSync(pid, "utf8").trim(); } catch { return ""; } } };
+    writeFileSync(join(repo, "d.sh"), `(setsid sh -c 'sleep ${word} & exit' >/dev/null 2>&1 &)\nsleep 300\n`);
+    const code = `import(${src("settle.ts")}).then((m) => m.settleFindings({ ${walled ? "" : `wall: { why: "made up" }, `}input: { task: "", claims: [{ text: "a" }], files_changed: [], commands_run: [] }, repo: ${JSON.stringify(repo)}, findings: [{ claim: 0, verdict: "verified", reason: "r", proofs: [{ command: "sh d.sh", exit_code: 0, output_contains: "" }] }] }))`;
+    return { child: spawn(process.execPath, ["--no-warnings", "-e", code], { env: process.env, stdio: "ignore" }), word };
   };
 
-  it.each(["SIGINT", "SIGTERM"] as const)("is nothing after %s: neither a daemon nor a folder", async (signal) => {
-    const { child, pid } = check();
-    await until(() => pid() !== "");
+  it.each([["SIGINT", true], ["SIGTERM", true], ["SIGTERM", false]] as const)("is nothing after %s: neither a daemon nor a folder (with a wall: %s)", async (signal, walled) => {
+    const { child, word } = check(walled);
+    await until(() => running(word));
     const ended = new Promise((done) => { child.on("exit", done); });
     child.kill(signal);
     await ended;
-    expect(pid()).toMatch(/^\d+$/);
-    expect(gone(pid())).toBe(true);
+    expect(running(word)).toBe(false);
     expect(readdirSync(dir).filter((name) => name.startsWith("markscheme-"))).toEqual([]);
   }, 30_000);
 
-  it("is swept up by the next check after a hard kill", async () => {
-    const { child, pid } = check();
-    await until(() => pid() !== "");
+  it.each([true, false])("is swept up by the next check after a hard kill (with a wall: %s)", async (walled) => {
+    const { child, word } = check(walled);
+    await until(() => running(word));
     const ended = new Promise((done) => { child.on("exit", done); });
     child.kill("SIGKILL");
     await ended;
-    expect(gone(pid())).toBe(false);
+    expect(running(word)).toBe(true);
     expect(readdirSync(dir).filter((name) => name.startsWith("markscheme-verify-"))).toHaveLength(1);
     sweepHolders();
-    expect(gone(pid())).toBe(true);
+    expect(running(word)).toBe(false);
     expect(readdirSync(dir).filter((name) => name.startsWith("markscheme-verify-"))).toEqual([]);
   }, 30_000);
 });

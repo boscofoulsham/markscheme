@@ -1,16 +1,24 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeOff, findWall, linuxWalls, macProfile, needsClosed, notCovered, noWallNote, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
+import { closeOff, findWall, linuxWalls, macProfile, missingNote, needsClosed, notCovered, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
 import { runCommand } from "../src/verify/replay.ts";
 import { settleFindings } from "../src/verify/settle.ts";
+import { running } from "./running.ts";
 
 const has = (program: string): boolean => spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
 const linux = process.platform === "linux";
 const { wall: here } = await findWall(process.env);
+const named = (wall: Wall): string => `${wall.kind}${wall.asRoot ? " as root" : ""}${wall.processes ? "" : ", without the part for processes"}`;
+const all = linux ? linuxWalls(process.env, []) : [];
+const holding: Wall[] = [];
+for (const wall of all) if ((await whatHolds(wall)) === undefined) holding.push(wall);
+let words = 0;
+/** A time for `sleep` that no other program has. */
+const long = (): string => `300.${process.pid}${++words}`;
 
 describe.skipIf(!linux)("the wall on Linux", () => {
   let dir: string;
@@ -34,20 +42,22 @@ describe.skipIf(!linux)("the wall on Linux", () => {
   const run = (wall: Wall, command: string, timeoutMs = 20_000) => runCommand(command, { cwd: dir, env: { PATH: process.env.PATH }, timeoutMs, behind: (argv) => through(wall, argv, socketsToClose({})) });
   const ask = (to: string): string => `node -e 'require("net").connect(${to}).on("data",d=>console.log(String(d))).on("error",e=>{console.log(e.code);process.exit(3)})'`;
 
-  const walls = linuxWalls(process.env, []).map((wall) => [`${wall.kind}${wall.asRoot ? " as root" : ""}`, wall] as const);
   it("is looked for in every way that this system has the programs for", () => {
-    expect(walls.length > 0).toBe(has("unshare") || has("bwrap"));
+    expect(all.length > 0).toBe(has("unshare") || has("bwrap"));
   });
 
-  describe.each(walls)("%s", (_name, wall) => {
+  describe.each(all.map((wall) => [named(wall), wall] as const))("%s", (_name, wall) => {
     it("holds, or is not used", async () => {
       const holds = await whatHolds(wall);
       if (holds === undefined) expect((await run(wall, ask(`${port},"127.0.0.1"`))).output).toMatch(/ECONNREFUSED/);
     }, 30_000);
   });
 
-  describe.skipIf(!here)("the one that is used", () => {
-    const wall = here!;
+  it("is the first that holds, so one with the part for processes where the system allows it", () => {
+    expect(here).toEqual(holding[0]);
+  });
+
+  describe.each(holding.map((wall) => [named(wall), wall] as const))("%s, which holds", (_name, wall) => {
     it("lets a server inside answer, and nothing outside it", async () => {
       expect((await run(wall, `node -e 'const s=require("http").createServer((q,r)=>r.end("mine")).listen(0,"127.0.0.1",async()=>{console.log(await (await fetch("http://localhost:"+s.address().port)).text());s.close()})'`)).output).toBe("mine\n");
       expect(await run(wall, ask(`${port},"127.0.0.1"`))).toMatchObject({ exitCode: 3, output: "ECONNREFUSED\n" });
@@ -74,6 +84,7 @@ describe.skipIf(!linux)("the wall on Linux", () => {
         }
       } finally {
         for (const child of others) child.kill("SIGKILL");
+        for (const name of ["rel.sock", "ns.sock"]) rmSync(join(dir, name), { force: true });
       }
     }, 30_000);
 
@@ -81,9 +92,9 @@ describe.skipIf(!linux)("the wall on Linux", () => {
       const sockets = [join(dir, "db.sock")];
       expect(await notCovered(wall, sockets)).toEqual([]);
       const fake = join(dir, "fake");
-      mkdirSync(fake);
+      mkdirSync(fake, { recursive: true });
       writeFileSync(join(fake, "mount"), "#!/bin/sh\nexit 32\n", { mode: 0o755 });
-      const failing = linuxWalls({ PATH: `${fake}:${process.env.PATH}` }, []).find((w) => w.kind === "unshare");
+      const failing = linuxWalls({ PATH: `${fake}:${process.env.PATH}` }, []).find((w) => named(w) === named(wall));
       if (wall.kind !== "unshare" || !failing) return;
       expect(await notCovered(failing, sockets)).toEqual(sockets);
       const result = await settleFindings({ input: { task: "", claims: [{ text: "a" }], files_changed: [], commands_run: [] }, findings: [], repo: fake, env: { ...process.env, DOCKER_HOST: `unix://${sockets[0]}` }, wall: { wall: failing } });
@@ -103,10 +114,63 @@ describe.skipIf(!linux)("the wall on Linux", () => {
     }, 30_000);
 
     it("lets the time limit stop everything that was started inside", async () => {
-      const ran = await run(wall, "setsid sleep 300 & echo $! > pid; sleep 300", 1500);
-      expect(ran).toMatchObject({ timedOut: true });
-      const pid = readFileSync(join(dir, "pid"), "utf8").trim();
-      expect(existsSync(`/proc/${pid}`) && !/ Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))).toBe(false);
+      const [one, two] = [long(), long()];
+      const stopped = run(wall, `setsid sleep ${one} & sleep ${two}`, 1500);
+      await new Promise((done) => setTimeout(done, 1000));
+      expect([running(one), running(two)]).toEqual([true, true]);
+      expect(await stopped).toMatchObject({ timedOut: true });
+      expect([running(one), running(two)]).toEqual([false, false]);
+    }, 30_000);
+
+    it.skipIf(!wall.processes)("shows a command no process but its own, and lets it stop no other", async () => {
+      const word = long();
+      const theirs = spawn("sleep", [word]);
+      try {
+        const ran = await run(wall, `kill ${theirs.pid}; kill -9 ${theirs.pid}; pkill -9 -x sleep; pkill -9 -f 'sleep ${word.slice(0, 6)}[0-9]'; killall -9 sleep; kill -9 -1; true`);
+        expect(ran.output.match(/No such process/g)).toHaveLength(3);
+        expect((await run(wall, "ps -e -o comm= | tr '\\n' ' '; echo $$; sleep 5 & pgrep -x sleep | wc -l; [ \"$(pgrep -x sleep)\" = $! ] && echo same; kill $!; wait $!; echo $?")).output).toMatch(/^sh bash ps tr \d+\n1\nsame\n143\n$/);
+        expect(running(word)).toBe(true);
+        expect(theirs.exitCode ?? theirs.signalCode).toBeNull();
+      } finally {
+        theirs.kill("SIGKILL");
+      }
+    }, 30_000);
+
+    it.skipIf(!wall.processes)("gives the code that a shell gives for a signal, and adds no words of its own", async () => {
+      for (const [command, code] of [["kill -TERM $$", 143], ["kill -SEGV $$", 139], ["kill -9 $$", 137], ["exec node -e 'process.abort()' 2>/dev/null", 134], ["exit 124", 124], ["trap 'echo bye; exit 5' TERM; kill $$; sleep 1", 5]] as const) {
+        expect(await run(wall, command), command).toMatchObject({ exitCode: code, output: code === 5 ? "bye\n" : "" });
+      }
+    }, 30_000);
+
+    it.skipIf(!wall.processes)("clears up orphans, and ends what outlives the command after a moment to say its last words", async () => {
+      expect((await run(wall, "(setsid sleep 0.1 &); (sleep 0.1 &); sleep 0.6; ps -e -o stat= | grep -c Z")).output).toBe("0\n");
+      expect((await run(wall, "exec > >(sleep 0.2; cat; echo last); echo first")).output).toBe("first\nlast\n");
+      const word = long();
+      const ran = await run(wall, `(setsid sleep ${word} >/dev/null 2>&1 &); sleep 0.2; exit 4`);
+      expect(ran).toMatchObject({ exitCode: 4, output: "" });
+      expect(ran.ms).toBeLessThan(3000);
+      expect(running(word)).toBe(false);
+    }, 30_000);
+
+    it.skipIf(!wall.processes)("ends all of it when its own program is killed outright", async () => {
+      const word = long();
+      const [program, ...args] = through(wall, ["sh", "-c", `setsid sleep ${word} & echo up; sleep ${word}`], []);
+      const child = spawn(program!, args);
+      await new Promise((done) => { child.stdout.once("data", done); });
+      expect(running(word)).toBe(true);
+      child.kill("SIGKILL");
+      for (let i = 0; i < 100 && running(word); i++) await new Promise((done) => setTimeout(done, 20));
+      expect(running(word)).toBe(false);
+    }, 30_000);
+
+    it.skipIf(!wall.processes)("does not let a server take the lock file of another for a left one", async () => {
+      // As Postgres does: a pid that does not run means that the file can go.
+      const lock = join(dir, "db.sock.lock");
+      writeFileSync(lock, `${process.pid}\n`);
+      const ran = await run(wall, `cat db.sock.lock; kill -0 ${process.pid} || rm -f db.sock.lock db.sock; echo mine > other.lock; rm other.lock && echo gone`);
+      expect(ran.output).toMatch(new RegExp(`^${process.pid}\n[^]*busy[^]*busy[^]*\ngone\n$`));
+      expect(readFileSync(lock, "utf8")).toBe(`${process.pid}\n`);
+      rmSync(lock);
     }, 30_000);
 
     it("works for an ordinary user as well, who stays that user", async () => {
@@ -128,7 +192,19 @@ describe.skipIf(!linux)("the wall on Linux", () => {
     const found = await findWall({ PATH: dir }, { fresh: true, folders: [] });
     expect(found.wall).toBeUndefined();
     expect(found.why).toBeTruthy();
-    expect(noWallNote(found)).toContain("the network is not closed to checks here");
+    expect(missingNote(found)).toContain("the network is not closed to checks here");
+  }, 30_000);
+
+  it("goes without the part for processes where the system does not allow that, and says so", async () => {
+    // A container that covers parts of /proc lets nobody mount a new one.
+    const real = spawnSync("sh", ["-c", "command -v unshare"], { encoding: "utf8" }).stdout.trim();
+    if (real === "" || !holding.some((wall) => wall.kind === "unshare" && !wall.processes)) return;
+    writeFileSync(join(dir, "unshare"), `#!/bin/sh\ncase " $* " in *" --mount-proc "*) echo 'unshare: mount /proc failed: Operation not permitted' >&2; exit 1;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    const found = await findWall({ PATH: `${dir}:/usr/bin:/bin` }, { fresh: true, folders: [] });
+    expect(found.wall).toMatchObject({ program: join(dir, "unshare"), closes: "machine" });
+    expect(found.wall?.processes).toBeFalsy();
+    expect(missingNote(found)).toMatch(/^the programs of this machine are not closed to checks here \(.*mount \/proc failed: Operation not permitted\)/);
+    expect(missingNote({ wall: holding[0]! })).toBeUndefined();
   }, 30_000);
 
   it("is not believed when the program only pretends", async () => {
@@ -218,9 +294,12 @@ describe("the wall on a Mac (its text only: not run on a Mac)", () => {
     expect(profile).toContain("(allow network-outbound (remote unix-socket))");
     expect(lines.at(-1)).toBe('(deny network-outbound (literal "/private/var/run/docker.sock") (literal "/Users/a \\"b\\"/x.sock"))');
     expect(macProfile([])).not.toContain("literal");
+    expect(profile).not.toContain("signal");
+    expect(macProfile([], true).split("\n").slice(2, 4)).toEqual(["(deny signal)", "(allow signal (target same-sandbox))"]);
   });
   it("is put in front of the command", () => {
     const wall: Wall = { kind: "sandbox-exec", program: "/usr/bin/sandbox-exec", closes: "outside" };
     expect(through(wall, ["/bin/bash", "-c", "x"], [])).toEqual(["/usr/bin/sandbox-exec", "-p", macProfile([]), "/bin/bash", "-c", "x"]);
+    expect(through({ ...wall, processes: true }, ["x"], [])[2]).toBe(macProfile([], true));
   });
 });

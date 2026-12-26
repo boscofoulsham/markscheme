@@ -8,6 +8,7 @@ import { rollUp, settleFindings } from "../src/verify/settle.ts";
 import { formatSessionLog } from "../src/verify/session-log.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
 import { findWall } from "../src/verify/wall.ts";
+import { running } from "./running.ts";
 
 const { wall } = await findWall(process.env);
 const none = { why: "made up" };
@@ -86,11 +87,13 @@ describe("a check that stays inside", () => {
 
   it.skipIf(process.platform !== "linux")("leaves no daemon running that a proof started", async () => {
     // Twice removed from the shell, in a session of its own, as pg_ctl starts Postgres.
-    const start = "(setsid sh -c 'sleep 300 & echo $! > pid; exit' >/dev/null 2>&1 &) ; sleep 0.5; cat pid; exit 3";
-    const result = await settleFindings({ input: input(["d"]), findings: [finding(0, "verified", start, "", 3)], repo, env });
-    const pid = result.claims[0]!.proofs[0]!.replay_output!.trim();
-    expect(pid).toMatch(/^\d+$/);
-    expect(existsSync(`/proc/${pid}`) && !/ Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))).toBe(false);
+    const word = `300.${process.pid}3`;
+    const start = `(setsid sh -c 'sleep ${word} & exit' >/dev/null 2>&1 &) ; sleep 0.5; pgrep -f 'sleep ${word.slice(0, -1)}[3]' >/dev/null && echo up; exit 3`;
+    for (const how of [{}, { wall: none }]) {
+      const result = await settleFindings({ input: input(["d"]), findings: [finding(0, "verified", start, "up", 3)], repo, env, ...how });
+      expect(result.claims[0]!.verdict).toBe("verified");
+      expect(running(word)).toBe(false);
+    }
   });
 
   it("does not check what needs Docker, and holds nothing against the builder", async () => {

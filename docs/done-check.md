@@ -17,11 +17,13 @@ A check runs your project's code, and a copy of the repository does not help wit
 | Other machines: a deploy, an API, a remote database | closed | closed | web requests that use the proxy variables go nowhere, your tests' excepted; anything else gets out |
 | Services already on this machine, such as your development database | closed | **open** | **open** |
 | Docker and Podman | closed | closed | closed by their variables; a program that names the socket itself gets through |
+| Your running programs: a test that stops every `postgres`, for example | closed | closed | **open** |
 | Servers and databases that a test starts itself | work | work | work |
 | `git push`, publish and deploy commands | not run | not run | not run |
 | Your files, with your own rights | **open** | **open** | **open** |
 
-- **Linux** needs `unshare` (util-linux) or bubblewrap. Each command gets a network of its own. Many containers do not allow that, and nor does Ubuntu 23.10 or newer for ordinary programs, unless `kernel.apparmor_restrict_unprivileged_userns` is 0.
+- **Linux** needs `unshare` (util-linux) or bubblewrap. Each command gets a network and a list of processes of its own, and all that it started ends with it. Many containers do not allow that, and nor does Ubuntu 23.10 or newer for ordinary programs, unless `kernel.apparmor_restrict_unprivileged_userns` is 0.
+- **A wall without the part for processes** is used where the system allows no more, as in some containers. The result says so in a warning. What a check runs can then stop your programs.
 - **No wall:** the result says so in a warning, and so does `markscheme setup`. The checker is still told to stay inside, and does not get your secrets.
 - **Commands that push, publish or deploy are never run.** markscheme reads the command, and the shell scripts, `package.json` scripts, `Makefile` and `justfile` targets it would run. It does not read code in other languages: the wall is there for that. Such a claim is asked about once more, and is then `unproven` with the reason.
 - **The copy cannot push.** Every remote in it has a push address that leads nowhere. It can still fetch from a remote on this machine, also one with a relative address.
@@ -41,10 +43,11 @@ A check runs your project's code, and a copy of the repository does not help wit
 
 **What the wall does not do:**
 
-- **It does not close off processes.** What a check runs has your rights, so it can stop your programs, or put a letter in this machine's own mail queue. `mail`, `sendmail`, `at` and `crontab` commands are not run, but code that does the same is not read.
+- It does not close this machine's own mail queue. `mail`, `sendmail`, `at` and `crontab` commands are not run, but code that does the same is not read.
 - Two kinds of local service stay open. One is a service whose socket belongs to another user's program, when that socket has a relative path or lies in a container's shared folder. The other is one that takes messages without a connection, such as the system log. A socket that could not be closed is named in a warning.
 - What a failing test does not say, markscheme does not know. A test that only reports `null` or a status 500 because a service was missing can still refute a claim.
 - It does not close your files. A test can still delete what you can delete. A real local service that is reached through files, such as an SQLite database outside the repository, is open too.
+- A check cannot see your programs, so one that reads a pid file of yours takes your program for ended. The lock files beside sockets, such as those of Postgres and MySQL, are protected.
 - Each command gets its own folder in `TMPDIR`, which is removed with the check. **`/tmp` itself is shared** with everything else on the machine: a script that writes to a fixed path there can meet, or overwrite, another program's files.
 - A program that must reach the network to start, such as `npx` with a package that is not installed, fails.
 
@@ -389,6 +392,7 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool that a check does not have, or take over 2 minutes |
 | `not checked here: needs Docker` | Docker is closed to checks. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `the network is not closed to checks here` | This system has no wall that markscheme can use. The same section says what is still stopped, and what Linux needs |
+| `the programs of this machine are not closed to checks here` | The wall works here without its part for processes. The same section says what that means |
 | `its output shows trouble with a connection` | The proof expected a service that already runs on this machine, or the web. A check has a network of its own |
 | `service(s) on this machine could not be closed to checks` | The wall could not cover the sockets that it names, so a program that a check runs can reach those services |
 | `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |

@@ -1,13 +1,18 @@
-// The wall round every command of a check: a network of its own, with nothing in it but what the command starts itself.
-// It is the system's own, so it does not matter how a program tries to reach out.
+// The wall round every command of a check: a network and a list of processes of its own, with nothing in them but what
+// the command starts itself. It is the system's own, so it does not matter how a program tries to reach out.
 //
 // Linux: `unshare` or bubblewrap give the command a network with its own loopback, and the sockets that services on
-// this machine listen on are covered up, Docker's among them. Mac: `sandbox-exec` denies connections to other machines;
-// a service on this machine still answers there, but for Docker. Written from Apple's and others' profiles, and not
-// yet run on a Mac.
+// this machine listen on are covered up, Docker's among them. It sees no process of this machine, so it can stop none,
+// and all that it started ends with it. Mac: `sandbox-exec` denies connections to other machines, and signals to other
+// programs; a service on this machine still answers there, but for Docker. Written from Apple's and others' profiles,
+// and not yet run on a Mac.
+//
+// Shared memory (the IPC namespace) stays shared on purpose: by it Postgres knows that a data folder is in use, when it
+// cannot see the process that uses it.
 //
 // A wall is used only when it has been seen to hold, once in each process: a server inside must answer, and a service
-// outside must not. Where there is none, `closeOff` still points the usual variables at nothing, and the result says so.
+// outside must not. Some containers do not allow the part for processes, so the wall is then tried without it. Where
+// there is none, `closeOff` still points the usual variables at nothing. The result says what is missing.
 
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
@@ -25,17 +30,20 @@ export interface Wall {
   program: string;
   /** "machine": services on this machine are out of reach too. "outside": only other machines are. */
   closes: "machine" | "outside";
+  /** It hides the processes of this machine as well, or on a Mac takes no signals to them. */
+  processes?: boolean;
   /** Root needs no user namespace, and is better off without: in one, no other user exists. */
   asRoot?: boolean;
-  /** For unshare: the shell, what it is told to do first, and the user to go back to. */
+  /** On Linux: the shell and `sleep`. For unshare: what the shell is told to do first, and the user to go back to. */
   sh?: string;
+  sleep?: string;
   prepare?: string;
   user?: { unshare: string; uid: number; gid: number };
 }
 
 export interface FoundWall {
   wall?: Wall;
-  /** Why there is none. */
+  /** Why there is none, or why it has no part for processes. */
   why?: string;
 }
 
@@ -46,18 +54,26 @@ const PYTHON_UP = `import fcntl,socket,struct; s=socket.socket(); r=fcntl.ioctl(
 
 const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
+/**
+ * What the first process does, which has to outlive the command: it clears up orphans, and everything else is killed when
+ * it ends. A signal has no effect on it, so the command cannot be it. What still runs after the command, such as a `tee`
+ * with the last lines, gets half a second.
+ */
+const firstProcess = (sleep: string): string =>
+  `exec 3>&2 2>/dev/null; (exec "$@" 2>&3 3>&-); code=$?; n=5; while set -- /proc/[0-9]*; [ $# -gt 1 ] && [ "$n" -gt 0 ]; do ${quoted(sleep)} 0.1; n=$((n - 1)); done; exit "$code"`;
+
 /** The ways to a wall on Linux that this machine has the programs for, best first. Whether one holds is for whatHolds. */
 export function linuxWalls(env: Env, avoid: readonly string[], who?: { uid: number; gid: number }, folders: readonly string[] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"]): Wall[] {
   const search = { PATH: [env.PATH ?? "", ...folders].join(":") };
   const find = (name: string): string | undefined => findBinary(name, search, avoid);
   const { uid, gid } = who ?? { uid: process.getuid?.() ?? -1, gid: process.getgid?.() ?? -1 };
   const walls: Wall[] = [];
-  const [unshare, sh, mount] = [find("unshare"), find("sh"), find("mount")];
+  const [unshare, sh, mount, sleep] = [find("unshare"), find("sh"), find("mount"), find("sleep")];
   if (unshare && sh && mount) {
     const ways = [["ip", ["link set lo up", `addr add ${OWN_ADDRESS}/32 dev lo`]], ["perl", [`-e ${quoted(PERL_UP)}`]], ["python3", [`-I -S -c ${quoted(PYTHON_UP)}`]]] as const;
     const up = ways.flatMap(([name, steps]) => { const path = find(name); return path ? [steps.map((args) => `${quoted(path)} ${args} 2>/dev/null`).join(" && ")] : []; });
     if (up.length > 0) {
-      const prepare = `${up.join(" || ")}; n=$1; shift; while [ "$n" -gt 0 ]; do ${quoted(mount)} --bind /dev/null "$1" 2>/dev/null; n=$((n - 1)); shift; done; exec "$@"`;
+      const prepare = `${up.join(" || ")}; n=$1; shift; while [ "$n" -gt 0 ]; do ${quoted(mount)} --bind "$1" "$2" 2>/dev/null; n=$((n - 1)); shift 2; done; `;
       const base = { kind: "unshare", program: unshare, closes: "machine", sh, prepare } as const;
       if (uid === 0) walls.push({ ...base, asRoot: true });
       walls.push({ ...base, ...(uid === 0 ? {} : { user: { unshare, uid, gid } }) });
@@ -65,16 +81,24 @@ export function linuxWalls(env: Env, avoid: readonly string[], who?: { uid: numb
   }
   const bwrap = find("bwrap");
   if (bwrap) walls.push({ kind: "bwrap", program: bwrap, closes: "machine" });
-  return walls;
+  return [...(sh && sleep ? walls.map((wall) => ({ ...wall, processes: true, sh, sleep })) : []), ...walls];
 }
+
+/**
+ * What says "in use" to a server by the pid in it: beside a socket, as Postgres and MySQL do, and for an X display. That
+ * pid is not seen behind the wall, so a server there would take the file for a left one and remove it.
+ */
+const lockFiles = (sockets: readonly string[]): string[] =>
+  [...sockets.map((path) => `${path}.lock`), ...listed("/tmp").filter((name) => /^\.X\d+-lock$/.test(name)).map((name) => `/tmp/${name}`)].filter((path) => existsSync(path));
 
 const profileString = (text: string): string => `"${text.replace(/["\\]/g, "\\$&")}"`;
 
 /** The rules for sandbox-exec. Of those that fit a connection, the last one counts. */
-export function macProfile(sockets: readonly string[]): string {
+export function macProfile(sockets: readonly string[], processes = false): string {
   return [
     "(version 1)",
     "(allow default)",
+    ...(processes ? ["(deny signal)", "(allow signal (target same-sandbox))"] : []),
     "(deny network-outbound)",
     '(allow network-outbound (remote ip "localhost:*"))',
     "(allow network-outbound (remote unix-socket))",
@@ -84,10 +108,17 @@ export function macProfile(sockets: readonly string[]): string {
 
 /** What to start instead of `argv`, so that it runs behind the wall with these sockets closed to it. */
 export function through(wall: Wall, argv: readonly string[], sockets: readonly string[]): string[] {
-  if (wall.kind === "sandbox-exec") return [wall.program, "-p", macProfile(sockets), ...argv];
-  if (wall.kind === "bwrap") return [wall.program, "--dev-bind", "/", "/", "--unshare-net", ...sockets.flatMap((path) => ["--dev-bind", "/dev/null", path]), "--", ...argv];
+  if (wall.kind === "sandbox-exec") return [wall.program, "-p", macProfile(sockets, wall.processes), ...argv];
+  // A file that is mounted on itself can be read, but not removed.
+  const mounts = [...sockets.map((path) => ["/dev/null", path]), ...(wall.processes ? lockFiles(sockets).map((path) => [path, path]) : [])];
+  const first = wall.processes ? firstProcess(wall.sleep!) : 'exec "$@"';
+  if (wall.kind === "bwrap") {
+    const own = wall.processes ? ["--unshare-pid", "--as-pid-1", "--die-with-parent", "--proc", "/proc"] : [];
+    return [wall.program, "--dev-bind", "/", "/", "--unshare-net", ...own, ...mounts.flatMap((pair) => ["--dev-bind-try", ...pair]), "--", ...(wall.processes ? [wall.sh!, "-c", first, "sh"] : []), ...argv];
+  }
+  const own = wall.processes ? ["--pid", "--fork", "--kill-child", "--mount-proc"] : [];
   const back = wall.user ? [wall.user.unshare, "-U", `--map-user=${wall.user.uid}`, `--map-group=${wall.user.gid}`] : [];
-  return [wall.program, wall.asRoot ? "-nm" : "-rnm", wall.sh!, "-c", wall.prepare!, "sh", String(sockets.length), ...sockets, ...back, ...argv];
+  return [wall.program, wall.asRoot ? "-nm" : "-rnm", ...own, wall.sh!, "-c", `${wall.prepare!}${first}`, "sh", String(mounts.length), ...mounts.flat(), ...back, ...argv];
 }
 
 // ---------------------------------------------------------------------------
@@ -98,12 +129,15 @@ const PROBE_MS = 10_000;
 /** Kept for documentation (RFC 5737), so nobody is called should there be no wall. */
 const NOBODY = "192.0.2.1";
 
-/** Inside: a server must answer its own client, and neither the service outside nor another machine may. Says "held" or what went wrong. */
+/** Inside: a server must answer its own client, and neither the service outside nor another machine may. No process outside may be in reach. Says "held" or what went wrong. */
 const PROBE = `
-const net = require("net"), [, port, own, uid] = process.argv;
+const net = require("net"), [, port, own, uid, pid, pids] = process.argv;
 const to = (p, h) => new Promise((done) => { const c = net.connect(+p, h); c.on("connect", () => { c.destroy(); done("answers"); }); c.on("error", (e) => done(e.code)); setTimeout(() => done("no word"), 3000).unref(); });
 const say = (t) => { console.log(t); process.exit(0); };
 if (process.getuid && process.getuid() !== +uid) say("it changes who runs the command");
+const link = (p) => { try { return require("fs").readlinkSync(p); } catch { return ""; } };
+const kills = (p) => { try { process.kill(p, 0); return true; } catch { return false; } };
+if (pid && (pids ? link("/proc/self/ns/pid") === pids || link("/proc/self") !== String(process.pid) : kills(+pid))) say("the programs of this machine are still in reach");
 const s = net.createServer((c) => c.end()).on("error", () => say("a server inside it cannot start"));
 s.listen(0, "127.0.0.1", async () => {
   if (await to(s.address().port, "127.0.0.1") !== "answers") say("a server inside it does not answer");
@@ -126,7 +160,7 @@ export async function whatHolds(wall: Wall): Promise<string | undefined> {
   try {
     await new Promise<void>((done, fail) => service.on("error", fail).listen(0, "127.0.0.1", done));
     const port = (service.address() as { port: number }).port;
-    const [program, ...args] = through(wall, [process.execPath, "-e", PROBE, String(port), wall.closes, String(process.getuid?.() ?? "")], []);
+    const [program, ...args] = through(wall, [process.execPath, "-e", PROBE, String(port), wall.closes, String(process.getuid?.() ?? ""), ...(wall.processes ? [String(process.pid), linkAt("/proc/self/ns/pid")] : [])], []);
     const said = await saidBy(program!, args);
     return said === "held" ? undefined : said.split("\n")[0]!.slice(0, 200) || "it gave no answer";
   } catch (err) {
@@ -153,11 +187,11 @@ export function findWall(env: Env, opts: { fresh?: boolean; avoid?: readonly str
   const look = async (): Promise<FoundWall> => {
     const avoid = [...(opts.avoid ?? []), ...currentRepositories()];
     const sandbox = process.platform === "darwin" ? findBinary("sandbox-exec", { PATH: "/usr/bin" }, avoid) : undefined;
-    const walls: Wall[] = process.platform === "linux" ? linuxWalls(env, avoid, undefined, opts.folders) : sandbox ? [{ kind: "sandbox-exec", program: sandbox, closes: "outside" }] : [];
+    const walls: Wall[] = process.platform === "linux" ? linuxWalls(env, avoid, undefined, opts.folders) : sandbox ? [true, false].map((processes) => ({ kind: "sandbox-exec", program: sandbox, closes: "outside", processes })) : [];
     const tried: string[] = [];
     for (const wall of walls) {
       const wrong = await whatHolds(wall);
-      if (wrong === undefined) return { wall };
+      if (wrong === undefined) return { wall, ...(wall.processes || tried.length === 0 ? {} : { why: [...new Set(tried)].join("; ") }) };
       tried.push(wrong);
     }
     return { why: whyNone(tried) };
@@ -168,8 +202,11 @@ export function findWall(env: Env, opts: { fresh?: boolean; avoid?: readonly str
 export const notCoveredNote = (sockets: readonly string[]): string =>
   `${sockets.length} service(s) on this machine could not be closed to checks, so a program that a check runs can reach them: ${sockets.slice(0, 5).join(", ")}${sockets.length > 5 ? ", ..." : ""}`;
 
-export const noWallNote = (found: FoundWall): string =>
-  `the network is not closed to checks here (${found.why ?? "no wall was found"}), so a program that a check runs can reach other machines and services on this one: only commands that markscheme can see would push, publish, deploy or send are stopped`;
+/** What of the wall is missing here, if anything is. */
+export const missingNote = (found: FoundWall): string | undefined =>
+  found.wall?.processes ? undefined
+  : found.wall ? `the programs of this machine are not closed to checks here (${found.why ?? "only a wall without that part was found"}), so a program that a check runs can stop them`
+  : `the network is not closed to checks here (${found.why ?? "no wall was found"}), so a program that a check runs can reach other machines and services on this one: only commands that markscheme can see would push, publish, deploy or send are stopped`;
 
 // ---------------------------------------------------------------------------
 // Docker and the variables
