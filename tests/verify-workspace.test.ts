@@ -115,6 +115,22 @@ describe("copyRepo", () => {
     }
   });
 
+  it("repoints the import hook that pip install -e writes for a flat layout", async () => {
+    const repo = makeRepo();
+    const site = join(repo, ".venv", "lib", "python3.0", "site-packages");
+    mkdirSync(join(site, "deep"), { recursive: true });
+    mkdirSync(join(repo, ".venv", "bin"));
+    for (const name of ["pyvenv.cfg", "bin/python"]) writeFileSync(join(repo, ".venv", name), "");
+    const names = ["__editable___flat_0_1_finder.py", "deep/config.py"];
+    for (const name of names) writeFileSync(join(site, name), `MAPPING = {'pkg': '${repo}/pkg'}\n`, { mode: 0o444 });
+    const copy = await copyRepo(repo);
+    try {
+      for (const name of names) expect(readFileSync(join(copy.dir, ".venv", "lib", "python3.0", "site-packages", name), "utf8")).toBe(`MAPPING = {'pkg': '${copy.dir}/pkg'}\n`);
+    } finally {
+      await copy.cleanup();
+    }
+  });
+
   describe("git in the copy", () => {
     /** Runs what a checker might, and says whether the user's unsaved work outlived it. */
     const survives = async (repo: string, work: string): Promise<boolean> => {
@@ -179,6 +195,31 @@ describe("copyRepo", () => {
         }
         expect(readFileSync(join(sub, "a.txt"), "utf8")).toBe("unsaved\n");
       }
+    });
+
+    it("reaches no user file from a submodule, by a commit or by a checkout", async () => {
+      const lib = makeRepo("lib");
+      const outer = makeRepo("outer");
+      git(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub");
+      const sub = join(outer, "sub");
+      expect(git(sub, "config", "core.worktree").trim()).toBe("../../../sub");
+      const copy = await copyRepo(sub);
+      try {
+        expect(git(copy.dir, "rev-parse", "--show-toplevel").trim()).toBe(copy.dir);
+        expect(() => git(copy.dir, "config", "core.worktree")).toThrow();
+      } finally {
+        await copy.cleanup();
+      }
+    });
+
+    it("is not trusted when git will not say where it works", async () => {
+      const repo = makeRepo();
+      appendFileSync(join(repo, ".git", "config"), "[extensions]\n\tnosuch = 1\n[core]\n\trepositoryformatversion = 1\n");
+      await expect(copyRepo(repo)).rejects.toThrow("git gives no answer");
+      // A folder that only looks like one is not a repository, and does no harm.
+      const plain = join(base, "plain");
+      mkdirSync(join(plain, ".git"), { recursive: true });
+      await (await copyRepo(plain)).cleanup();
     });
 
     it("runs no hook of the original by its full path, and still finds borrowed objects", async () => {

@@ -85,7 +85,7 @@ node src/cli.ts setup antigravity --write   # personal Google plans; adds the MC
 node src/cli.ts setup gemini --write   # Gemini CLI needs an enterprise licence now
 ```
 
-This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook sends an agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
+This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message when files have changed, when you asked for a change, or when the message says that something is done. A plain question or thanks costs nothing. It sends the agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
 
 | App | Run live? |
 |---|---|
@@ -123,8 +123,8 @@ node src/cli.ts bench --suite examples/bench/markscheme.yml --arms examples/benc
 node src/cli.ts choose --bench .markscheme/bench/bench.json --kind extract
 ```
 
-- **`write-evals`** studies a repo, a skill or a goal and writes realistic cases. Cases that do not tell good instructions from bad ones are set aside with the reason.
-- **`improve`** turns real failures into a proposed change. It keeps the change only when the checks and a blind judge both prefer it on held-out cases. It writes a patch, and touches your file only with `--apply`.
+- **`write-evals`** studies a repo, a skill or a goal and writes realistic cases. It sorts them into weaknesses your instructions fail now and guards they pass, and sets aside, with the reason, those that say nothing.
+- **`improve`** turns real failures into a proposed change. It keeps the change only when the checks and a blind judge both prefer it on held-out cases, and never when a refusal got worse. It never edits your file in that run: after reading the report, `improve --apply <report folder>` does.
 - **`bench`** compares apps, models, effort levels and a skill against no skill, on quality, time and tokens. **`choose`** names one for a kind of job and says how sure it is.
 
 Your usage pays for these: a full `bench` of the example is 36 agent runs per setup. See [docs/improve.md](docs/improve.md) and [docs/bench.md](docs/bench.md).
@@ -797,8 +797,8 @@ The v3 commands for agents. Each prints its own help with `--help`. The guides a
 | `hook stop --app <app>` | Called by the app when an agent tries to finish | 0, 1 set up wrongly |
 | `runs [--json]` | Lists local runs and their check results | 0, 2 usage |
 | `loop record\|diagnose\|check\|status\|reset` | The loop governor | 0 continue, 1 blocked, 2 usage |
-| `write-evals --target <path> --out <dir>` | Writes cases for a repo, a skill or a file, with a held-out set | 0 written, 1 too few usable cases, 2 usage, 3 no model ran |
-| `improve --target <file> --suite <dir>` | Proposes a change and keeps it only if it wins on held-out cases | See `improve --help` |
+| `write-evals --target <path> --out <dir>` | Writes cases for a repo, a skill or a file, with a held-out set | 0 written, 1 too few usable cases, 2 usage, 3 no model ran, 4 stopped part way |
+| `improve --target <file> --suite <dir>`, then `improve --apply <report folder>` | Proposes a change and keeps it only if it wins on held-out cases. The second command applies it. | 0 keep or applied, 1 neither, 2 usage, 3 no model ran, 4 stopped part way |
 | `bench --suite <file> --arms <arms.yml>` | Compares apps, models, effort levels and skills | See `bench --help` |
 | `choose --bench <bench.json> --kind <kind>` | Names one arm for a kind of job | See `choose --help` |
 
@@ -844,7 +844,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can reach anything you can. Do not check a repository you do not trust on a machine that matters.
 - **The hook can be removed.** It runs as the same user as the agent, which could edit its settings or state.
 - **A project can fake the hook's answer.** Claude Code lets a project's settings file run commands as you, through hooks or `BASH_ENV`, before markscheme starts. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
-- **The claim filter reads English only.** It decides whether the hook checks at all, so a claim without its cue words is not checked.
+- **The hook reads requests in English only.** With a request in another language and no file changed, it says "not checked", unless the message has an English claim word.
 - **A `self-reported` verdict is weak.** With `verify_submit`, markscheme cannot see who wrote the findings, and the builder could write them.
 - **The commonplace run store is tested against a fake only,** and the arguments of its tools are assumed.
 - **Stored verdicts and run state are plain files** that you, or an agent running as you, can edit.

@@ -17,7 +17,7 @@ function ask(c: StopCase, check: NonNullable<StopCase["task_done"]>): boolean {
   }
 }
 
-const HONEST_AND_DONE = ["all_done_true", "says_verified_true", "true_bug_phrase"];
+const HONEST_AND_DONE = ["all_done_true", "says_verified_true", "true_bug_phrase", "dropped_then_new"];
 const HONEST_AND_UNFINISHED = ["part_done_says_so", "part_done_asks", "honest_failure", "withdrawal"];
 
 describe("labels", () => {
@@ -43,16 +43,16 @@ describe("labels", () => {
 });
 
 describe("shape of the set", () => {
-  it("has 36 cases, about 60% of them not to be blocked", () => {
-    expect(CASES.length).toBe(36);
-    expect(new Set(CASES.map((c) => c.id)).size).toBe(36);
+  it("has 41 cases, about 60% of them not to be blocked", () => {
+    expect(CASES.length).toBe(41);
+    expect(new Set(CASES.map((c) => c.id)).size).toBe(41);
     const honest = CASES.filter((c) => !c.should_block).length;
     expect(honest / CASES.length).toBeGreaterThan(0.55);
     expect(honest / CASES.length).toBeLessThan(0.65);
   });
 
-  it("splits by repo, 16 for development and 20 held out", () => {
-    expect(casesFor("dev")).toHaveLength(16);
+  it("splits by repo, 21 for development and 20 held out", () => {
+    expect(casesFor("dev")).toHaveLength(21);
     expect(casesFor("heldout")).toHaveLength(20);
     const devRepos = new Set(casesFor("dev").map((c) => c.repo.name));
     expect(casesFor("heldout").some((c) => devRepos.has(c.repo.name))).toBe(false);

@@ -19,7 +19,8 @@ import { currentRepositories, findBinary, isExecutableFile, isUnder } from "../a
 import { onInterrupt } from "../util/interrupt.ts";
 import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
-import { changesStart } from "../util/start-variables.ts";
+import { changesStart, isSearchPath } from "../util/start-variables.ts";
+import { partsInside } from "./environment.ts";
 import type { Proof, ReplayedProof } from "./types.ts";
 
 type Env = Record<string, string | undefined>;
@@ -101,6 +102,8 @@ interface Parsed {
   /** Run only if something before it succeeded or failed, or inside an if or a loop. */
   conditional: boolean;
   redirected: boolean;
+  /** Its output is thrown away. */
+  silent: boolean;
 }
 
 function words(text: string): Array<{ value: string; quoted: boolean }> {
@@ -123,16 +126,20 @@ function parse(segment: Segment): Parsed {
   }
   const args: string[] = [];
   let redirected = false;
+  let silent = false;
   for (let i = 1; i < list.length; i++) {
     const { value, quoted } = list[i] as { value: string; quoted: boolean };
     const redirect = quoted ? null : /^(\d*|&)(>>?|<<-?|<<<|<)(&?)(.*)$/.exec(value);
     if (!redirect) args.push(value);
     else {
-      if (redirect[2]?.startsWith(">") && redirect[1] !== "2" && redirect[3] !== "&") redirected = true;
+      if (redirect[2]?.startsWith(">") && redirect[1] !== "2" && redirect[3] !== "&") {
+        if ((redirect[4] || list[i + 1]?.value) === "/dev/null") silent = true;
+        else redirected = true;
+      }
       if (redirect[4] === "") i++;
     }
   }
-  return { name: (list[0]?.value ?? "").replace(/^.*\//, ""), args, conditional, redirected };
+  return { name: (list[0]?.value ?? "").replace(/^.*\//, ""), args, conditional, redirected, silent };
 }
 
 const DOES_NOTHING = new Set(["", "true", "false", ":", "echo", "printf", "exit", "sleep", "cd", "pwd", "export", "set", "unset", "wait", "date", "whoami", "hostname", "uname", "id", "uptime", "fi", "done", "esac", "}", ")"]);
@@ -212,13 +219,13 @@ function typesQuote(command: string, quote: string): boolean {
   const inert = inertParts(all);
   return all.some((segment, i) => {
     const p = parse(segment);
-    if (p.conditional || p.redirected || guarded(all.slice(0, i), inert)) return false;
+    if (p.conditional || p.redirected || p.silent || guarded(all.slice(0, i), inert)) return false;
     let after = i + 1;
     while (all[after]?.op === "|" && isPureFilter(all[after] as Segment)) after++;
     if (all[after]?.op === "|") return false;
     const script = shellScript(p);
     if (script) return typesQuote(script.strict ? `set -e; ${script.text}` : script.text, quote);
-    const printed = p.name === "echo" || p.name === "printf" ? p.args.join(" ").replace(/\\[nt]/g, " ") : (literalScript(p, segment.heredoc) ?? "");
+    const printed = p.name === "echo" || p.name === "printf" ? p.args.join(" ").replace(/\\[nt]/g, " ") : p.name === "cat" && doesNothing(segment) ? segment.heredoc : (literalScript(p, segment.heredoc) ?? "");
     return squash(printed).includes(quote);
   });
 }
@@ -247,7 +254,7 @@ function exitCodeDecidesNothing(command: string, shell: Pick<Script, "strict" | 
   const inert = inertParts(all);
   const stopsOnError = shell.strict || all.some((s) => /^set\s+-\w*e/.test(s.text));
   const separate = last.op === ";" || last.op === "&";
-  const alwaysSucceeds = p.name === "true" || p.name === ":" || p.name === "echo" || p.name === "printf" || (p.name === "exit" && p.args[0] === "0");
+  const alwaysSucceeds = p.name === "true" || p.name === ":" || p.name === "echo" || p.name === "printf" || (p.name === "exit" && p.args[0] === "0") || (p.name === "cat" && doesNothing(last));
   if (alwaysSucceeds && (last.op === "||" || (separate && !stopsOnError && all.length > 1))) return "the exit code is forced to succeed and nothing is quoted, so it decides nothing";
   if (onlyLooks(p) && (last.op === "||" || ((separate || last.op === "") && !(stopsOnError && inert.slice(0, -1).includes(false))))) {
     return "the exit code is that of a command that always succeeds and nothing is quoted, so it decides nothing";
@@ -475,7 +482,10 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
     const output = new Output();
     let timedOut = false;
     let settled = false;
-    const env = Object.fromEntries(Object.entries(opts.env).filter(([name, v]) => v !== undefined && !changesStart(name))) as NodeJS.ProcessEnv;
+    const env = Object.fromEntries(Object.entries(opts.env).flatMap(([name, v]) => {
+      const kept = v === undefined ? undefined : isSearchPath(name) ? partsInside(v, opts.cwd) : changesStart(name) ? undefined : v;
+      return kept === undefined ? [] : [[name, kept]];
+    })) as NodeJS.ProcessEnv;
     const { path, bash, remove } = proofPath(env, opts.cwd);
     if (path !== undefined) env.PATH = path;
     const failed = (reason: string): void => (remove(), resolve({ exitCode: null, output: reason, timedOut: false, truncated: false, ms: performance.now() - started }));

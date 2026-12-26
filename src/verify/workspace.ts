@@ -12,7 +12,7 @@ import { chmodSync, constants, existsSync, lstatSync, mkdtempSync, readdirSync, 
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { findRepository, git } from "../util/git.ts";
+import { findRepository, git, gitProgram } from "../util/git.ts";
 import { onInterrupt } from "../util/interrupt.ts";
 
 export { onInterrupt };
@@ -255,7 +255,12 @@ async function ownGit(state: CopyState, { path, from }: CopyState["gits"][number
     const next = replacePaths(config, state.spellings, state.dest);
     if (next !== config) await writeFile(file, next);
     // A .git says by its place what its worktree is. Git finds every spelling of the setting; a pattern does not.
-    if (/worktree/i.test(next)) git(top, ["config", "--file", file, "--unset-all", "core.worktree"]);
+    // Asked from outside the copy: inside it, git stops at the very setting that has to go.
+    if (/worktree/i.test(next)) {
+      const outside = dirname(state.dest);
+      git(outside, ["config", "--file", file, "--unset-all", "core.worktree"]);
+      if (git(outside, ["config", "--file", file, "--get-all", "core.worktree"])?.trim()) throw new Error(`core.worktree could not be removed from ${name} in the copy, so git there would still work on the original`);
+    }
   }
   // Borrowed objects are only read, but a relative path to them has to start where it used to.
   const alternates = join(gitDir, "objects", "info", "alternates");
@@ -264,12 +269,13 @@ async function ownGit(state: CopyState, { path, from }: CopyState["gits"][number
     const lines = borrowed.split("\n").map((line) => (line === "" || line.startsWith("#") || isAbsolute(line) ? line : resolve(from, "objects", line)));
     await writeFile(alternates, replacePaths(lines.join("\n"), state.spellings, state.dest));
   }
-  staysInside(state.dest, top);
+  staysInside(state.dest, top, existsSync(join(gitDir, "HEAD")));
 }
 
-/** Throws when git, run in `dir`, would work on anything outside `copy`. */
-function staysInside(copy: string, dir: string): void {
+/** Throws when git, run in `dir`, would work on anything outside `copy`, or does not say where it would work. */
+function staysInside(copy: string, dir: string, holdsGit = false): void {
   const answer = git(dir, ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--git-path", "objects", "--git-path", "refs"]);
+  if (answer === undefined && holdsGit && gitProgram(dir)) throw new Error("git gives no answer in the copy, so it is not known what it would work on: run git status in the repository to see why");
   // Asked apart, because a bare repository has none and git would stop there.
   const top = git(dir, ["rev-parse", "--show-toplevel"]);
   const real = (path: string): string => {
@@ -311,26 +317,31 @@ async function copyDotGit(state: CopyState, from: string, to: string): Promise<v
   if (common !== gitDir) await copyDir(state, gitDir, to, 0o700, info.mtime, new Set(["commondir", "gitdir", "locked"]));
 }
 
-/** A virtual environment records its own path in scripts and .pth files; left alone they run the original code. */
-async function repointVenv(venv: string, from: readonly string[], to: string): Promise<void> {
-  const files: string[] = [];
-  const names = async (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
-  for (const name of await names(join(venv, "bin"))) files.push(join(venv, "bin", name));
-  for (const python of await names(join(venv, "lib"))) {
-    const site = join(venv, "lib", python, "site-packages");
-    for (const name of await names(site)) {
-      if (name.endsWith(".pth") || name.endsWith(".egg-link")) files.push(join(site, name));
-      if (name.endsWith(".dist-info")) files.push(join(site, name, "direct_url.json"));
-    }
-  }
-  for (const file of files) {
+/** Compiled files and images, which are not worth reading to look for a path. */
+const NOT_TEXT = /\.(pyc|pyd|so|dll|dylib|a|exe|whl|zip|gz|png|jpe?g|gif|ico|woff2?|ttf|npy|npz|pkl|mo)$/i;
+
+/**
+ * A virtual environment records its own path, and that of a package installed with `pip install -e`, in scripts, .pth
+ * files and import hooks. Left alone they run the original code, and write beside it.
+ */
+async function repointVenv(state: CopyState, venv: string): Promise<void> {
+  const repoint = (file: string): Promise<void> => limited(state, async () => {
     const info = await lstat(file).catch(() => undefined);
-    if (!info?.isFile() || info.size > 256 * 1024) continue;
-    const text = await readFile(file, "utf8");
-    if (text.includes("\0")) continue;
-    const next = replacePaths(text, from, to);
-    if (next !== text) await writeFile(file, next);
-  }
+    if (!info?.isFile() || info.size > 256 * 1024) return;
+    const text = await readFile(file).catch(() => undefined);
+    if (!text || !state.spellings.some((root) => text.includes(root)) || text.includes(0)) return;
+    const next = replacePaths(text.toString("utf8"), state.spellings, state.dest);
+    await chmod(file, info.mode | 0o200);
+    await writeFile(file, next);
+    await chmod(file, info.mode & 0o7777);
+  });
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await limited(state, () => readdir(dir, { withFileTypes: true }).catch(() => []));
+    await Promise.all(entries.map((e) => (e.isDirectory() ? (e.name === "__pycache__" ? undefined : walk(join(dir, e.name))) : e.isFile() && !NOT_TEXT.test(e.name) ? repoint(join(dir, e.name)) : undefined)));
+  };
+  const libs = (await readdir(join(venv, "lib")).catch(() => [])).map((python) => join(venv, "lib", python, "site-packages"));
+  await Promise.all(["bin", "Scripts", join("Lib", "site-packages")].map((name) => walk(join(venv, name))));
+  await Promise.all([...libs.map(walk), repoint(join(venv, "pyvenv.cfg"))]);
 }
 
 /** The folder an enclosing git repository starts in, when `dir` is only part of one. */
@@ -374,7 +385,7 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
   try {
     const info = await lstat(source);
     await copyDir(state, source, dir, info.mode & 0o7777, info.mtime);
-    for (const venv of state.venvs) await repointVenv(venv, state.spellings, dir);
+    for (const venv of state.venvs) await repointVenv(state, venv);
     for (const place of state.gits) await ownGit(state, place);
     staysInside(dir, dir);
   } catch (err) {

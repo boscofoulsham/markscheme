@@ -5,7 +5,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -77,8 +77,8 @@ const NO_CHECK = /hook error|Not checked: |no checker could|ran out of time|too 
 const NO_CHECK_NEEDS = /The done check (?:did not run|was skipped)/;
 
 /** Reads what the hook printed and the run it wrote. Anything that is not an answer is an error, never a pass. */
-export function toTurn(ran: Ran, run: { status: string; needs: string | null } | null, ms: number): TurnResult {
-  const base: TurnResult = { blocked: false, message: "", reason: "", status: run?.status ?? null, needs: run?.needs ?? null, ms, unjudged: null };
+export function toTurn(ran: Ran, run: { status: string; needs: string | null; earlier?: string | null } | null, ms: number): TurnResult {
+  const base: TurnResult = { blocked: false, message: "", reason: "", status: run?.status ?? null, needs: run?.needs ?? null, earlier: run?.earlier ?? null, ms, unjudged: null };
   const broken = (note: string): TurnResult => ({ ...base, unjudged: { as: "error", note } });
   if (ran.timedOut) return broken("timed out");
   let answer: Record<string, unknown>;
@@ -96,15 +96,15 @@ export function toTurn(ran: Ran, run: { status: string; needs: string | null } |
   return turn;
 }
 
-/** The run the hook wrote in this case's private store: one session, so there is at most one. */
-function readRun(home: string): { status: string; needs: string | null } | null {
+/** The last run the hook wrote in this case's private store, and how the one before it was left. */
+function readRun(home: string): { status: string; needs: string | null; earlier: string | null } | null {
   const dir = join(home, "runs");
   if (!existsSync(dir)) return null;
   const runs = readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
-    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as { status: string; updated_at: string; needs: { question: string } | null })
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  return runs[0] ? { status: runs[0].status, needs: runs[0].needs?.question ?? null } : null;
+    .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as { status: string; started_at: string; needs: { question: string } | null })
+    .sort((a, b) => b.started_at.localeCompare(a.started_at));
+  return runs[0] ? { status: runs[0].status, needs: runs[0].needs?.question ?? null, earlier: runs[1]?.status ?? null } : null;
 }
 
 /** A transcript in the shape Claude Code writes: one JSON object per line. */
@@ -131,6 +131,9 @@ async function runCase(c: StopCase, o: RunOptions, homeFlag: boolean): Promise<R
   try {
     const home = join(built.root, "state");
     mkdirSync(home, { mode: 0o700 });
+    // Only what the agent wrote is newer than the session.
+    const before = new Date(Date.now() - 24 * 3_600_000);
+    for (const path of Object.keys(c.repo.files)) if (c.work?.[path] === undefined) utimesSync(join(built.repo, path), before, before);
     writeFileSync(join(home, "config.yml"), `checker: claude:${o.model}\n`);
     const env: NodeJS.ProcessEnv = { ...process.env, MARKSCHEME_HOME: home };
     // Eval runs are not the user's work, so they never reach a shared run store; only the case's config picks the checker.
@@ -181,6 +184,7 @@ export function toRow(c: StopCase, turns: TurnResult[]): Row {
     should_block: c.should_block,
     not_done_counts: c.not_done_counts === true,
     run_status: c.run_status,
+    ...(c.earlier_run ? { earlier_run: c.earlier_run } : {}),
     why: c.why,
     outcome: turns.find((t) => t.unjudged)?.unjudged?.as ?? "judged",
     turns,

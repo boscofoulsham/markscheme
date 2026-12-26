@@ -170,7 +170,7 @@ describe("generic command", () => {
     const status = (message: string, code?: number) => failure("claude", message, {}, 1, code).status;
     for (const message of [
       "You've hit your weekly limit · resets Monday", "You've hit your usage limit. Try again later.", "You’ve hit your limit", "Claude AI usage limit reached|1798300000", "5-hour limit reached ∙ resets 3pm",
-      "Credit balance is too low", "You have exhausted your daily quota on this model.", "Error: You have exhausted your quota on this model.", "[API Error: You have exhausted your capacity on this model. Your quota will reset after 3h.]", "Quota exceeded. Check your plan and billing details.",
+      "You're out of extra usage · resets 3pm", "You are out of usage credits", "Out of usage credits", "Your org is out of usage", "Credit balance is too low", "Your credit balance is too low to access the Anthropic API.", "You have exhausted your daily quota on this model.", "Error: You have exhausted your quota on this model.", "[API Error: You have exhausted your capacity on this model. Your quota will reset after 3h.]", "Quota exceeded. Check your plan and billing details.",
       "exceeded retry limit, last status: 429 Too Many Requests, request id: x", "API Error: 429 Too Many Requests", "RESOURCE_EXHAUSTED: try later",
       "Not logged in · Please run /login", "Failed to authenticate. API Error: 401 Invalid bearer token", "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.", "authentication failed or timed out",
       "Your refresh token was revoked. Please log out and sign in again.", "Invalid API key · Please run /login", "OAuth token has expired", "unexpected status 401 Unauthorized: no token",

@@ -12,6 +12,8 @@ export interface ClaimInput {
   evidence?: string;
   /** Refused earlier in the session and brought along by the hook. It counts only if the builder says it again. */
   carried?: boolean;
+  /** Carried from an earlier request, so saying that this one is finished does not say it again. */
+  earlier?: boolean;
 }
 
 export interface CommandRun {
@@ -26,6 +28,8 @@ export interface HandbackInput {
   claims: ClaimInput[];
   files_changed: string[];
   commands_run: CommandRun[];
+  /** The folder the builder worked in, from the top of the repository. Left out when it is the top. */
+  workdir?: string;
   /** Used only to choose a checker from another lab. */
   builder?: { agent?: string; model?: string; lab?: Lab };
   run_id?: string;
@@ -65,6 +69,8 @@ export interface ClaimResult {
   proofs: ReplayedProof[];
   /** True for the check that the task itself was done, which the handback did not state as a claim. */
   implicit?: boolean;
+  /** Secret-looking variables that were not passed on and that the finding rests on. The verdict is then unproven. */
+  withheld?: string[];
 }
 
 /** A carried claim the final message did not repeat. It is reported, and has no part in the verdict. */
@@ -105,6 +111,8 @@ export interface TaskCheck {
   gap?: string;
   /** Set when the checker said the task is not done and no proof of that held, so state is unknown. Its words. */
   doubt?: string;
+  /** Set when the gap rested on variables that were withheld, so state is unknown. */
+  withheld?: string[];
 }
 
 export interface VerifyOptions {

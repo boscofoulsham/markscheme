@@ -5,9 +5,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { redactDeep, secretValues } from "../secrets.ts";
+import { redactDeep, redactTyped, secretValues } from "../secrets.ts";
 import { markschemeHome } from "../runstate/home.ts";
 import type { Verdict } from "../verify/types.ts";
+import type { Asks } from "./request.ts";
 
 export interface Round {
   at: string;
@@ -23,6 +24,8 @@ export interface Refused {
   verdict: "refuted" | "unproven";
   /** For the claim that the task itself was done: that task. */
   task?: string;
+  /** The request it was made about (SessionState.promptHash). */
+  request?: string;
 }
 
 /** Each one is checked again with every later claim, so the list is kept short. */
@@ -38,16 +41,24 @@ export interface SessionState {
   refused: Refused[];
   claimsSeen: string[];
   task?: string;
-  /** Hash of the last prompt taken into `task`: a prompt can hold a key, so it is not kept. */
+  /** True when `task` is only a question or the like: a later one takes its place. */
+  taskIsChat?: boolean;
+  /** Hash of the last prompt seen: a prompt can hold a key, so it is not kept. */
   promptHash?: string;
+  /** Hash of the prompt that opened the current request. */
+  request?: string;
+  /** What the last prompt asked for. Missing where the app does not show it (Codex). */
+  asks?: Asks;
   /** The question the agent last ended on, while the run waits for the answer. */
   asked?: string;
-  /** The files as they were at the last stop, and in which repository. */
+  /** The files as they were when a stop last had nothing left to check, and in which repository. */
   files?: { repo: string; state: string };
   /** Hashes of the handback files already checked in this session. */
   handbacks: string[];
   runId?: string;
   runFinished?: boolean;
+  /** True while the run says that the agent was sent back. */
+  sentBack?: boolean;
   rounds: Round[];
 }
 
@@ -83,6 +94,9 @@ const sessionFile = (app: string, sessionId: string): string => `${app}-${sha(se
 /** Text without the keys and passwords in it. */
 export const redacted = <T>(value: T, env: Record<string, string | undefined>): T => redactDeep(value, secretValues(env));
 
+/** The same for what the person typed, which may name a password in plain words. */
+export const redactedPrompt = (text: string, env: Record<string, string | undefined>): string => redactTyped(text, secretValues(env));
+
 /** How a refused claim was kept before there was a list. */
 type OldOpen = { verdict?: string; claim?: string; claims?: string[] };
 /** As settle.ts words it. Repeated here because settle.ts is loaded only when a check runs. */
@@ -91,8 +105,10 @@ const TASK_CLAIM = "The task as stated is done";
 export function loadState(env: Record<string, string | undefined>, app: string, sessionId: string): SessionState {
   const { open, prompt, ...stored } = (readJson(join(dirOf(env), sessionFile(app, sessionId))) ?? {}) as Partial<SessionState> & { open?: OldOpen; prompt?: string };
   const state: SessionState = { ...emptyState(), ...(prompt ? { promptHash: sha(prompt) } : {}), ...stored };
-  if (state.task) state.task = redacted(state.task, env);
+  // An older version may have kept it in clear.
+  if (state.task) state.task = redactedPrompt(state.task, env);
   if (!Array.isArray(state.refused)) state.refused = [];
+  state.refused = state.refused.map((r) => (r.task === undefined ? r : { ...r, task: redactedPrompt(r.task, env) }));
   if (open?.claim && !stored.refused) {
     const verdict = open.verdict === "refuted" ? "refuted" : "unproven";
     state.refused = [...new Set([...(open.claims ?? []), open.claim])].map((text) => ({ text, verdict, ...(text === TASK_CLAIM ? { task: state.task ?? "" } : {}) }));

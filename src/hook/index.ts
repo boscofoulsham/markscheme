@@ -25,9 +25,13 @@ Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
   --setup <n>       written by setup: which version of it wrote the command
 The environment does not choose any of them, because a repository can set it for the app.
 
-The run is set to done only when every claim is verified and the task is found done. An agent that ends by asking you
-something sets it to needs_you. Otherwise it stays running: some of the task is left, or it is not known whether the
-task is done. The latter is always so with Codex, which does not show the hook what you asked for.
+A final message is checked when files have changed since the last check, when you asked for a change, or when it says
+that something is done. Each check spends some usage of the checker's plan.
+
+A run is one request. It is done only when every claim is verified and the task is found done, and running only while
+the agent has been sent back. Otherwise it is needs_you, with the reason: a question, a part that is left, a claim taken
+back, no check, or no telling whether the task is done. The last is always so with Codex, which does not show the hook
+what you asked for. A new request closes an unfinished run as failed.
 `;
 
 // The siblings are loaded only when a check is really needed, so the common "nothing claimed" turn stays cheap.
@@ -58,6 +62,8 @@ export interface RunHookOptions {
   governor?: Governor;
   /** Used when `governor` is not given: called with the environment the hook believes. */
   loadGovernor?: (env: CliIo["env"]) => Promise<Governor | undefined>;
+  /** Aborted when the hook is told to stop. */
+  signal?: AbortSignal;
 }
 
 export async function runHook(args: string[], io: CliIo, options: RunHookOptions = {}): Promise<number> {
@@ -98,6 +104,7 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       proofEnv: project,
       cwd: io.cwd,
       warnings: notes,
+      ...(options.signal ? { signal: options.signal } : {}),
       budgetMs: Math.round((Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_HOOK_TIMEOUT_S) * 1000),
       deps: { ...defaultDeps(env), ...(governor ? { governor } : {}), ...options.deps },
     });
@@ -122,8 +129,15 @@ async function governorOf(env: CliIo["env"]): Promise<Governor | undefined> {
 }
 
 export const cmdHook: CommandHandler = async (args, io) => {
-  const code = await runHook(args, io, { loadGovernor: governorOf });
+  // Told to stop, the hook gives up the check and closes the run first. Having its own listener keeps the clean-up in
+  // util/interrupt.ts from ending the process before that.
+  const stop = new AbortController();
+  const onSignal = (): void => stop.abort();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, onSignal);
+  // The app may be gone by the time there is an answer.
+  process.stdout.on("error", () => {});
+  const code = await runHook(args, io, { loadGovernor: governorOf, signal: stop.signal });
   // A checker that ignored the abort must not hold the process open past the app's time limit.
-  setTimeout(() => process.exit(code), 5000).unref();
+  setTimeout(() => process.exit(code), stop.signal.aborted ? 1000 : 5000).unref();
   return code;
 };

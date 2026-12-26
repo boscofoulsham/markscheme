@@ -1,7 +1,7 @@
 // Everything that goes into run state passes through here first. Claims, evidence and errors come from agents, so
 // they are redacted and capped before they are written to disk or sent to a server.
 
-import { redactDeep, secretValues } from "../secrets.ts";
+import { redactDeep, redactTyped, secretValues } from "../secrets.ts";
 import type { NewRun, RunUpdate } from "./types.ts";
 
 export const MAX_TITLE = 300;
@@ -37,12 +37,14 @@ export function cleaner(env: Record<string, string | undefined>): Cleaner {
   // Redact before cutting, so that a secret split by the cut cannot slip through half hidden.
   const clean = <T>(value: T): T => bounded(redactDeep(value, secrets)) as T;
   const text = (value: string, max = MAX_TEXT) => cap(redactDeep(value, secrets), max);
+  // A title is often what a person typed.
+  const title = (value: string) => cap(redactTyped(value, secrets), MAX_TITLE);
   return {
     text,
     // Ids are kept as they are: they name a run that exists, and a redacted one would name nothing.
-    run: (run) => ({ ...clean(run), ...(run.id === undefined ? {} : { id: run.id }), title: text(run.title, MAX_TITLE), agent: text(run.agent, MAX_TITLE) }),
+    run: (run) => ({ ...clean(run), ...(run.id === undefined ? {} : { id: run.id }), title: title(run.title), agent: text(run.agent, MAX_TITLE) }),
     update: (update) => {
-      const out = { ...clean(update), id: update.id };
+      const out: RunUpdate = { ...clean(update), id: update.id, ...(update.title === undefined ? {} : { title: title(update.title) }) };
       // A data object with very many large fields is dropped whole: half of it would mislead.
       if (out.event && JSON.stringify(out.event.data ?? null).length > MAX_DATA) out.event = { ...out.event, data: { dropped: "too large" } };
       return out;

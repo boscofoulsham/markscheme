@@ -1,4 +1,4 @@
-// Whether the files in the repository changed since this session's last stop. It is asked on every stop, so it is
+// Whether the files in the repository changed since this session was last checked. It is asked on every stop, so it is
 // cheap: git says which files differ from the index and only those are read.
 //
 // Limits: files git ignores are left out, or every test run would count as a change. Outside git, sizes and times
@@ -89,14 +89,16 @@ export interface Changes {
   state?: string;
   /** What to tell the person, when something changed. */
   note?: string;
+  /** True when the change may be older than the session. */
+  unsure?: boolean;
 }
 
-/** `earlier` is the state at this session's last stop, `since` when the session began, where they are known. */
+/** `earlier` is the state this session last left, `since` when the session began, where they are known. */
 export function changesIn(repo: string, earlier: string | undefined, since: number | undefined): Changes {
   const listing = gitListing(repo) ?? walkListing(repo);
   if (!listing) return {};
   const state = sha(JSON.stringify([...listing.files].sort(([a], [b]) => (a < b ? -1 : 1))));
-  if (earlier !== undefined) return state === earlier ? { state } : { state, note: "files have changed since the last stop" };
+  if (earlier !== undefined) return state === earlier ? { state } : { state, note: "files have changed since the last check" };
   if (since !== undefined) {
     const newer = [...listing.files.keys()].some((path) => {
       try {
@@ -107,5 +109,5 @@ export function changesIn(repo: string, earlier: string | undefined, since: numb
     });
     return newer ? { state, note: "files have changed since this session began" } : { state };
   }
-  return listing.dirty ? { state, note: "there are uncommitted changes, which may or may not be from this session (this is its first stop)" } : { state };
+  return listing.dirty ? { state, unsure: true, note: "there are uncommitted changes, which may or may not be from this session (this is its first stop)" } : { state };
 }

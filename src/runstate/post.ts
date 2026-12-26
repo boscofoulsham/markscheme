@@ -5,7 +5,10 @@ import { cap, MAX_TITLE } from "./clean.ts";
 import type { Run, RunNeeds, RunStatus, RunStore } from "./types.ts";
 
 export interface PostOptions {
-  /** The status to leave the run in. Default "running": the agent carries on. "done" only for a verified result. */
+  /**
+   * The status to leave the run in. "done" only for a verified result. Left out: "running" when someone else is
+   * following the run, which shows in its being queued, running or checking; else as finalStatus says.
+   */
   status?: RunStatus;
   needs?: RunNeeds | null;
   repo?: string;
@@ -55,11 +58,23 @@ export async function markChecking(store: RunStore, runId: string | undefined, i
 export function finalStatus(input: HandbackInput, result: VerifyResult): Pick<PostOptions, "status" | "needs"> {
   const ask = (question: string, options: string[]): Pick<PostOptions, "status" | "needs"> => ({ status: "needs_you", needs: { question, options, url: null } });
   if (result.verdict === "skipped") return ask(result.summary, ["Sign in to a checker and run it again", "Accept it unchecked"]);
-  if (result.verdict !== "verified") return { status: "failed" };
+  // Only the task was refuted, and nothing the builder said.
+  const honest = result.claims.length > 1 && result.claims.every((c) => c.verdict === "verified" || c.implicit === true);
+  if (result.verdict !== "verified" && !honest) return { status: "failed" };
   const task = input.task.trim() === "" ? undefined : result.task_check;
   if (task?.state === "not_done") return ask(cap(`The claims are true, but the task is not done: ${task.gap ?? "no reason was given"}`, 1000), ["Carry on with it", "Accept it as it is"]);
   if (task?.state === "unknown") return ask("The claims are true, but the check could not tell whether the whole task is done.", ["Look at it", "Accept it as done"]);
   return { status: "done" };
+}
+
+/** True for a run that had ended or was waiting, or that the store does not know: nobody would set it again. */
+async function atRest(store: RunStore, id: string): Promise<boolean> {
+  try {
+    const run = (await store.list()).find((r) => r.id === id);
+    return run === undefined || ["done", "failed", "needs_you"].includes(run.status);
+  } catch {
+    return false;
+  }
 }
 
 export async function postVerdict(
@@ -72,7 +87,10 @@ export async function postVerdict(
   const warnings: string[] = [];
   const failed = (error: unknown) => warnings.push(`run state not posted to ${store.id}: ${why(error)}`);
 
-  let status: RunStatus = options.status ?? "running";
+  const asked = runId ?? input.run_id;
+  const rest = options.status === undefined && asked !== undefined && (await atRest(store, asked)) ? finalStatus(input, result) : {};
+  const needs = options.needs ?? rest.needs ?? null;
+  let status: RunStatus = options.status ?? rest.status ?? "running";
   if (status === "done" && result.verdict !== "verified") {
     status = "running";
     warnings.push(`run not set to done: the check was ${result.verdict}`);
@@ -83,7 +101,7 @@ export async function postVerdict(
 
   let id: string;
   try {
-    id = await markChecking(store, runId ?? input.run_id, input, options.repo);
+    id = await markChecking(store, asked, input, options.repo);
   } catch (error) {
     failed(error);
     return { warnings };
@@ -104,7 +122,7 @@ export async function postVerdict(
   // Tried even after a failed event, so that the run is not left saying "checking".
   try {
     if (status === "done" || status === "failed") await store.finish(id, status, result.summary);
-    else await store.update({ id, status, needs: options.needs ?? null });
+    else await store.update({ id, status, needs });
   } catch (error) {
     failed(error);
   }

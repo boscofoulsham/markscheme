@@ -18,7 +18,8 @@ import type { RunStore } from "../runstate/types.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
-import { buildBrief, buildSecondBrief, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
+import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
+import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
@@ -39,7 +40,7 @@ export type PickFn = (opts: { env: Env; spec?: string; builderLab?: Lab; adapter
 export interface DoneCheckOptions {
   repo: string;
   env: Env;
-  /** For the proof commands. Left out, `env`. */
+  /** Holds the project's own variables, for the checker's shell and the proofs. Left out, `env`. */
   proofEnv?: Env;
   spec?: string;
   model?: string;
@@ -105,7 +106,7 @@ function inside(parent: string, child: string): boolean {
 
 /** A change to the brief changes what a verdict means, so it is part of the key. */
 const briefVersion = (): string =>
-  [undefined, "x"].map((finalMessage) => JSON.stringify(buildBrief({ task: "x", claims: [], files_changed: [], commands_run: [] }, { disposable: true, finalMessage }))).join("");
+  [undefined, "x"].map((finalMessage) => JSON.stringify(buildBrief({ task: "x", claims: [], files_changed: [], commands_run: [] }, { disposable: true, finalMessage, withheld: ["X"] }))).join("");
 
 /** The checker the user's own config names. A change there must not bring back a verdict from the old checker. */
 async function configuredChecker(env: Env): Promise<string> {
@@ -123,7 +124,7 @@ async function programsNamed(env: Env): Promise<string[]> {
   return Object.values(variables).map((name) => env[name] ?? "");
 }
 
-async function cacheFile(opts: DoneCheckOptions, repo: string, fingerprint: string, warnings: string[]): Promise<string | undefined> {
+async function cacheFile(opts: DoneCheckOptions, project: ProjectEnvironment, repo: string, fingerprint: string, warnings: string[]): Promise<string | undefined> {
   let dir: string;
   if (opts.cacheDir !== undefined) dir = resolve(opts.cacheDir);
   else {
@@ -136,7 +137,7 @@ async function cacheFile(opts: DoneCheckOptions, repo: string, fingerprint: stri
     return undefined;
   }
   const key = createHash("sha256")
-    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env)]))
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project)]))
     .digest("hex");
   return join(dir, `${key}.json`);
 }
@@ -252,15 +253,21 @@ interface Checked {
   candidate: CheckerChoice;
 }
 
-/** Claims the checker decided on, and the task when it named a gap, where no proof held when it was run again. */
+/** Claims the checker passed over, or decided on with no proof that held when it was run again. The same for a gap in the task. */
 function failedProofs(parsed: ParsedFindings, result: VerifyResult): { claims: FailedProof[]; task?: string } {
   const settled = [...result.claims, ...(result.carried ?? [])];
-  const claims = parsed.findings.flatMap((f): FailedProof[] => {
+  const decided = parsed.findings.flatMap((f): FailedProof[] => {
     const text = parsed.claims[f.claim]!.text;
     const now = settled.find((c) => c.text === text);
-    return f.verdict !== "unproven" && now?.verdict === "unproven" && !("withdrawn" in now) ? [{ claim: f.claim, text, why: now.evidence }] : [];
+    return f.verdict !== "unproven" && now?.verdict === "unproven" && !now.withheld && !("withdrawn" in now) ? [{ claim: f.claim, text, why: now.evidence }] : [];
   });
-  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown";
+  const found = new Set(parsed.findings.map((f) => f.claim));
+  const passedOver = parsed.claims.flatMap(({ text }, claim): FailedProof[] => {
+    const now = found.has(claim) || NOT_READ.test(text) ? undefined : result.claims.find((c) => c.text === text && !c.implicit);
+    return now?.verdict === "unproven" ? [{ claim, text, why: now.evidence }] : [];
+  });
+  const claims = [...decided, ...passedOver].sort((a, b) => a.claim - b.claim);
+  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown" && !result.task_check.withheld;
   return { claims, ...(lostGap ? { task: `The earlier checker said the task is not done, but its proof did not hold. Its reason: ${parsed.task!.reason}` } : {}) };
 }
 
@@ -295,7 +302,8 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   if (opts.spec === "none") return skip("no checker was asked for");
 
   const builderLab = opts.builderLab ?? (await labFrom(input, opts.env));
-  const stored = await cacheFile(opts, repo, fingerprint, warnings);
+  const project = projectEnvironment(opts.proofEnv ?? opts.env, repo, opts.env);
+  const stored = await cacheFile(opts, project, repo, fingerprint, warnings);
   const earlier = stored && !opts.fresh ? await readStored(stored, fingerprint) : undefined;
   if (stored && earlier) {
     const result = await reuse(earlier, builderLab, elapsed());
@@ -318,7 +326,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   const reasons: string[] = [];
   try {
     const root = join(holder, "copy");
-    const env = repoEnv(opts.env, pathSpellings(repo), join(root, basename(await realpath(repo))));
+    const env = repoEnv(checkerEnvironment(opts.env, project), pathSpellings(repo), join(root, basename(await realpath(repo))));
     // The builder can write anywhere in its own repository, so the checker's program must come from outside it.
     const outer = enclosingRepository(await realpath(repo));
     const avoid = [...pathSpellings(repo), ...(outer === undefined || tooBroadToCheck(outer) ? [] : pathSpellings(outer)), holder];
@@ -334,7 +342,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     // Worth saying when a missing checker changed who checked: with another lab's chosen, it did not.
     if (picked.candidates[0]?.independence !== "other-lab") warnings.push(...reasons.map((r) => `checker skipped, ${r}`));
 
-    const { prompt, schema } = buildBrief(input, { disposable: true, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
+    const { prompt, schema } = buildBrief(input, { disposable: true, withheld: project.withheld, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
     for (const candidate of picked.candidates.slice(0, MAX_ATTEMPTS)) {
       const left = deadline - Date.now();
       if (abort.signal.aborted || left <= 0) {
@@ -411,7 +419,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     const askAgain = async (parsed: ParsedFindings, failed: ReturnType<typeof failedProofs>): Promise<ParsedFindings | undefined> => {
       const budget = Math.floor((deadline - Date.now()) * 0.6);
       if (abort.signal.aborted || budget < MIN_SECOND_LOOK_MS) return undefined;
-      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task);
+      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task, project.withheld);
       const copy = await copyRepo(repo, { root, signal: abort.signal });
       try {
         const model = opts.model ?? candidate.model;
@@ -434,13 +442,13 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     if ((failed.claims.length > 0 || failed.task !== undefined) && !settled.warnings.some((w) => w.startsWith(REPLAY_TROUBLE))) {
       const second = await askAgain(checked.parsed, failed).catch(() => undefined);
       if (second) settled = mergeSecondLook(settled, await settle(second), failed.task !== undefined);
-      else settled.warnings.push("a proof did not reproduce, and the checker could not be asked again");
+      else settled.warnings.push("a claim or the task was left open, and the checker could not be asked again");
     }
     const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
     if (abort.signal.aborted) return await skip("the check was interrupted");
 
     // An unproven claim may only have lacked a tool or a service, so it is asked again next time.
-    let keep = result.verdict !== "unproven" && !result.task_check?.doubt && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && [...result.claims, ...(result.carried ?? [])].every((c) => c.proofs.every((p) => p.replay !== "timeout"));
+    let keep = result.verdict !== "unproven" && !result.task_check?.doubt && !result.task_check?.withheld && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && [...result.claims, ...(result.carried ?? [])].every((c) => !c.withheld && c.proofs.every((p) => p.replay !== "timeout"));
     if (repoFingerprint(repo) !== state) {
       result.warnings.push("the repository changed while it was being checked, so this verdict is not stored");
       keep = false;
@@ -512,9 +520,11 @@ const line = (text: string, max: number): string => {
 };
 
 export function renderResult(result: VerifyResult & { run_id?: string }): string {
-  const out = [`markscheme verify: ${result.verdict.toUpperCase()}`, line(result.summary, 1000), ""];
+  // Open about what is left, or not asked: the claims stand, so "refuted" alone would call the builder a liar.
+  const onlyUnfinished = result.verdict === "refuted" && result.claims.length > 1 && result.claims.every((c) => c.implicit || c.verdict === "verified");
+  const out = [`markscheme verify: ${onlyUnfinished ? "NOT FINISHED" : result.verdict.toUpperCase()}`, line(result.summary, 1000), ""];
   for (const claim of result.claims) {
-    out.push(`  ${claim.verdict.padEnd(9)} ${line(claim.text, 300)}${claim.implicit ? " (checked though not claimed)" : ""}`);
+    out.push(claim.implicit && claim.verdict === "refuted" ? "  not done  The task as stated" : `  ${claim.verdict.padEnd(9)} ${line(claim.text, 300)}${claim.implicit ? " (checked though not claimed)" : ""}`);
     if (claim.verdict === "skipped") continue;
     if (claim.verdict !== "verified") out.push(`            ${line(claim.evidence, 700)}`);
     const proof = claim.proofs.find((p) => p.replay === "reproduced");

@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentAdapter, AgentRequest, AgentResult, Lab } from "../src/agents/types.ts";
+import { childEnvironment } from "../src/agents/env.ts";
 import { pickCheckers } from "../src/agents/index.ts";
 import type { RunStore } from "../src/runstate/types.ts";
 import { cmdVerify, runDoneCheck, type DoneCheckOptions } from "../src/verify/index.ts";
@@ -211,6 +212,25 @@ describe("runDoneCheck", () => {
     expect(result.usage).toMatchObject({ input_tokens: 200, output_tokens: 20 });
   });
 
+  it("asks again about a claim that the checker passed over", async () => {
+    const said = { ...ok, json: { claims: [{ number: 1, text: "value.txt holds 41" }], findings: answer.findings, task: answer.task } } as AgentResult;
+    const adapter = fake([said, withProof("verified", "41")]);
+    const result = await runDoneCheck(input, options([adapter], { finalMessage: "value is 41, and value.txt holds 41" }));
+    expect(adapter.requests).toHaveLength(2);
+    expect(adapter.requests[1]?.prompt).toContain("gave no finding");
+    expect(result.claims.map((c) => [c.text, c.verdict])).toEqual([["value is 41", "verified"], ["value.txt holds 41", "verified"]]);
+    expect(result.warnings.join()).not.toContain("gave no finding");
+  });
+
+  it("does not ask again about claims past the limit", async () => {
+    const claims = Array.from({ length: 60 }, (_, i) => ({ number: i + 1, text: `claim ${i}` }));
+    const findings = claims.map((c) => ({ ...answer.findings[0], claim: c.number }));
+    const adapter = fake([{ ...ok, json: { claims, findings: [answer.findings[0], ...findings], task: answer.task } } as AgentResult]);
+    const result = await runDoneCheck(input, options([adapter], { finalMessage: "many" }));
+    expect(result.claims.at(-1)?.text).toMatch(/further claim/);
+    expect(adapter.requests).toHaveLength(1);
+  });
+
   it("asks only once more, and leaves the claim unproven when the second proof fails too", async () => {
     const adapter = fake([withProof("verified", "nope one"), withProof("verified", "nope two"), withProof("verified", "41")]);
     expect((await runDoneCheck(input, options([adapter]))).verdict).toBe("unproven");
@@ -267,7 +287,7 @@ describe("runDoneCheck", () => {
     expect(result.claims.map((c) => c.text).join(" ")).toContain("too long to check in full");
   });
 
-  it("gives proofs the project's variables, which the checker is not given, and hides their secrets", async () => {
+  it("gives the checker and the proofs the same variables of the project, and hides their secrets", async () => {
     const proof = { command: 'test "$SHOP_MODE" = test && cat value.txt; echo "$SHOP_URL"', exit_code: 0, output_contains: "41" };
     const adapter = fake([{ ...ok, json: { ...answer, findings: [{ ...answer.findings[0], proofs: [proof] }] } } as AgentResult]);
     const seen: unknown[] = [];
@@ -276,8 +296,114 @@ describe("runDoneCheck", () => {
     const pick = opts.pick!;
     const result = await runDoneCheck(input, { ...opts, proofEnv: { ...opts.env, ...extra }, pick: (o) => { seen.push(o.env.SHOP_MODE); return pick(o); } });
     expect(result.verdict).toBe("verified");
-    expect(seen).toEqual([undefined]);
+    expect(seen).toEqual(["test"]);
     expect(JSON.stringify(result)).not.toContain("hunter2hunter2");
+  });
+
+  describe("the project's environment", () => {
+    const url = "postgres://shop:hunter2hunter2@db/shop";
+    const saying = (finding: object, task: object = answer.task) => fake([{ ...ok, json: { findings: [{ ...answer.findings[0], ...finding }], task } } as AgentResult]);
+    const needs = { command: 'node -e \'if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set")\'', exit_code: 1, output_contains: "" };
+    const homeWith = (config: string): string => {
+      mkdirSync(join(base, "home"), { recursive: true });
+      writeFileSync(join(base, "home", "config.yml"), config);
+      return join(base, "home");
+    };
+
+    it("gives a checker's shell and a proof the same, wherever the check was started", async () => {
+      mkdirSync(join(repo, "lib"));
+      const project = { SHOP_MODE: "test", DATABASE_URL: url, OPENAI_API_KEY: "k".repeat(20), ANTHROPIC_MODEL: "x", PYTHONPATH: `/elsewhere:${join(repo, "lib")}:lib`, NODE_OPTIONS: "--no-warnings", GIT_DIR: "/x" };
+      const names = ["SHOP_MODE", ...Object.keys(project).slice(1)];
+      const print = `for n in ${names.join(" ")}; do [ -n "\${!n}" ] && echo "$n"; done; echo "$PYTHONPATH" | tr : '\\n' | wc -l; test -n "$SHOP_MODE"`;
+      const { env } = options([]);
+      for (const given of [{ env: { ...env, ...project } }, { env, proofEnv: { ...env, ...project } }]) {
+        const adapter = saying({ proofs: [{ command: print, exit_code: 0, output_contains: "" }] });
+        let shell: NodeJS.ProcessEnv = {};
+        const opts = options([adapter], { ...given, fresh: true });
+        const pick = opts.pick!;
+        const result = await runDoneCheck(input, { ...opts, pick: (o) => { shell = childEnvironment(o.env); return pick(o); } });
+        const seen = result.claims[0]!.proofs[0]!.replay_output!.trim().split(/\s+/);
+        expect(seen).toEqual(["SHOP_MODE", "PYTHONPATH", "2"]);
+        const told = names.filter((n) => shell[n] !== undefined);
+        // A setting of the checker's own CLI is the person's to give on the command line.
+        expect(told.filter((n) => n !== "ANTHROPIC_MODEL")).toEqual(["SHOP_MODE", "PYTHONPATH"]);
+        expect(shell.PYTHONPATH).toBe(`${adapter.requests[0]!.cwd}/lib:lib`);
+        expect(adapter.requests[0]!.prompt).toContain("DATABASE_URL");
+        expect(adapter.requests[0]!.prompt).not.toContain("hunter2");
+      }
+    });
+
+    it("calls a claim unproven, not false, when what refutes it is a variable that was withheld", async () => {
+      const env = { ...options([]).env, DATABASE_URL: url };
+      const adapter = saying({ verdict: "refuted", reason: "the test fails", proofs: [needs] }, { verdict: "not_done", reason: "it fails", proofs: [needs] });
+      const opts = options([adapter], { env });
+      const result = await runDoneCheck(input, opts);
+      expect(result.verdict).toBe("unproven");
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", withheld: ["DATABASE_URL"] });
+      expect(result.claims[0]!.evidence).toContain("not checked here: DATABASE_URL was withheld");
+      expect(result.task_check).toEqual({ state: "unknown", claimed_whole: true, withheld: ["DATABASE_URL"] });
+      expect(result.warnings.join(" ")).toContain("pass_env");
+      expect(result.claims).toHaveLength(1);
+      // Nothing is gained by asking the checker again, and nothing is stored.
+      expect(adapter.requests).toHaveLength(1);
+      await runDoneCheck(input, opts);
+      expect(adapter.requests).toHaveLength(2);
+      // A real fault in the same project is still refuted.
+      const real = saying({ verdict: "refuted", reason: "it is 41", proofs: [{ command: "grep -x 42 value.txt", exit_code: 1, output_contains: "" }] });
+      expect((await runDoneCheck(input, options([real], { env }))).verdict).toBe("refuted");
+    });
+
+    it("does not let a checker refute a claim by taking a variable away", async () => {
+      const env = { ...options([]).env, SHOP_MODE: "test" };
+      const without = (command: string) => saying({ verdict: "refuted", proofs: [{ command, exit_code: 1, output_contains: "" }] });
+      for (const command of ["env -u SHOP_MODE printenv SHOP_MODE", "unset SHOP_MODE; printenv SHOP_MODE", "SHOP_MODE= grep -x 42 value.txt", "env -i grep -x 42 value.txt"]) {
+        const result = await runDoneCheck(input, options([without(command)], { env, fresh: true }));
+        expect(result.claims[0], command).toMatchObject({ verdict: "unproven" });
+        expect(result.claims[0]!.evidence, command).toContain("takes away");
+      }
+      // A claim about the variable may need just that.
+      const claims = [{ text: "without SHOP_MODE it still prints 42" }];
+      expect((await runDoneCheck({ ...input, claims }, options([without("env -u SHOP_MODE grep -x 42 value.txt")], { env }))).verdict).toBe("refuted");
+    });
+
+    it("does not store a verified verdict either when the gap in the task rested on one", async () => {
+      const adapter = saying({}, { verdict: "not_done", reason: "it fails", proofs: [needs] });
+      const opts = options([adapter], { env: { ...options([]).env, DATABASE_URL: url } });
+      expect((await runDoneCheck(input, opts)).verdict).toBe("verified");
+      await runDoneCheck(input, opts);
+      expect(adapter.requests).toHaveLength(2);
+    });
+
+    it("passes on what the person names in config.yml, though not a paid key", async () => {
+      const home = homeWith("pass_env: [DATABASE_URL, OPENAI_API_KEY]\n");
+      const env = { ...options([]).env, MARKSCHEME_HOME: home, DATABASE_URL: url, OPENAI_API_KEY: "k".repeat(20) };
+      const adapter = saying({ proofs: [{ command: 'test -n "$DATABASE_URL" && test -z "$OPENAI_API_KEY" && echo "$DATABASE_URL" is $((40+1))', exit_code: 0, output_contains: "is 41" }] });
+      let shell: NodeJS.ProcessEnv = {};
+      const opts = options([adapter], { env });
+      const pick = opts.pick!;
+      const result = await runDoneCheck(input, { ...opts, pick: (o) => { shell = childEnvironment(o.env); return pick(o); } });
+      expect(result.verdict).toBe("verified");
+      expect(shell.DATABASE_URL).toBe(url);
+      expect(shell).not.toHaveProperty("OPENAI_API_KEY");
+      expect(JSON.stringify(result)).not.toContain("hunter2hunter2");
+    });
+
+    it("checks again when a variable of the project changes, and not in another terminal", async () => {
+      const adapter = fake([ok]);
+      /** What a program started from a real shell sees. */
+      const shell = (program: string, extra: Record<string, string>): Record<string, string> =>
+        JSON.parse(execFileSync(program, ["-c", `cd / && "${process.execPath}" -p 'JSON.stringify(process.env)'; true`], { env: { PATH: process.env.PATH, HOME: base, SHOP_MODE: "test", ...extra }, encoding: "utf8" }));
+      const one = shell("bash", { TERM: "xterm", TERM_SESSION_ID: "1", SSH_TTY: "/dev/pts/1", npm_config_cache: "/x", CLAUDE_CODE_SESSION_ID: "1" });
+      const two = shell("sh", { SHLVL: "5", TERM_PROGRAM: "other", WINDOWID: "7", TMUX_PANE: "%1", XDG_SESSION_ID: "9", VSCODE_PID: "3" });
+      expect(one).not.toEqual(two);
+      await runDoneCheck(input, options([adapter], { env: one }));
+      expect((await runDoneCheck(input, options([adapter], { env: two }))).warnings.join(" ")).toContain("reused");
+      // The hook hands the same variables over another way.
+      expect((await runDoneCheck(input, options([adapter], { env: { PATH: one.PATH, HOME: base }, proofEnv: two }))).warnings.join(" ")).toContain("reused");
+      expect(adapter.requests).toHaveLength(1);
+      await runDoneCheck(input, options([adapter], { env: { ...two, SHOP_MODE: "live" } }));
+      expect(adapter.requests).toHaveLength(2);
+    });
   });
 
   it("tries the next checker once when one is skipped or errors", async () => {

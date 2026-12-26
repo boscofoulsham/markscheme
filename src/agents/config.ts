@@ -6,6 +6,7 @@
 //     command: my-agent --print --model={model}   # or a list of arguments; prompt on stdin, answer on stdout
 //     lab: other                                  # anthropic, openai, google or other
 //     pass_env: [MY_AGENT_TOKEN]                  # secret-named variables the command needs to sign in
+//   pass_env: [DATABASE_URL]          # secrets that checkers and proofs may see; the checker's lab may see them too
 //   programs:                         # when a CLI is not on PATH: full paths
 //     claude: /opt/claude/bin/claude
 //   runs_url: https://runs.example/mcp # send run state to this server, with MARKSCHEME_RUNS_TOKEN
@@ -40,6 +41,8 @@ export interface UserConfig {
   checker?: string;
   generic?: GenericConfig;
   allowApiKeys?: boolean;
+  /** Secret-looking variables of the project that the checker and the proofs get. */
+  passEnv?: string[];
   /** Kept even when it is not a usable address, so that posting fails with a warning. */
   runsUrl?: string;
   programs?: Partial<Record<ProgramId, string>>;
@@ -115,6 +118,7 @@ export function loadUserConfig(env: Env): UserConfig {
   if (typeof data.allow_api_keys === "boolean") config.allowApiKeys = data.allow_api_keys;
   else if (data.allow_api_keys !== undefined) config.error = "allow_api_keys must be true or false";
   if (data.runs_url !== undefined && data.runs_url !== null) config.runsUrl = String(data.runs_url).trim();
+  if (Array.isArray(data.pass_env)) config.passEnv = data.pass_env.filter((n): n is string => typeof n === "string");
   if (data.programs !== undefined) readPrograms(data.programs, config);
   const section = (data.generic && typeof data.generic === "object" ? data.generic : {}) as Record<string, unknown>;
   const fromEnv = env[GENERIC_COMMAND_VARIABLE]?.trim();

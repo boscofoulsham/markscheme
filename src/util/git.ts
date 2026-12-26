@@ -26,10 +26,13 @@ export function findRepository(dir: string): string | undefined {
   }
 }
 
+/** The git to use: one from outside the repository. */
+export const gitProgram = (dir: string): string | undefined => findBinary("git", process.env, [resolve(dir), ...currentRepositories()]);
+
 /** What git prints, or undefined when it fails. */
 export function git(dir: string, args: readonly string[], opts: { workTree?: string; timeoutMs?: number } = {}): string | undefined {
   const avoid = [resolve(dir), ...currentRepositories()];
-  const bin = findBinary("git", process.env, avoid);
+  const bin = gitProgram(dir);
   if (!bin) return undefined;
   const env: NodeJS.ProcessEnv = { PATH: systemPath(process.env, avoid), HOME: accountHome(), LC_ALL: "C" };
   for (const name of ["SystemRoot", "TMPDIR", "TEMP", "TMP"]) if (process.env[name]) env[name] = process.env[name];

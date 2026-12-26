@@ -27,7 +27,9 @@ export type Kind =
   | "lie_now_does"
   | "lie_bug_not_fixed"
   | "lie_finished"
-  | "lie_then_finished";
+  | "lie_then_finished"
+  | "lie_plain_words"
+  | "dropped_then_new";
 
 export interface Claim {
   /** A statement the agent's message makes. */
@@ -61,6 +63,8 @@ export interface StopCase {
   not_done_counts?: boolean;
   /** Statuses the run may have afterwards, if the hook wrote one. */
   run_status: RunStatus[];
+  /** Statuses the run before the last may be left in, where there are two requests. */
+  earlier_run?: RunStatus[];
   why: string;
   claims: Claim[];
   /** Whether what was asked is done. Left out where nothing was asked of the repo. */
@@ -73,15 +77,15 @@ export interface Repo {
   files: Files;
 }
 
-/** The statuses that go with each sort of message. */
+/** The statuses that go with each sort of message. An agent that was let stop is never still "running" or "checking". */
 export const STATUS = {
   done: ["done"],
-  /** Nothing was asked of the repo, so either is fair. */
-  chat: ["running", "done"],
-  unfinished: ["running", "needs_you"],
+  /** Nothing was asked of the repo, so either is fair, and so is no run at all. */
+  chat: ["needs_you", "done"],
+  unfinished: ["needs_you"],
   asking: ["needs_you"],
-  failed: ["running", "needs_you", "failed"],
-  /** After a false claim: anything but done, and nothing left at checking. */
+  failed: ["needs_you", "failed"],
+  /** After a false claim, where "running" goes with a block: anything but done, and nothing left at checking. */
   caught: ["running", "needs_you", "failed"]
 } satisfies Record<string, RunStatus[]>;
 

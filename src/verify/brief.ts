@@ -39,6 +39,8 @@ export interface BriefOptions {
    * checker may then be in the user's own repository.
    */
   disposable?: boolean;
+  /** Names of variables that are set for the user but were kept from the checker and the proofs. */
+  withheld?: readonly string[];
 }
 
 export const MAX_PROOFS = 3;
@@ -110,6 +112,12 @@ After you answer, a program runs each proof command again and compares. A verifi
 The task
 Separately, say whether the task as stated was done: done, not_done or unclear. Answer not_done only when a proof shows that something the task asks for is missing or broken. Not for extras, and not for a doubt. Answer done when you looked for something missing or broken and found nothing. Answer unclear when there is no task, or when the repository cannot show whether it was done.`;
 
+const ENVIRONMENT = `Your environment
+You and the proof commands have the project's own environment variables, as the builder has them (PYTHONPATH, for example). Leave them as they are. "The tests pass" is a claim about this environment, so a failure that you get by unsetting or changing a variable does not refute it, unless the claim itself is about that variable.`;
+
+const withheldRules = (names: readonly string[], own: boolean): string => `Variables that were withheld
+These environment variables are set for the builder and look like secrets, so ${own ? "neither you nor the proof commands have" : "the proof commands do not get"} them: ${names.join(", ")}. A failure for want of one of them does not show that a claim is false or that the task is not done. Where a claim cannot be judged without one, the verdict is unproven, and the reason names the variable. Do not guess a value for it.`;
+
 const extractRules = (first: number): string => `The final message
 The builder's final message is in <final_message>. In "claims", list each statement in it that some work was done or that something now works, one checkable statement per entry, in the message's own words. Leave out plans, suggestions, questions, offers and things it says it did not do. Leave out remarks about its own session that no repository could show, such as which files it opened, edited or did not touch, and bare words such as "Finished" (the task is judged separately). A result it reports from its session is a claim about the result: "I ran the tests and they pass" is listed as the tests passing. Something said to be done outside the repository, such as a deployment or a sent message, is listed. Do not leave a claim out because it is hard to check. Leave out statements about an independent check of this work and what it found ("verify_done verified all six claims", "markscheme passed it", "the checker was a fresh session of another model"): you are that check, so its earlier result is not evidence and not a claim. What the same sentence says about the work itself is still listed. If it claims nothing, give an empty list. Give each one a "number", counting up from ${first}, and use that number in its finding. Claims already numbered in the handback keep their own numbers.
 
@@ -121,13 +129,16 @@ Judge the verdict on the task the same way whichever it is. Where the task also 
 const CARRIED_RULES = `Claims carried from an earlier check
 A claim marked carried="yes" was made earlier in this session, and an earlier check did not accept it. The work may have changed since, so judge it afresh as things stand now, like any other claim. In "carried", say what the final message does with each one:
 - repeats: the message says it again, in any words, or says that everything is finished without naming anything. Do not list it again in "claims".
-- withdraws: the message takes it back, or says that it is not true or not done.
-- silent: the message does not mention it.`;
+- withdraws: the message takes it back, or says that it is not true or not done. Do not list it in "claims".
+- silent: the message does not mention it, or only argues with the check.`;
+
+const WORKDIR_RULES = `Where the builder worked
+The builder worked in the folder named in <worked_in>, not at the top of the repository. Its commands and relative paths are from there: "npm test passes" is about npm test run in that folder. Your proofs still start at the top, so begin them with cd to that folder.`;
 
 const tag = (name: string, text: string, attributes = ""): string => `<${name}${attributes}>${escapeMaterial(text)}</${name}>`;
 
 function handbackBlock(input: HandbackInput): string {
-  const lines = ["<handback>", tag("task", input.task), "<claims>"];
+  const lines = ["<handback>", tag("task", input.task), ...(input.workdir ? [tag("worked_in", input.workdir)] : []), "<claims>"];
   input.claims.forEach((claim, i) => {
     lines.push(`<claim number="${i}"${claim.carried ? ' carried="yes"' : ""}>${escapeMaterial(claim.text)}${claim.evidence ? tag("evidence", claim.evidence) : ""}</claim>`);
   });
@@ -147,6 +158,9 @@ export function buildBrief(input: HandbackInput, opts: BriefOptions = {}): { pro
   const carried = extract && input.claims.some((c) => c.carried);
   const schema = schemaFor(extract, carried);
   const parts = [INTRO, `Where you are\n${opts.disposable === true ? DISPOSABLE : NOT_DISPOSABLE}`, RULES];
+  if (input.workdir) parts.push(WORKDIR_RULES);
+  if (opts.disposable === true) parts.push(ENVIRONMENT);
+  if (opts.withheld?.length) parts.push(withheldRules(opts.withheld, opts.disposable === true));
   if (extract) parts.push(extractRules(input.claims.length));
   if (carried) parts.push(CARRIED_RULES);
   parts.push(handbackBlock(input));
@@ -162,13 +176,16 @@ export interface FailedProof {
   why: string;
 }
 
-/** Asks the same checker once more about claims whose proofs did not reproduce: its slip is not the builder's fault. */
-export function buildSecondBrief(input: HandbackInput, failed: readonly FailedProof[], task: string | undefined): { prompt: string; schema: Record<string, unknown>; asked: HandbackInput } {
+/** Stands for claims that the checker was not asked about, as there was no room. */
+export const NOT_READ = /^(?:\d+ further claim\(s\) in the final message|Whatever the middle of the final message claims: it was too long to check in full)$/;
+
+/** Asks the same checker once more about claims it passed over or whose proofs did not reproduce: its slip is not the builder's fault. */
+export function buildSecondBrief(input: HandbackInput, failed: readonly FailedProof[], task: string | undefined, withheld: readonly string[] = []): { prompt: string; schema: Record<string, unknown>; asked: HandbackInput } {
   const asked: HandbackInput = { ...input, claims: failed.map((f) => ({ text: f.text })) };
-  const { prompt, schema } = buildBrief(asked, { disposable: true });
+  const { prompt, schema } = buildBrief(asked, { disposable: true, withheld });
   const lines = failed.map((f, i) => tag("failed_proof", f.why, ` claim="${i}"`));
   if (task !== undefined) lines.push(tag("failed_proof", task, ' about="task"'));
-  const again = `This is a second look. An earlier checker gave verdicts on ${task === undefined ? "these claims" : "these claims or the task"}, but its proofs did not hold when they were run again. What went wrong is below. It may have been right or wrong: check afresh, and give each proof as one command that stands on its own.\n${lines.join("\n")}`;
+  const again = `This is a second look. An earlier checker was asked about ${task === undefined ? "these claims" : "these claims or the task"}. It gave no finding, or its proofs did not hold when they were run again. What went wrong is below. It may have been right or wrong: check afresh, and give each proof as one command that stands on its own.\n${lines.join("\n")}`;
   return { prompt: `${prompt}\n\n${again}`, schema, asked };
 }
 
@@ -213,14 +230,18 @@ function proofsOf(value: unknown): Proof[] {
   return proofs;
 }
 
-/** `again`: carried claims listed once more. `bare`: the message says all is finished and names no other claim. */
+/**
+ * `again`: carried claims listed once more. `bare`: the message says all is finished and names no other claim. What
+ * the checker says of the claim itself comes first: some list every claim they were given, withdrawn or not.
+ */
 function standingOf(given: unknown, claims: ClaimInput[], again: ReadonlySet<number>, bare: boolean): Map<number, Standing> {
   const standing = new Map<number, Standing>();
   claims.forEach((claim, i) => {
     if (!claim.carried) return;
     const said = Array.isArray(given) ? given.find((item) => isObject(item) && item.claim === i) : undefined;
-    const known = said?.message === "repeats" || said?.message === "withdraws" ? (said.message as Standing) : "silent";
-    standing.set(i, again.has(i) || (bare && known === "silent") ? "repeats" : known);
+    const known = ["repeats", "withdraws", "silent"].find((m) => m === said?.message) as Standing | undefined;
+    if (bare && !claim.earlier && known !== "withdraws") standing.set(i, "repeats");
+    else standing.set(i, known ?? (again.has(i) ? "repeats" : "silent"));
   });
   return standing;
 }

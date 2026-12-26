@@ -15,6 +15,12 @@ export interface StopEvent {
   active: boolean;
   /** The user's request, where the app gives it. */
   prompt?: string;
+  /** The app does show the request, and it was not found. */
+  promptMissing?: boolean;
+  /** Tells two requests in the same words apart, where the app allows it. */
+  promptId?: string;
+  /** The last run that the verify_done tool wrote for this request. */
+  toolRunId?: string;
   model?: string;
   /** When the session began, in milliseconds, where its transcript shows it. */
   startedAt?: number;
@@ -37,21 +43,36 @@ export interface AppAdapter {
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
-/** How much of the end of a transcript is read: enough for the last turn, however long the session. */
-const TRANSCRIPT_TAIL = 512 * 1024;
+const CHUNK = 512 * 1024;
+/** Far more than one turn. Beyond it the request is not known, which is said. */
+const MAX_TRANSCRIPT = 512 * 1024 * 1024;
 
-function tailLines(path: string): string[] {
+/** The lines of a file, last first, read only as far back as the caller goes. */
+function* linesBackwards(path: string): Generator<string> {
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
     const info = fstatSync(fd);
-    if (!info.isFile()) return [];
-    const length = Math.min(info.size, TRANSCRIPT_TAIL);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, info.size - length);
-    return buffer.toString("utf8").split("\n");
+    if (!info.isFile()) return;
+    const stopAt = Math.max(0, info.size - MAX_TRANSCRIPT);
+    // The start of a line whose end has been read, in pieces, last first.
+    let rest: Buffer[] = [];
+    for (let end = info.size; end > stopAt; ) {
+      const start = Math.max(stopAt, end - CHUNK);
+      const chunk = Buffer.alloc(end - start);
+      readSync(fd, chunk, 0, chunk.length, start);
+      end = start;
+      let to = chunk.length;
+      for (let at = chunk.lastIndexOf(10); at >= 0; at = at === 0 ? -1 : chunk.lastIndexOf(10, at - 1)) {
+        yield Buffer.concat([chunk.subarray(at + 1, to), ...rest.reverse()]).toString("utf8");
+        rest = [];
+        to = at;
+      }
+      rest.push(chunk.subarray(0, to));
+    }
+    yield Buffer.concat(rest.reverse()).toString("utf8");
   } catch {
-    return [];
+    // Not there, or not readable: the caller has what was read so far.
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -63,24 +84,89 @@ function textOf(content: unknown): string {
   return content.map((part: { type?: unknown; text?: unknown }) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
 }
 
-/** The last thing the person asked and the last thing the agent said, from a Claude Code transcript. */
-export function readTranscript(path: string): { prompt?: string; finalMessage?: string } {
-  let prompt: string | undefined;
+/** What Claude Code itself puts in a person's message. Any other tag is the person's own text. */
+const WRAPPER = /^\s*<(system-reminder|ide_[a-z_]+|command-[a-z]+|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|teammate-message|channel|user-prompt-submit-hook|user-memory-input)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/;
+
+/** The person's own words in a message, or "" when there are none. A slash command counts as they typed it. */
+function ownWords(text: string): string {
+  let rest = text;
+  const command: Record<string, string> = {};
+  for (let match = WRAPPER.exec(rest); match; match = WRAPPER.exec(rest)) {
+    command[match[1]!] = match[2]!.trim();
+    rest = rest.slice(match[0].length);
+  }
+  rest = rest.trim();
+  if (/^(?:Stop hook|\[markscheme\]|\[Request interrupted)/.test(rest)) return "";
+  return rest || [command["command-name"], command["command-args"]].filter(Boolean).join(" ");
+}
+
+interface TranscriptTurn {
+  prompt?: string;
+  promptId?: string;
+  finalMessage?: string;
+  toolRunId?: string;
+}
+
+interface Entry {
+  type?: string;
+  isMeta?: boolean;
+  isSidechain?: boolean;
+  isCompactSummary?: boolean;
+  uuid?: unknown;
+  timestamp?: unknown;
+  message?: { content?: unknown };
+  attachment?: { type?: unknown; prompt?: unknown; origin?: { kind?: unknown } };
+}
+type Part = { type?: unknown; name?: unknown; id?: unknown; tool_use_id?: unknown };
+
+/**
+ * The last thing the person asked and the last thing the agent said, from a Claude Code transcript. It reads back to
+ * the person's last message, past any summary that compacting the conversation put in between. Messages sent while the
+ * agent was at work are added to the one it was working on.
+ */
+export function readTranscript(path: string): TranscriptTurn {
+  const added: string[] = [];
+  let promptId: string | undefined;
   let finalMessage: string | undefined;
-  for (const line of tailLines(path)) {
-    let entry: { type?: string; isMeta?: boolean; isSidechain?: boolean; message?: { content?: unknown } };
+  let toolRunId: string | undefined;
+  /** Tool results that name a run, by the call they answer: read back to front, the result comes first. */
+  const results = new Map<string, string>();
+  for (const line of linesBackwards(path)) {
+    let entry: Entry;
     try {
-      entry = JSON.parse(line);
+      entry = JSON.parse(line) as Entry;
     } catch {
       continue;
     }
-    if (!entry || entry.isMeta || entry.isSidechain) continue;
-    const text = textOf(entry.message?.content).trim();
+    if (!entry || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
+    const content = entry.message?.content;
+    for (const part of Array.isArray(content) ? (content as Part[]) : []) {
+      if (part?.type === "tool_result") {
+        const run = /\brun_id\W{1,16}(run_[0-9a-f-]{36})\b/.exec(JSON.stringify(part))?.[1];
+        if (run) results.set(String(part.tool_use_id), run);
+      }
+      // Only from markscheme's own tools: any file the agent reads could name a run.
+      if (part?.type === "tool_use" && /markscheme.*__verify_(?:done|result)$/.test(String(part.name))) toolRunId ??= results.get(String(part.id));
+    }
+    const id = str(entry.uuid) ?? str(entry.timestamp);
+    if (entry.attachment?.type === "queued_command" && entry.attachment.origin?.kind === "human") {
+      const words = ownWords(textOf(entry.attachment.prompt));
+      if (words) {
+        added.unshift(words);
+        promptId ??= id;
+      }
+      continue;
+    }
+    const text = textOf(content).trim();
     if (text === "") continue;
-    if (entry.type === "user" && !/^(<|Stop hook|\[markscheme\]|\[Request interrupted)/.test(text)) prompt = text;
-    if (entry.type === "assistant") finalMessage = text;
+    if (entry.type === "assistant") finalMessage ??= text;
+    const words = entry.type === "user" ? ownWords(text) : "";
+    if (words === "") continue;
+    promptId ??= id;
+    const prompt = [words, ...added.map((more) => `The person added: ${more}`)].join("\n\n");
+    return { prompt, ...(promptId ? { promptId } : {}), ...(toolRunId ? { toolRunId } : {}), ...(finalMessage ? { finalMessage } : {}) };
   }
-  return { ...(prompt ? { prompt } : {}), ...(finalMessage ? { finalMessage } : {}) };
+  return finalMessage ? { finalMessage } : {};
 }
 
 /** All three apps name a transcript. Its first time stamp, or else the file's own age, is when the session began. */
@@ -131,7 +217,8 @@ export const APPS: Record<AppId, AppAdapter> = {
       const path = str(raw.transcript_path);
       const seen = path ? readTranscript(path) : {};
       const event = common(raw, str(raw.last_assistant_message) ?? seen.finalMessage);
-      return seen.prompt ? { ...event, prompt: seen.prompt } : event;
+      // The app's own word for the last message comes first.
+      return { ...seen, ...event, ...(path && seen.prompt === undefined ? { promptMissing: true } : {}) };
     },
     render: blockShape,
   },

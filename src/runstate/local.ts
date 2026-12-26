@@ -77,7 +77,12 @@ export class LocalRunStore implements RunStore {
       const run = this.read(id);
       if (!run) throw new NoSuchRunError(id);
       const at = new Date().toISOString();
-      if (update.status !== undefined) run.status = update.status;
+      if (update.status !== undefined) {
+        run.status = update.status;
+        // The old result belongs to a run that had ended.
+        if (update.status !== "done" && update.status !== "failed") run.result = null;
+      }
+      if (update.title !== undefined) run.title = update.title;
       if (update.needs !== undefined) run.needs = update.needs;
       run.updated_at = at;
       if (update.event) {

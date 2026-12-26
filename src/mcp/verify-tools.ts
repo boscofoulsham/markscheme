@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
+import { projectEnvironment } from "../verify/environment.ts";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunEvent } from "../runstate/types.ts";
 import { redactResult } from "../verify/redact.ts";
@@ -86,6 +87,7 @@ const HANDBACK_PROPERTIES = {
   files_changed: strings("Paths of the files you changed, relative to the repository."),
   commands_run: strings("Commands you ran to test the work. The checker treats them as unproven statements and runs things itself."),
   repo: string("Folder of the work to check. Leave it out to use the folder this server was started in."),
+  workdir: string("The folder you worked in, relative to the top of the repository, when your claims are about that folder (a package in a monorepo)."),
   run_id: string("Run state id, if this work belongs to a tracked run."),
   builder_agent: string('The app you are running in, for example "claude-code", "codex" or "gemini-cli".'),
   builder_model: string("The model you are, so that a checker from another lab can be chosen."),
@@ -162,6 +164,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       claims: args.claims,
       files_changed: args.files_changed,
       commands_run: args.commands_run,
+      workdir: str(args, "workdir"),
       run_id: str(args, "run_id"),
       builder: agent || model ? { ...(agent ? { agent } : {}), ...(model ? { model } : {}) } : undefined,
     };
@@ -339,7 +342,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       refuseInsideChecker(ctx.env);
       const repo = repoOf(args, ctx);
       const { handback: input, warnings } = handbackOf(args);
-      const { prompt, schema } = deps.buildBrief(input, {});
+      const { prompt, schema } = deps.buildBrief(input, { withheld: projectEnvironment(options.proofEnv ?? ctx.env, repo, ctx.env).withheld });
       const id = `brf-${randomUUID().slice(0, 12)}`;
       const fingerprint = fingerprintOf(repo);
       briefs.set(id, { input, warnings, repo, ...(fingerprint ? { fingerprint } : {}) });

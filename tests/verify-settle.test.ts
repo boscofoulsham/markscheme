@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderResult } from "../src/verify/index.ts";
 import { rollUp, settleFindings } from "../src/verify/settle.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
 
@@ -138,6 +139,15 @@ describe("settleFindings", () => {
       expect(doubt.task_check).toMatchObject({ state: "unknown", claimed_whole: true, doubt: expect.any(String) });
       expect(doubt.verdict).toBe("verified");
     });
+  });
+
+  it("says that true claims are true when only the task is unfinished", async () => {
+    const findings = { claims: [], findings: [finding(0, "verified", "cat value.txt", "41")], task: { verdict: "not_done", reason: "there is no README", proofs: [{ command: "cat README.md", exit_code: 1, output_contains: "No such file" }] } };
+    const result = await settleFindings({ input: input(["value is 41"], "Set the value and write a README"), repo, env, findings });
+    expect(result.verdict).toBe("refuted");
+    expect(result.summary).toMatch(/^The claims are true, and the task is not finished: there is no README/);
+    expect(renderResult(result)).toMatch(/^markscheme verify: NOT FINISHED\n/);
+    expect(renderResult(result)).not.toMatch(/refuted/i);
   });
 
   it("keeps carried claims out of the verdict unless the message repeats them", async () => {

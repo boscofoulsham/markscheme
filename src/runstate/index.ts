@@ -26,9 +26,13 @@ export function openRunStore(env: Record<string, string | undefined>, options: {
   return url ? new CommonplaceRunStore(url, env, options) : new LocalRunStore(env);
 }
 
+/** Longer than any check at its default limits (the hook has 14 minutes, verify has 10). */
+export const INTERRUPTED_AFTER_MS = 30 * 60_000;
+
 const HELP = `Usage: markscheme runs [--json]
 
 Lists the runs kept on this machine (under ~/.markscheme/runs, or MARKSCHEME_HOME) with their check results.
+A run still "checking" after ${INTERRUPTED_AFTER_MS / 60_000} minutes is shown as interrupted: its check was stopped before it could say so.
 Runs posted to MARKSCHEME_RUNS_URL, or runs_url in config.yml, are on that server, not here.
 `;
 
@@ -56,7 +60,8 @@ export const cmdRuns: CommandHandler = async (args, io) => {
   const runs = [];
   for (const run of await store.list()) {
     const checks: RunEvent[] = (await store.events(run.id)).filter((e) => e.kind === "check");
-    runs.push({ ...run, checks });
+    const interrupted = run.status === "checking" && Date.now() - Date.parse(run.updated_at) > INTERRUPTED_AFTER_MS;
+    runs.push({ ...run, ...(interrupted ? { interrupted } : {}), checks });
   }
   if (values.json) {
     io.stdout(`${JSON.stringify({ runs }, null, 2)}\n`);
@@ -67,7 +72,7 @@ export const cmdRuns: CommandHandler = async (args, io) => {
     return 0;
   }
   for (const run of runs) {
-    io.stdout(`${oneLine(run.id)}  ${oneLine(run.status)}  ${oneLine(run.updated_at)}  ${oneLine(run.agent, 40)}: ${oneLine(run.title, 100)}\n`);
+    io.stdout(`${oneLine(run.id)}  ${run.interrupted ? "interrupted" : oneLine(run.status)}  ${oneLine(run.updated_at)}  ${oneLine(run.agent, 40)}: ${oneLine(run.title, 100)}\n`);
     if (run.needs) io.stdout(`  needs you: ${oneLine(run.needs.question)}\n`);
     for (const check of run.checks) {
       const data = (check.data ?? {}) as Record<string, string>;

@@ -924,6 +924,17 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
     ),
     accepts: isCredentialLiteral,
   },
+  // NAME=value with no spaces round the "=", as a shell or a person writes it. Code seldom does, so words such as "and"
+  // after it do not make it code: "DB_PASSWORD=hunter2horse and the token is in the vault".
+  {
+    pattern: new RegExp(`((?:^|[\\s;,'"\`(])[A-Z][A-Z0-9_]*=['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: (secret, before, after) => redactsWholeValue(before.replace(/^[^A-Z]+|=['"]?$/g, ""), secret) && looksLikeCredential(secret) && !looksLikeCodePath(secret) && !/^[([]/.test(after),
+  },
+  // "The password is hunter2horse." in prose.
+  {
+    pattern: /(\b(?:password|passwd|passphrase|pwd)\s*(?:\bis\b|\bwas\b)\s*['"`]?)([^\s'"`,;&#<>()[\]{}]*[^\s'"`,;&#<>()[\]{}.!?:])/gi,
+    accepts: isCredentialLiteral,
+  },
   // A Slack or Discord webhook URL, whose path is the secret.
   {
     pattern: /(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/))([^\s"'<>]+)/gi,
@@ -1261,6 +1272,28 @@ export function redactText(text: string, secrets: readonly string[]): string {
   for (const secret of secrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
   for (const rule of SECRET_VALUE_RULES) out = redactMatches(out, rule);
   return out;
+}
+
+/** What a sentence says about a password, as opposed to what the password is. */
+const SAID_OF_A_PASSWORD =
+  /^(?:a|an|the|not|no|now|never|always|too|very|only|also|still|in|on|at|from|for|to|of|with|by|as|and|or|if|it|that|this|what|where|when|how|optional|empty|blank|null|wrong|right|correct|incorrect|invalid|valid|weak|strong|short|long|safe|unsafe|field|input|reset|set|sent|kept|shown|hidden|lost|visible|plain|string|text|must|should|will|can|may|\w+(?:ed|ing|able|ible))$/i;
+const TYPED_ASSIGNMENT = /(?<![\w$])([A-Za-z_]\w*)(=\s*['"]?)([^\s'"`;,&]+)/g;
+const TYPED_PASSWORD = /(\b(?:password|passwd|passphrase|pwd)\s*(?:\bis\b|\bwas\b|:)\s*)(?:(['"`])([^'"`\n]+)\2|([^\s'"`,;]+))/gi;
+
+/**
+ * redactText for what a person typed, where hiding a word too many does no harm: also the value of any secret-named
+ * NAME=, and the word after "password is" or "password:", whatever they look like.
+ *
+ * Limit: a secret in plain words with nothing to name it ("log in with swordfish") is not found.
+ */
+export function redactTyped(text: string, secrets: readonly string[]): string {
+  return redactText(text, secrets)
+    .replace(TYPED_ASSIGNMENT, (all, name: string, equals: string, value: string) => (isSecretName(name) && !isSecretNamedSetting(name) && !value.startsWith("$") ? `${name}${equals}${REDACTED}` : all))
+    .replace(TYPED_PASSWORD, (all, before: string, quote: string | undefined, quoted: string | undefined, word: string | undefined) => {
+      if (quote) return `${before}${quote}${REDACTED}${quote}`;
+      const [, bare = "", end = ""] = /^(.*?)([.!?:)]*)$/.exec(word ?? "") ?? [];
+      return bare === "" || SAID_OF_A_PASSWORD.test(bare) ? all : `${before}${REDACTED}${end}`;
+    });
 }
 
 /**

@@ -12,7 +12,7 @@ import { homeOf } from "../hook/state.ts";
 import { parseRunsUrl } from "../runstate/remote.ts";
 import type { CommandHandler } from "../types.ts";
 import { findRepository } from "../util/git.ts";
-import { PLANS, type Change, type Launcher, type SetupApp } from "./apps.ts";
+import { earlierFlags, PLANS, type Change, type Launcher, type SetupApp } from "./apps.ts";
 
 const HELP = `Usage: markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home <dir>] [--checker <spec>]
                         [--runs-url <url>]
@@ -26,7 +26,8 @@ Prints the settings that add the markscheme stop hook and MCP server to an app. 
 
 These three are written into the commands, because the hook and the MCP server do not trust variables: a
 repository can set them. The commands also clear NODE_OPTIONS and others that would act before markscheme does.
-Left out, MARKSCHEME_HOME, MARKSCHEME_CHECKER and MARKSCHEME_RUNS_URL are used if you have them set now.
+Left out, MARKSCHEME_HOME, MARKSCHEME_CHECKER and MARKSCHEME_RUNS_URL are used if you have them set now, and
+otherwise what an earlier setup wrote is kept.
 Run setup again when the hook asks for it. Your own env and timeout in the entries are kept.
 `;
 
@@ -64,14 +65,14 @@ function write(path: string, changes: Change[], now: Date): string {
   return backup ? `${path}: updated (backup ${backup})` : `${path}: created`;
 }
 
-function pinnedFlags(values: { home?: string; checker?: string; "runs-url"?: string }, io: Parameters<CommandHandler>[1]): string[] {
-  const home = values.home?.trim() || io.env.MARKSCHEME_HOME?.trim();
-  const checker = values.checker?.trim() || io.env.MARKSCHEME_CHECKER?.trim();
+function pinnedFlags(values: { home?: string; checker?: string; "runs-url"?: string }, io: Parameters<CommandHandler>[1], earlier: Record<string, string>): string[] {
+  const home = values.home?.trim() || io.env.MARKSCHEME_HOME?.trim() || earlier["--home"];
+  const checker = values.checker?.trim() || io.env.MARKSCHEME_CHECKER?.trim() || earlier["--checker"];
   // A typing error is better found now than in a hook that then checks nothing.
   if (checker && checker !== "auto" && checker !== "none" && parseCheckerSpec(checker).id === "fake") {
     throw new UsageError("the fake checker is for tests: the hook and the MCP server refuse it");
   }
-  const runsUrl = values["runs-url"]?.trim() || io.env.MARKSCHEME_RUNS_URL?.trim();
+  const runsUrl = values["runs-url"]?.trim() || io.env.MARKSCHEME_RUNS_URL?.trim() || earlier["--runs-url"];
   const usable = runsUrl ? parseRunsUrl(runsUrl) : undefined;
   if (typeof usable === "string") throw new UsageError(usable);
   return [...(home ? ["--home", resolve(io.cwd, home)] : []), ...(checker ? ["--checker", checker] : []), ...(runsUrl ? ["--runs-url", runsUrl] : [])];
@@ -98,7 +99,10 @@ export function runSetup(args: string[], io: Parameters<CommandHandler>[1], laun
   const scope = values.scope ?? "user";
   if (scope !== "user" && scope !== "project") throw new UsageError("--scope must be user or project");
 
-  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: findRepository(io.cwd) ?? resolve(io.cwd), env: io.env, launcher, pinned: pinnedFlags(values, io) });
+  const planWith = (pinned: string[]): ReturnType<(typeof PLANS)[SetupApp]> => PLANS[app]({ scope, home: homeOf(io.env), repo: findRepository(io.cwd) ?? resolve(io.cwd), env: io.env, launcher, pinned });
+  // What an earlier setup wrote stays unless something else is given now.
+  const now = [...new Set(planWith([]).changes.map((c) => c.path))].map((path) => readIfPresent(path) ?? "");
+  const plan = planWith(pinnedFlags(values, io, earlierFlags(app, now)));
   const files = new Map<string, Change[]>();
   for (const change of plan.changes) files.set(change.path, [...(files.get(change.path) ?? []), change]);
 

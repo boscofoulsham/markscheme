@@ -77,7 +77,7 @@ class Fake {
   };
 }
 
-async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Record<string, unknown>; env?: Record<string, string>; governor?: Governor; args?: string[] } = {}) {
+async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Record<string, unknown>; env?: Record<string, string>; governor?: Governor; args?: string[]; signal?: AbortSignal } = {}) {
   const app = extra.app ?? "claude";
   let out = "";
   let err = "";
@@ -86,6 +86,7 @@ async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Re
     readInput: async () => JSON.stringify(raw),
     deps: fake.deps,
     ...(extra.governor ? { governor: extra.governor } : {}),
+    ...(extra.signal ? { signal: extra.signal } : {}),
   });
   return { code, out: out ? (JSON.parse(out) as Record<string, string>) : {}, err };
 }
@@ -146,7 +147,7 @@ describe("stop hook", () => {
     const { out } = await hook(fake, "I withdraw that claim.");
     expect(out.systemMessage).toContain("Withdrawn by the agent");
     expect(out.systemMessage).toContain("all tests pass");
-    expect(fake.updates.at(-1)).toMatchObject({ status: "running" });
+    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("Withdrawn by the agent") } });
     expect((await hook(fake, "The parser reads the header first.")).out).toEqual({});
     expect(fake.calls).toHaveLength(1);
   });
@@ -258,7 +259,8 @@ describe("stop hook", () => {
     // Another session does not get it.
     await hook(fake, "It reads the header first.", { raw: { session_id: "s2", cwd: sub } });
     expect(fake.calls).toHaveLength(1);
-    // Checked, but a message that claims nothing is never sent back.
+    // Checked, but what only the file claims is never sent back.
+    fake.claims = ["sum handles zero"];
     const { out } = await hook(fake, "It reads the header first.", { raw: { cwd: sub } });
     expect(fake.calls[1]?.input.claims).toEqual([{ text: "sum handles zero" }, { text: "all tests pass", carried: true }]);
     expect(out.decision).toBeUndefined();
@@ -281,7 +283,7 @@ describe("stop hook", () => {
       expect(out.decision).toBeUndefined();
       expect(out.systemMessage).toContain("verified 1");
       expect(out.systemMessage).toContain("tax() does not exist");
-      expect(fake.updates.at(-1)).toMatchObject({ status: "running" });
+      expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("tax() does not exist") } });
       expect(fake.updates).not.toContainEqual(expect.objectContaining({ finished: "done" }));
     });
 
@@ -292,7 +294,8 @@ describe("stop hook", () => {
       await hook(fake, ask, { app: "gemini", raw: { prompt: "fix sum and add tax" } });
       expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: "Is the rate a percentage or a fraction?" } });
       await hook(fake, "I will look at the callers first.", { app: "gemini", raw: { prompt: "a fraction" } });
-      expect(fake.updates.at(-1)).toMatchObject({ status: "running", needs: null });
+      expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("tax() does not exist") } });
+      expect(fake.updates).toContainEqual({ id: "r1", title: "fix sum and add tax (then: a fraction)" });
       // The answer is part of the task, not a new one.
       fake.task = { state: "done", claimed_whole: true };
       await hook(fake, "tax() is implemented.", { app: "gemini", raw: { prompt: "a fraction" } });
@@ -303,8 +306,8 @@ describe("stop hook", () => {
     it("is not done when no task was seen", async () => {
       const fake = new Fake();
       Object.assign(fake, { verdict: "verified", task: { state: "unknown", claimed_whole: true } });
-      expect((await hook(fake, "All tests pass.", { app: "codex" })).out.systemMessage).toContain("verified 1");
-      expect(fake.updates.at(-1)).toMatchObject({ status: "running", event: { text: expect.stringContaining("not known whether the task is done") } });
+      expect((await hook(fake, "All tests pass.", { app: "codex" })).out.systemMessage).toMatch(/verified 1 .*It is not known whether the task is done/);
+      expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("not known whether the task is done") } });
     });
 
     it("says the gap when the message made no claim to check", async () => {
@@ -361,7 +364,7 @@ describe("stop hook", () => {
     });
 
     it("lets it go when it is withdrawn, says so once and leaves the run to the task check", async () => {
-      for (const [state, status] of [["done", "done"], ["unknown", "running"]] as const) {
+      for (const [state, status] of [["done", "done"], ["unknown", "needs_you"]] as const) {
         const fake = await refuse("all tests pass");
         fake.carried = { "all tests pass": { withdrawn: true } };
         fake.task = { state, claimed_whole: false };
@@ -394,7 +397,7 @@ describe("stop hook", () => {
       expect(loadState({ MARKSCHEME_HOME: join(home, ".markscheme") }, "claude", "s1").refused.map((r) => r.text)).toEqual(["all tests pass", "the linter is clean"]);
     });
 
-    it("carries a false claim about an earlier task into the next one, but not beside the check of the same task", async () => {
+    it("leaves a false claim that the task was done with that task's own run", async () => {
       const fake = new Fake();
       const gemini = (message: string, prompt: string) => hook(fake, message, { app: "gemini", raw: { prompt } });
       fake.deps.check = async (input, opts) => {
@@ -406,7 +409,8 @@ describe("stop hook", () => {
       await gemini("Finished.", "add sum()");
       expect(fake.calls[1]?.input.claims).toEqual([]);
       await gemini("Finished.", "add mean()");
-      expect(fake.calls[2]?.input.claims).toEqual([{ text: 'The earlier task is done: "add sum()"' }]);
+      expect(fake.updates).toContainEqual({ id: "r1", finished: "failed" });
+      expect(fake.calls[2]?.input).toMatchObject({ task: "add mean()", claims: [] });
     });
 
     it("says which one it forgets when there are too many", async () => {
@@ -435,21 +439,23 @@ describe("stop hook", () => {
     });
   });
 
-  describe("files changed and nothing claimed", () => {
+  describe("files changed and no claim word", () => {
     const quiet = "The parser reads tokens left to right.";
     const at = (name: string, ms: number) => {
       const path = join(root, name);
       writeFileSync(path, JSON.stringify({ type: "user", timestamp: new Date(ms).toISOString(), message: { content: "hi" } }));
       return { transcript_path: path };
     };
+    const honest = () => Object.assign(new Fake(), { noClaims: true, task: { state: "unknown", claimed_whole: false } }) as Fake;
 
-    it("says so once, and not on turns where nothing changed", async () => {
-      const fake = new Fake();
+    it("is checked once for each change", async () => {
+      const fake = honest();
       const raw = at("t1.jsonl", Date.now() - 5000);
       expect((await hook(fake, quiet, { raw })).out).toEqual({});
+      expect(fake.calls).toHaveLength(0);
       writeFileSync(join(repo, "a.js"), "1");
       const { out } = await hook(fake, quiet, { raw });
-      expect(out.systemMessage).toBe("markscheme: not checked. No claim was recognised in the final message, and files have changed since the last stop.");
+      expect(out.systemMessage).toBe("markscheme: the checker found no claim in the final message, though files have changed since the last check.");
       expect(out.decision).toBeUndefined();
       expect((await hook(fake, quiet, { raw })).out).toEqual({});
       // Committing the same files changes nothing.
@@ -457,25 +463,38 @@ describe("stop hook", () => {
       git("add", ".");
       git("commit", "-m", "x");
       expect((await hook(fake, quiet, { raw })).out).toEqual({});
+      expect(fake.calls).toHaveLength(1);
       rmSync(join(repo, "a.js"));
-      expect((await hook(fake, quiet, { raw })).out.systemMessage).toContain("files have changed");
-      expect(fake.calls).toHaveLength(0);
+      await hook(fake, quiet, { raw });
+      expect(fake.calls).toHaveLength(2);
     });
 
     it("on a first stop compares with the start of the session, or says that it cannot tell", async () => {
       writeFileSync(join(repo, "a.js"), "1");
       const hour = 3_600_000;
-      expect((await hook(new Fake(), quiet, { raw: { session_id: "old", ...at("t2.jsonl", Date.now() - hour) } })).out.systemMessage).toContain("since this session began");
-      expect((await hook(new Fake(), quiet, { raw: { session_id: "new", ...at("t3.jsonl", Date.now() + hour) } })).out).toEqual({});
-      expect((await hook(new Fake(), quiet, { raw: { session_id: "none" } })).out.systemMessage).toContain("may or may not be from this session");
-      expect((await hook(new Fake(), quiet, { raw: { session_id: "none" } })).out).toEqual({});
+      const fake = honest();
+      expect((await hook(fake, quiet, { raw: { session_id: "old", ...at("t2.jsonl", Date.now() - hour) } })).out.systemMessage).toContain("since this session began");
+      expect(fake.calls).toHaveLength(1);
+      expect((await hook(fake, quiet, { raw: { session_id: "new", ...at("t3.jsonl", Date.now() + hour) } })).out).toEqual({});
+      expect((await hook(fake, quiet, { raw: { session_id: "none" } })).out.systemMessage).toContain("may or may not be from this session");
+      expect((await hook(fake, quiet, { raw: { session_id: "none" } })).out).toEqual({});
+      expect(fake.calls).toHaveLength(1);
     });
 
-    it("says so too when the checker found no claim", async () => {
-      const fake = new Fake();
-      Object.assign(fake, { noClaims: true, task: { state: "unknown", claimed_whole: false } });
+    it("keeps a change for the next stop when the check was cut short", async () => {
+      const fake = honest();
+      const raw = at("t4.jsonl", Date.now() - 5000);
       writeFileSync(join(repo, "a.js"), "1");
-      expect((await hook(fake, "The done flag is ready for you to look at.")).out.systemMessage).toContain("No claim was recognised");
+      const stop = new AbortController();
+      const check = fake.deps.check!;
+      fake.deps.check = () => {
+        stop.abort();
+        return new Promise<VerifyResult>(() => {});
+      };
+      expect((await hook(fake, quiet, { raw, signal: stop.signal })).out.systemMessage).toContain("the hook was stopped");
+      fake.deps.check = check;
+      await hook(fake, quiet, { raw });
+      expect(fake.calls).toHaveLength(1);
     });
   });
 

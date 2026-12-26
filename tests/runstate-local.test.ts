@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { markschemeHome } from "../src/runstate/home.ts";
-import { cmdRuns, openRunStore } from "../src/runstate/index.ts";
+import { cmdRuns, openRunStore, postVerdict } from "../src/runstate/index.ts";
+import { LocalRunStore } from "../src/runstate/local.ts";
+import type { RunStatus } from "../src/runstate/types.ts";
+import { result } from "./runstate-result.ts";
 
 let home: string;
 const env = (extra: Record<string, string> = {}) => ({ MARKSCHEME_HOME: home, ...extra });
@@ -138,5 +141,18 @@ describe("markscheme runs", () => {
 
   it("refuses unknown arguments", async () => {
     await expect(run(["--nope"])).rejects.toThrow(/runs/);
+  });
+
+  it("leaves a run at rest when nobody is following it", async () => {
+    const input = { task: "t", claims: [], files_changed: [], commands_run: [] };
+    const after = async (status: RunStatus | undefined) => {
+      const store = new LocalRunStore({ MARKSCHEME_HOME: mkdtempSync(join(home, "rest-")) });
+      if (status) await store.start({ id: "r", title: "t", agent: "a", status });
+      await postVerdict(store, "r", result("refuted"), input);
+      return (await store.list())[0]?.status;
+    };
+    expect(await after("running")).toBe("running");
+    expect(await after("checking")).toBe("running");
+    for (const status of [undefined, "done", "failed", "needs_you"] as const) expect(await after(status), status).toBe("failed");
   });
 });

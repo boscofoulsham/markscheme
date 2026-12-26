@@ -44,6 +44,8 @@ export type NewRun = Pick<Run, "title" | "agent"> & Partial<Pick<Run, "id" | "re
 export interface RunUpdate {
   id: string;
   status?: RunStatus;
+  /** Changed only when an answer to the agent's question adds to the request. */
+  title?: string;
   needs?: RunNeeds | null;
   event?: Omit<RunEvent, "run_id" | "at">;
 }

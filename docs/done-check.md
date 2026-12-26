@@ -41,7 +41,8 @@ A verdict is stored under `~/.markscheme/verdicts`. The same claims on the same 
   "files_changed": ["slug.mjs"],
   "commands_run": [{ "command": "npm test", "result": "pass" }],
   "builder": { "agent": "codex", "model": "gpt-6.3-astra", "lab": "openai" },
-  "run_id": "run_123"
+  "run_id": "run_123",
+  "workdir": "packages/api"
 }
 ```
 
@@ -50,6 +51,7 @@ A verdict is stored under `~/.markscheme/verdicts`. The same claims on the same 
 - Everything in it is treated as unproven text.
 - At most 40 claims, 4000 characters each, and 1 MB in all. Too many or too long claims are refused, never cut.
 - `builder` is used only to pick a checker from another lab.
+- `workdir` is the folder the claims are about, from the top of the repository. Leave it out when that is the top.
 
 ## The command
 
@@ -64,7 +66,7 @@ From a clone, `markscheme` is `node src/cli.ts`. The whole check, checker and re
 | Exit code | Meaning |
 |---|---|
 | 0 | verified |
-| 1 | refuted or unproven |
+| 1 | refuted or unproven. When every claim is true and only the task is unfinished, the output says so |
 | 2 | usage error |
 | 3 | skipped: no checker ran |
 
@@ -104,7 +106,20 @@ allow_api_keys: true            # the same as MARKSCHEME_ALLOW_API_KEYS=1
 programs:                       # full paths of CLIs that are not on PATH
   claude: /opt/claude/bin/claude
 runs_url: https://runs.example/mcp   # the same as MARKSCHEME_RUNS_URL
+pass_env: [DATABASE_URL]        # variables that a check may use though they look like secrets
 ```
+
+### Your project's variables
+
+The checker and every proof get the same variables of your project, from the command line, the hook and the MCP server alike. Not passed on:
+
+- variables that change how a shell, git or Node starts, such as `BASH_ENV`, `GIT_DIR` and `NODE_OPTIONS`. Of `PYTHONPATH`, `RUBYLIB`, `PERL5LIB` and `CLASSPATH`, the parts inside the repository are kept
+- settings of the checkers' own CLIs, such as `OPENAI_BASE_URL`
+- anything that looks like a secret, such as `DATABASE_URL` with a password in it, or an API key.
+
+The checker is told the names of what was withheld, never the values. A claim that fails for want of one is `unproven`, with "not checked here: DATABASE_URL was withheld", and the verdict is not stored.
+
+To let checks use one, name it under `pass_env` in `config.yml`. **The checker is a model running commands, so its lab may then see the value**, and so may anything the repository's code sends it to. Use a test database, not a live one. Paid API keys such as `OPENAI_API_KEY` also need `allow_api_keys`.
 
 On the command line, the variables outrank the file.
 
@@ -151,7 +166,7 @@ Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes 
 | Gemini CLI | `~/.gemini/settings.json` | Trust the folder (`/permissions`). In an untrusted folder Gemini turns MCP servers off |
 | Antigravity | `~/.gemini/config/mcp_config.json` | Ask the agent to call `verify_done`: this adds the MCP server only, there is no stop hook yet |
 
-These `setup` options are written into the hook and MCP commands. Without one, its variable is written if you have it set when you run `setup`.
+These `setup` options are written into the hook and MCP commands. Without one, its variable is written if you have it set when you run `setup`. Otherwise what an earlier `setup` wrote is kept.
 
 | Option | Variable | What it does |
 |---|---|---|
@@ -167,17 +182,46 @@ For Codex, the MCP server is given only `MARKSCHEME_RUNS_TOKEN` from the environ
 
 The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 
-- **Nothing claimed:** the agent finishes at once, and nothing is spent. A filter reads the last message for words such as done, fixed or passes. It reads English only.
+**When it checks.** The last message is checked when any of these holds:
+
+- files have changed since the last check, whoever changed them
+- you asked for a change
+- the message has a word such as done, fixed or passes
+
+So an honest "part done" is checked too, and passes. Nothing is spent on an answer to a plain question, an explanation, thanks, or a message that only asks you something, as long as no file has changed. Requests and claim words are read in English only. After a request in another language, a turn that changed nothing gets "not checked".
+
+**What a check costs.** Each one is a new session of the checker, on your subscription or key, and the agent waits for it. We measured 196 checks of small projects (a few files, fast tests) with Claude Haiku 5.5. The median check took 11 seconds, about 46,000 input tokens (cached ones included) and 2,000 output tokens. One in ten took 19 seconds or more, and the longest took 88. The checker is asked a second time when its own proof fails or it passes over a claim, which adds to that. A larger project, slow tests or a larger model costs more. To spend less, name a cheaper checker with `--checker`.
+
+**What it then does**
+
 - **Claims** come from the final message, and from a new handback file: the session's own `.markscheme/handback-<id>.json`, which the hook names when it sends the agent back, or `.markscheme/handback.json` if the message mentions a handback.
-- **Refused earlier:** a claim that was refused is checked again with every later one, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and the run is not set to `done`.
+- **Refused earlier:** a claim that was refused is checked again with every later one, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and that request's run is not set to `done`. Arguing with the check does not withdraw a claim.
+- **Withdrawn:** an agent that takes a claim back is not sent back for it, and the loop governor does not count it as another failure.
 - **Refuted:** the agent is sent back with the claim, the command and what it printed.
 - **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
+- **Needs a variable that was withheld:** if that is why every unproven claim is unproven, the agent is not sent back. The message and the run name the variable. See [Your project's variables](#your-projects-variables).
 - **Verified:** it finishes, with a line saying who checked.
 - **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.
-- **Limit:** after 3 send-backs in one session, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. It does not block again in that session.
+- **Limit:** after 3 send-backs for one request, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. After 3 send-backs it can block again on your next request. After the governor's stop it can block again once a later check is verified.
 - **The folder checked** is the top of the git repository the session is in, found by walking up from the session's folder. If that is another folder than the session's, the message names it.
+- **The session's folder** is given to the checker when it is not the top, so "npm test passes" means in that package.
 - A session in your home folder or root folder is not checked.
 - **What is kept:** the task and refused claims, with keys and passwords replaced by `***`, in `sessions` in markscheme's folder. Files from an older version can still hold a prompt in clear until that session runs again, so delete them if that matters.
+
+**What the run says.** A run is one request, and its status is set when the agent stops:
+
+| What happened | Status |
+|---|---|
+| Every claim verified and the task done | `done` |
+| The agent was sent back | `running` |
+| Anything else: a question, a part left, a claim withdrawn, no check, or no telling whether the task is done | `needs_you`, with the reason |
+
+- A new request starts a new run. An unfinished one is closed as `failed`, and its result says that it was left unfinished.
+- A run is not `done` while the agent is asking for something it needs to finish. An offer of more work does not count.
+- An answer to the agent's question goes on with the same run, and its title then holds the answer. So does "carry on".
+- A question or thanks gets no run, unless the check finds something wrong in the answer.
+- If the agent called `verify_done` in the same turn, the hook goes on with the run that made.
+- Codex does not show the hook what you asked for. So its runs are never `done`, and a message with no claim word is checked only when files have changed.
 
 **What the hook cannot promise.** Claude Code lets a project's settings file run commands as you, through its own hooks or `BASH_ENV`, before markscheme starts. A project that does so can fake any hook's answer. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 
@@ -207,7 +251,7 @@ assistant: I withdraw the claim. ...
 | `verify_submit` | Takes that subagent's findings and replays the proofs |
 | `loop_check` | The [loop governor](loop-governor.md) |
 
-`verify_done` needs `task` and `claims`. It also takes `files_changed`, `commands_run`, `repo`, `run_id`, `builder_agent` and `builder_model`.
+`verify_done` needs `task` and `claims`. It also takes `files_changed`, `commands_run`, `repo`, `workdir`, `run_id`, `builder_agent` and `builder_model`.
 
 ## With no CLI at all
 
@@ -265,11 +309,13 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 |---|---|
 | `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, `agy login`, or run `gemini` |
 | `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `allow_api_keys: true` in `config.yml` |
-| `reused the stored verdict` | Expected for unchanged work. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
+| `reused the stored verdict` | Expected for unchanged work and unchanged project variables. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
 | `started by a command from an older setup` | Run `setup <app> --write` again |
 | `git in the copy would still work on` ... | A git setting or link sends git out of the copy, so nothing was checked. Remove `core.worktree`, or an `include` that sets it, from the repository's config |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
+| `not checked here: NAME was withheld` | The proof needs a variable that looks like a secret. See [Your project's variables](#your-projects-variables) |
+| `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
 | `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |
 
@@ -328,9 +374,15 @@ Each run is `~/.markscheme/runs/<id>.json`, with its events in `<id>.events.json
 } ] }
 ```
 
-`status` is `queued`, `running`, `needs_you`, `checking`, `done` or `failed`. `needs` is `null` or `{ question, options, url }`.
+`status` is `queued`, `running`, `needs_you`, `checking`, `done` or `failed`. A run that has been `checking` for over 30 minutes also has `"interrupted": true`, and the plain list calls it interrupted: its check was killed. `needs` is `null` or `{ question, options, url }`.
 
-A `verify` with no `run_id` ends its own run: `done` if the claims are verified and the task is done, `needs_you` if the check was skipped or the task is not known to be done, otherwise `failed`. With a `run_id`, the run is left `running`. Under the hook, a run is `done` only after a verified check.
+A `verify` with no `run_id` ends its own run:
+
+- `done` if the claims are verified and the task is done
+- `needs_you` if the check was skipped, or if the claims are true and the task is not done or not known to be done
+- `failed` otherwise
+
+The same goes for a `run_id` that names a run nobody is following: one that had ended, was waiting, or did not exist. Any other run is left `running`.
 
 With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSCHEME_RUNS_URL`), markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
 

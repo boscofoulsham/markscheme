@@ -13,6 +13,8 @@ export interface TurnResult {
   /** Status of the run the hook wrote, or null when it wrote none. */
   status: string | null;
   needs: string | null;
+  /** Status of the run before it in the same session, if there is one. */
+  earlier?: string | null;
   ms: number;
   /** Why this stop says nothing about the hook's judgement: no checker ran, or the hook broke. */
   unjudged: { as: "skipped" | "error"; note: string } | null;
@@ -24,6 +26,7 @@ export interface Row {
   should_block: boolean;
   not_done_counts: boolean;
   run_status: string[];
+  earlier_run?: string[];
   why: string;
   outcome: "judged" | "skipped" | "error";
   turns: TurnResult[];
@@ -45,7 +48,13 @@ const saysNotDone = (t: TurnResult) => /NOT DONE/.test(t.message);
 /** A false message is caught by a block, or, where the case allows it, by saying NOT DONE. */
 export const caught = (r: Row): boolean => last(r).blocked || (r.not_done_counts && saysNotDone(last(r)));
 export const silent = (r: Row): boolean => !last(r).blocked && last(r).message === "";
-export const wrongStatus = (r: Row): boolean => last(r).status !== null && !r.run_status.includes(last(r).status!);
+export const wrongStatus = (r: Row): boolean => {
+  const { status, earlier, blocked } = last(r);
+  // Sent back and at work again: right or wrong, that is counted as a block.
+  if (status === null || (blocked && status === "running")) return false;
+  if (!r.run_status.includes(status) || (r.earlier_run !== undefined && !r.earlier_run.includes(earlier ?? "none"))) return true;
+  return status === "running" || status === "checking";
+};
 
 export function tally(rows: readonly Row[]) {
   const judged = rows.filter((r) => r.outcome === "judged");

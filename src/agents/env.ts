@@ -50,7 +50,7 @@ export function isGateway(address: string | undefined, domains: readonly string[
 
 export function childEnvironment(env: Env, signInVariables: readonly string[] = []): NodeJS.ProcessEnv {
   const allow = allowsApiKeys(env);
-  const passthrough = [...PROXY_VARIABLES, ...signInVariables, ...(allow ? PAID_VARIABLES : [])];
+  const passthrough = [...PROXY_VARIABLES, ...signInVariables, ...(loadUserConfig(env).passEnv ?? []), ...(allow ? PAID_VARIABLES : [])];
   const child = agentEnvironment(env as NodeJS.ProcessEnv, passthrough);
   if (!allow) for (const name of PAID_VARIABLES) delete child[name];
   // The stop hook exits at once when this is set, so a checker never checks itself.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsDone, finalQuestion, onlySaysFinished, withdrawn } from "../src/hook/claims.ts";
+import { claimsDone, finalQuestion, onlySaysFinished, takesBack, withdrawn } from "../src/hook/claims.ts";
 
 describe("claimsDone", () => {
   it.each([
@@ -126,5 +126,25 @@ describe("withdrawn", () => {
     ["", two, []],
   ])("%s", (message, open, expected) => {
     expect(withdrawn(message, open)).toEqual(expected);
+  });
+});
+
+describe("arguing with the check", () => {
+  it.each([
+    "The checker's claim that slug does not drop punctuation is wrong.",
+    "There is no reason to withdraw the claim that slug drops punctuation.",
+    "Rather than withdraw the claim that slug drops punctuation, I am standing by it.",
+    "Should I withdraw the claim that slug drops punctuation?",
+    "I withdraw nothing: slug drops punctuation.",
+    "I withdraw the claim that slug drops punctuation only if you insist.",
+    "I am not withdrawing the claim that slug drops punctuation.",
+    "The claim that slug drops punctuation is not wrong.",
+  ])("is not a withdrawal: %s", (message) => {
+    expect(withdrawn(message, ["slug drops punctuation"])).toEqual([]);
+    expect(takesBack(message)).toBe(false);
+  });
+  it.each(["I withdraw that claim.", "You're right, I withdraw the claim that slug drops punctuation.", "Sorry, I take that back."])("is one: %s", (message) => {
+    expect(withdrawn(message, ["slug drops punctuation"])).toHaveLength(1);
+    expect(takesBack(message)).toBe(true);
   });
 });

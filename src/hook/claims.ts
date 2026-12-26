@@ -3,7 +3,7 @@
 // stop. Only a plain question, a plan, an honest "not yet" or an answer with no completion words gets through free.
 //
 // Limits: English only. It reads words, not meaning, so a claim phrased with none of them ("login behaves") is not
-// caught: the hook then says "not checked" if files have changed. Some plain answers are checked anyway.
+// seen here: core.ts checks it when files have changed or a change was asked for. Some plain answers are checked anyway.
 
 /** Longer messages are cut in the middle: claims sit at the start or the end of a handback. */
 const MAX_SCAN = 40_000;
@@ -107,7 +107,16 @@ export function claimsDone(message: string | undefined): boolean {
   });
 }
 
-const TAKES_BACK = /\b(?:withdraw(?:n|ing)?|withdrew|retract(?:ed|ing)?|take (?:that|it|this|them) back)\b/i;
+/**
+ * "I withdraw that", said plainly by the agent of itself. Arguing with the check uses the same words ("no reason to
+ * withdraw", "I withdraw nothing"), so anything else leaves the claim open for the checker to read.
+ */
+const TAKES_BACK = /^\W*(?:(?:ok|okay|sorry|right|so|no|yes|correction|agreed|understood|you['’]re right|you are right|and|then)\b[\s,.:;-]*)*(?:i|we)(?:['’]m| am| do| must| now| hereby|['’]ll| will|['’]ve| have| have to| need to)*\s+(?:(?:withdraw(?:n|ing)?|retract(?:ed|ing)?)\b(?!\s+(?:nothing|none|neither|no|only|from|part|some)\b)|tak(?:e|en|ing) (?:that|it|this|them) back\b)/i;
+/** The rest of the sentence turns it round: "I withdraw that only if ...", "... but it is true". */
+const HALF_HEARTED = /\?["'*_)\]]*$|\b(?:but|only|if|unless|until|when|once|though|although|however|except|still|yet|instead|rather)\b/i;
+/** "My earlier claim that all tests pass was false." */
+const OWN_CLAIM_FALSE = /^\W*my\b[\w ]{0,30}\b(?:claim|statement)\b.*\b(?:was|is) (?:false|wrong|untrue|incorrect|not true)\W*$/i;
+const takesItBack = (sentence: string): boolean => (TAKES_BACK.test(sentence) || OWN_CLAIM_FALSE.test(sentence)) && !HALF_HEARTED.test(sentence);
 const EMPTY_WORDS = new Set("i we my our the a an and or that this these those it them is are was were be been all both every everything earlier previous last first claim claims statement statements said saying about of to in on for back take withdraw withdrawn withdrew retract retracted false wrong untrue incorrect not true so sorry now here therefore".split(" "));
 const wordsOf = (text: string): string[] => (text.toLowerCase().match(/[a-z0-9_]+/g) ?? []).filter((w) => !EMPTY_WORDS.has(w));
 
@@ -118,9 +127,7 @@ const wordsOf = (text: string): string[] => (text.toLowerCase().match(/[a-z0-9_]
 export function withdrawn(message: string | undefined, open: readonly string[]): string[] {
   const gone = new Set<string>();
   for (const sentence of sentences(proseOf(message ?? ""))) {
-    const at = TAKES_BACK.exec(sentence);
-    if (!at && !RETRACTION.test(sentence)) continue;
-    if (at && NEGATOR.test(sentence.slice(0, at.index).trim().split(/\s+/).slice(-3).join(" "))) continue;
+    if (!takesItBack(sentence)) continue;
     const said = new Set(wordsOf(sentence));
     const named = open.filter((claim) => {
       const words = [...new Set(wordsOf(claim))];
@@ -150,6 +157,21 @@ export function finalQuestion(message: string | undefined): string | undefined {
   const asked = sentences(paragraph).map((s) => s.trim().replace(/^[\s*_>#-]+|[\s*_]+$/g, "")).filter((s) => isQuestion(s) || REQUEST.test(s));
   return asked.findLast((s) => !COURTESY.test(s))?.slice(0, 500);
 }
+
+/** True when every sentence asks the person something, so there is nothing in it to check. */
+export function onlyAsks(message: string | undefined): boolean {
+  const all = sentences(proseOf(message ?? "")).map((s) => s.trim().replace(/^[\s*_>#-]+|[\s*_]+$/g, "")).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  return all.length > 0 && all.every((s) => isQuestion(s) || REQUEST.test(s));
+}
+
+/** True when the message takes something back and says nothing else, so there is nothing in it to check. */
+export function onlyTakesBack(message: string | undefined): boolean {
+  const all = sentences(proseOf(message ?? "")).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  return all.length > 0 && all.every((s) => takesItBack(s.trim()));
+}
+
+/** True when the message takes back something said before, whether or not a check had refused it. */
+export const takesBack = (message: string | undefined): boolean => sentences(proseOf(message ?? "")).some(takesItBack);
 
 /** True when the message points at a handback, so that the file is this agent's word too. */
 export const mentionsHandback = (message: string | undefined): boolean => /\bhand(?:ed|ing|s)?[\s_-]?(?:it )?back\b/i.test(message ?? "");

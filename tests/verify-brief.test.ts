@@ -127,6 +127,23 @@ describe("parseFindings", () => {
     expect([...parsed.standing]).toEqual([[0, "repeats"], [1, "withdraws"], [2, "repeats"], [3, "silent"]]);
   });
 
+  it("believes what the checker says of a carried claim over its listing it again", () => {
+    const carrying: HandbackInput = { ...input, claims: ["a", "b", "c"].map((text) => ({ text, carried: true })) };
+    const answer = { claims: [{ number: 0, text: "a" }, { number: 1, text: "b" }, { number: 2, text: "c" }], findings: [], carried: [{ claim: 0, message: "withdraws" }, { claim: 1, message: "silent" }] };
+    expect([...parseFindings(answer, carrying, { finalMessage: "m" }).standing]).toEqual([[0, "withdraws"], [1, "silent"], [2, "repeats"]]);
+  });
+
+  it("does not take a finished request as saying again what an earlier one claimed", () => {
+    const carrying: HandbackInput = { ...input, claims: [{ text: "a", carried: true, earlier: true }, { text: "b", carried: true }] };
+    const answer = { claims: [], findings: [], carried: [], task: { claimed_whole: true, verdict: "unclear", reason: "", proofs: [] } };
+    expect([...parseFindings(answer, carrying, { finalMessage: "Finished." }).standing]).toEqual([[0, "silent"], [1, "repeats"]]);
+  });
+
+  it("says where the builder worked, when that is not the top", () => {
+    expect(buildBrief({ ...input, workdir: "packages/api" }).prompt).toMatch(/begin them with cd[\s\S]*<worked_in>packages\/api<\/worked_in>/);
+    expect(buildBrief(input).prompt).not.toContain("worked_in");
+  });
+
   it("takes a message that only says it is finished as repeating what was carried", () => {
     const carrying: HandbackInput = { ...input, claims: [{ text: "a", carried: true }] };
     const read = (claimed_whole: boolean) => parseFindings({ claims: [], findings: [], task: { claimed_whole, verdict: "unclear", reason: "", proofs: [] } }, carrying, { finalMessage: "That is everything." }).standing.get(0);

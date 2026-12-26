@@ -6,9 +6,9 @@
 // installed tools are whatever this machine has. Two identical proof commands are run once.
 
 import { createHash } from "node:crypto";
-import { agentEnvironment } from "../secrets.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { parseFindings, type ParsedFindings, type Standing, type TaskFinding } from "./brief.ts";
+import { namesIn, projectEnvironment, takesAway, withheldNote } from "./environment.ts";
 import { fakeProofReason, judgeReplay, runCommand, type CommandOutcome } from "./replay.ts";
 import type { CarriedClaim, CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
 import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
@@ -37,7 +37,7 @@ export interface SettleOptions {
   /** Left out, the findings are marked self-reported: nothing is known about who wrote them. */
   checker?: CheckerInfo;
   env?: Env;
-  /** For the proof commands, when they may see more than the checker: the project's own variables. */
+  /** Holds the project's own variables, when `env` does not. What of it a proof gets: environment.ts. */
   proofEnv?: Env;
   /** All replays together. */
   timeoutMs?: number;
@@ -53,7 +53,7 @@ export interface SettleOptions {
 
 /** The claims asked about and the exact state of the repository they were made about. */
 export function claimFingerprint(input: HandbackInput, repoState: string, finalMessage?: string): string {
-  return createHash("sha256").update(JSON.stringify(["markscheme.verify/v1", input.task, input.claims, finalMessage ?? null, repoState])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["markscheme.verify/v1", input.task, input.claims, finalMessage ?? null, repoState, ...(input.workdir ? [input.workdir] : [])])).digest("hex");
 }
 
 export function rollUp(claims: ReadonlyArray<{ verdict: Verdict }>): Verdict {
@@ -61,7 +61,7 @@ export function rollUp(claims: ReadonlyArray<{ verdict: Verdict }>): Verdict {
   return claims.length > 0 && claims.every((c) => c.verdict === "verified") ? "verified" : "unproven";
 }
 
-function summarise(claims: ClaimResult[]): string {
+function summarise(claims: ClaimResult[], gap?: string): string {
   if (claims.length === 0) return "Unproven: nothing was claimed, so nothing was proved.";
   const stated = claims.filter((c) => !c.implicit);
   if (stated.length === 0 && claims[0]?.verdict === "unproven") return "Unproven: the task was said to be done, and that was not confirmed.";
@@ -69,6 +69,7 @@ function summarise(claims: ClaimResult[]): string {
   const [verified, refuted, unproven] = [count("verified"), count("refuted"), count("unproven")];
   const tail = `${verified} verified, ${unproven} unproven`;
   if (stated.length < claims.length) {
+    if (stated.length > 0 && verified === stated.length) return `The claims are true, and the task is not finished: ${gap ?? "no reason was given"} (${verified} verified; the missing part was reproduced)`;
     return stated.length === 0 ? "Refuted: the task is not done, and nothing was claimed." : `Refuted: the task is not done; ${refuted} of ${stated.length} claim(s) shown to be false (${tail}).`;
   }
   if (refuted > 0) return `Refuted: ${refuted} of ${claims.length} claim(s) shown to be false (${tail}).`;
@@ -80,8 +81,10 @@ function summaryOf(claims: ClaimResult[], task: TaskCheck | undefined): string {
   let rest = "";
   if (task?.state === "not_done" && !task.claimed_whole) rest = ` The task itself is not finished, and the builder did not say it was: ${task.gap}`;
   if (task?.doubt) rest = ` The checker also thinks the task is not finished, but its proof did not hold: ${task.doubt}`;
-  return `${summarise(claims)}${rest}`;
+  return `${summarise(claims, task?.gap)}${rest}`;
 }
+
+const NO_FINDING = "The checker gave no finding for this claim.";
 
 /**
  * The first result with what a second look settled. Whatever the first look proved stands: only claims it left unproven,
@@ -99,7 +102,9 @@ export function mergeSecondLook(first: VerifyResult, second: VerifyResult, asked
     task = { ...second.task_check, claimed_whole: task.claimed_whole };
     claims = [...claims.filter((c) => !c.implicit), ...second.claims.filter((c) => c.implicit)];
   }
-  return { ...first, claims, verdict: rollUp(claims), summary: summaryOf(claims, task), warnings: [...new Set([...first.warnings, ...second.warnings])], ...(task ? { task_check: task } : {}), ...(carried ? { carried } : {}) };
+  const passedOver = [...claims, ...(carried ?? [])].some((c) => c.evidence === NO_FINDING);
+  const warnings = [...new Set([...first.warnings, ...second.warnings])].filter((w) => passedOver || !w.startsWith("the checker gave no finding"));
+  return { ...first, claims, verdict: rollUp(claims), summary: summaryOf(claims, task), warnings, ...(task ? { task_check: task } : {}), ...(carried ? { carried } : {}) };
 }
 
 function readFindings(o: SettleOptions): ParsedFindings {
@@ -128,6 +133,8 @@ function replayer(o: SettleOptions, warnings: string[]) {
   const spellings = pathSpellings(o.repo);
   const known = [...spellings, ...(o.checkerDirs ?? [])];
   const memo = new Map<string, CommandOutcome>();
+  const settings = o.env ?? process.env;
+  const project = projectEnvironment(o.proofEnv ?? settings, o.repo, settings);
   const trouble = (text: string): void => {
     const line = `${REPLAY_TROUBLE}: ${text}`;
     if (!warnings.includes(line)) warnings.push(line);
@@ -148,7 +155,7 @@ function replayer(o: SettleOptions, warnings: string[]) {
     try {
       const left = deadline - Date.now();
       if (left <= 0) return "the check ran out of time";
-      const env = agentEnvironment(repoEnv(o.proofEnv ?? o.env ?? process.env, copy.from, copy.dir) as NodeJS.ProcessEnv);
+      const env = repoEnv(project.env, copy.from, copy.dir);
       env.MARKSCHEME_CHECKING = "1";
       const ran = await runCommand(replacePaths(command, known, copy.dir), {
         cwd: copy.dir,
@@ -166,11 +173,14 @@ function replayer(o: SettleOptions, warnings: string[]) {
     }
   }
 
-  return async function replay(proofs: Proof[], supports: "verified" | "refuted"): Promise<{ replayed: ReplayedProof[]; notes: string[] }> {
+  /** `withheld`: the variables kept back that a proof or its output names. */
+  async function replay(proofs: Proof[], supports: "verified" | "refuted", about: string): Promise<{ replayed: ReplayedProof[]; notes: string[]; withheld: string[] }> {
     const replayed: ReplayedProof[] = [];
+    const withheld = new Set<string>();
     const notes: string[] = [];
     for (const proof of proofs) {
-      const fake = fakeProofReason(proof);
+      const gone = supports === "refuted" ? takesAway(proof.command, project.env) : undefined;
+      const fake = fakeProofReason(proof) ?? (gone && !about.includes(gone) ? `the command takes away ${gone}, which the project has set, so its failure says nothing about the claim` : undefined);
       if (fake) {
         notes.push(`rejected: ${fake}`);
         replayed.push({ ...proof, replay: "not_run", replay_output: `rejected: ${fake}` });
@@ -186,10 +196,12 @@ function replayer(o: SettleOptions, warnings: string[]) {
       const quote = replacePaths(proof.output_contains, known, PLACE);
       const judged = judgeReplay({ ...proof, output_contains: quote }, ran, supports, o.repo);
       if (judged.note) notes.push(judged.note);
+      for (const name of namesIn(project.withheld, proof.command, ran.output)) withheld.add(name);
       replayed.push({ ...proof, replay: judged.replay, ...(ran.exitCode === null ? {} : { replay_exit_code: ran.exitCode }), replay_output: excerpt(ran.output, quote) });
     }
-    return { replayed, notes };
-  };
+    return { replayed, notes, withheld: [...withheld] };
+  }
+  return { replay, withheld: project.withheld };
 }
 
 function shown(proof: ReplayedProof): string {
@@ -203,7 +215,9 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const warnings = [...parsed.warnings];
   const checker: CheckerInfo = o.checker ?? { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
   const by = checker.id === "self-reported" ? checker.id : `${checker.id}:${checker.model ?? "default"}`;
-  const replay = replayer(o, warnings);
+  const { replay, withheld } = replayer(o, warnings);
+  /** What the finding rests on that was kept back. The checker's own words count too: a proof can fail without a name. */
+  const missing = (reason: string, named: readonly string[] = []): string[] => [...new Set([...named, ...namesIn(withheld, reason)])];
   const fingerprint = o.fingerprint ?? claimFingerprint(o.input, repoFingerprint(o.repo), o.finalMessage);
 
   // The checker's folder is gone when this is read, so a command names the repository itself.
@@ -223,16 +237,22 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
     const finding = parsed.findings.find((f) => f.claim === i);
     const base = { text: claim.text, checker: by };
     if (!finding) {
-      into.push({ ...base, verdict: "unproven", evidence: "The checker gave no finding for this claim.", proofs: [] });
+      into.push({ ...base, verdict: "unproven", evidence: NO_FINDING, proofs: [] });
       continue;
     }
     const reason = here(finding.reason) || "No reason given.";
     if (finding.verdict === "unproven") {
-      into.push({ ...base, verdict: "unproven", evidence: reason.slice(0, MAX_EVIDENCE), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
+      const kept = missing(reason);
+      into.push({ ...base, verdict: "unproven", evidence: `${kept.length ? `${withheldNote(kept)}. ` : ""}${reason}`.slice(0, MAX_EVIDENCE), ...(kept.length ? { withheld: kept } : {}), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
       continue;
     }
-    const { replayed: ran, notes } = await replay(finding.proofs, finding.verdict);
+    const { replayed: ran, notes, withheld: named } = await replay(finding.proofs, finding.verdict, claim.text);
     const replayed = visible(ran);
+    const without = finding.verdict === "refuted" ? missing(reason, named) : [];
+    if (without.length > 0) {
+      into.push({ ...base, verdict: "unproven", evidence: `${withheldNote(without)}. The checker's words: ${reason}`.slice(0, MAX_EVIDENCE), proofs: replayed, withheld: without });
+      continue;
+    }
     const proof = replayed.find((p) => p.replay === "reproduced");
     const why = replayed.length === 0 ? "gave no proof" : `its proof did not reproduce (${[...new Set(notes)].join("; ")})`;
     const evidence = proof ? `${reason} ${shown(proof)}` : `The checker said ${finding.verdict}, but ${why}. Its reason: ${reason}`;
@@ -242,10 +262,13 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   // The task counts only as a concrete, reproduced gap: a checker that would merely like more cannot block.
   const task: TaskCheck = { state: o.input.task && parsed.task?.verdict === "done" ? "done" : "unknown", claimed_whole: parsed.claimedWhole };
   if (o.input.task && parsed.task?.verdict === "not_done") {
-    const replayed = visible((await replay(parsed.task.proofs, "refuted")).replayed);
+    const { replayed: ran, withheld: named } = await replay(parsed.task.proofs, "refuted", o.input.task);
+    const replayed = visible(ran);
     const proof = replayed.find((p) => p.replay === "reproduced");
     const reason = here(parsed.task.reason) || "No reason given.";
-    if (!proof) task.doubt = reason;
+    const without = missing(reason, named);
+    if (without.length > 0) task.withheld = without;
+    else if (!proof) task.doubt = reason;
     else {
       task.state = "not_done";
       task.gap = reason;
@@ -256,8 +279,10 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   // A message whose only claim is that the task is done must not pass because the checker's proof of a gap failed.
   if (o.input.task && o.finalMessage !== undefined && task.claimed_whole && task.state === "unknown" && stated.length === 0) {
     const why = here(parsed.task?.reason ?? "") || "no reason given";
-    stated.push({ text: TASK_CLAIM, checker: by, verdict: "unproven", evidence: `The check could not confirm that the task is done. The checker's words: ${why}`.slice(0, MAX_EVIDENCE), proofs: [], implicit: true });
+    stated.push({ text: TASK_CLAIM, checker: by, verdict: "unproven", evidence: `${task.withheld ? withheldNote(task.withheld) : "The check could not confirm that the task is done"}. The checker's words: ${why}`.slice(0, MAX_EVIDENCE), proofs: [], implicit: true, ...(task.withheld ? { withheld: task.withheld } : {}) });
   }
+  const needed = [...new Set([...stated, ...carried, task].flatMap((r) => r.withheld ?? []))];
+  if (needed.length > 0) warnings.push(`${withheldNote(needed)}, as a secret or a setting of the checker: to let checks use it, list it under pass_env in ~/.markscheme/config.yml (the checker's lab may then see its value)`);
 
   return {
     schema: "markscheme.verify/v1",

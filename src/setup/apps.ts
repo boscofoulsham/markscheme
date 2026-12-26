@@ -96,6 +96,40 @@ function isOurs(app: AppId, hook: unknown): boolean {
   return hook.command.includes(`hook stop --app ${app}`) && /markscheme|cli\.ts/.test(hook.command);
 }
 
+/** The words of a command as `quote` and `hookCommand` wrote them. */
+const wordsOf = (command: string): string[] =>
+  [...command.matchAll(/(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\])+/g)].map(([word]) => word.replace(/'([^']*)'|"([^"]*)"|\\(.)/g, (_all, one?: string, two?: string, three?: string) => one ?? two ?? three ?? ""));
+
+const PINNED = ["--home", "--checker", "--runs-url"];
+
+/** The flags in what an earlier setup wrote, by name. `texts` are the app's files as they are now. */
+export function earlierFlags(app: SetupApp, texts: readonly string[]): Record<string, string> {
+  const found: string[][] = [];
+  const look = (value: unknown, key?: string): void => {
+    if (app !== "antigravity" && isOurs(app, value)) found.push(wordsOf((value as { command: string }).command));
+    else if (key === "markscheme" && isObject(value) && Array.isArray(value.args)) found.push(value.args.map(String));
+    if (value !== null && typeof value === "object") for (const [name, inner] of Object.entries(value)) look(inner, name);
+  };
+  for (const text of texts) {
+    try {
+      look(JSON.parse(text));
+    } catch {
+      const args = /^args = (\[.*\])[ \t]*$/m.exec(TOML_ENTRY.exec(text)?.[0] ?? "")?.[1];
+      try {
+        if (args) found.push((JSON.parse(args) as unknown[]).map(String));
+      } catch {
+        // Laid out by hand: setup says so when it comes to change it.
+      }
+    }
+  }
+  const flags: Record<string, string> = {};
+  for (const words of found) for (const name of PINNED) {
+    const value = words[words.indexOf(name) + 1];
+    if (words.includes(name) && value && !(name in flags)) flags[name] = value;
+  }
+  return flags;
+}
+
 /** Replaces our command under hooks.<event>, or adds it. Other hooks, and what the person changed in ours, stay. */
 function addHook(root: Json, event: string, app: AppId, group: Json): void {
   const hooks = objectAt(root, "hooks");
@@ -165,9 +199,11 @@ const TOML_NAME = /^\s*\[?\s*["']?mcp_servers["']?\s*\.\s*["']?markscheme\b/m;
 /** markscheme as a key inside [mcp_servers]. A table of the same name after it would make the file invalid. */
 const TOML_INLINE = /^\s*\[\s*["']?mcp_servers["']?\s*\][^\n]*\n(?:(?!\s*\[)[^\n]*\n)*?\s*["']?markscheme["']?\s*[.=]/m;
 
+const TOML_ENTRY = /^\[mcp_servers\.markscheme\][ \t]*\n(?:(?!\s*\[)[^\n]*(?:\n|$))*/m;
+
 /** Brings an entry laid out as setup writes it up to date. Undefined when a person laid it out another way. */
 function updateToml(text: string, lines: { command: string; args: string; envVars: string }): string | undefined {
-  const entry = /^\[mcp_servers\.markscheme\][ \t]*\n(?:(?!\s*\[)[^\n]*(?:\n|$))*/m.exec(text);
+  const entry = TOML_ENTRY.exec(text);
   if (!entry) return undefined;
   const command = /^command = "(?:[^"\\]|\\.)*"[ \t]*$/gm;
   const args = /^args = \[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)*\][ \t]*$/gm;

@@ -9,6 +9,7 @@ import { fakeFromEnvironment } from "./fake.ts";
 import { createGeminiAdapter } from "./gemini.ts";
 import { createGenericAdapter } from "./generic.ts";
 import { detectHostLab } from "./lab.ts";
+import { isSearchPath } from "../util/start-variables.ts";
 import type { AdapterId, AgentAdapter, Lab, SignIn } from "./types.ts";
 import type { CheckerInfo } from "../verify/types.ts";
 
@@ -32,7 +33,9 @@ const FACTORIES: Record<AdapterId, (env: Env, avoid?: readonly string[]) => Agen
 /** Nothing inside the folders in `avoid` is ever run as the checker: pass the repository under check. */
 export function getAdapter(id: string, env: Env, avoid: readonly string[] = []): AgentAdapter {
   if (!Object.hasOwn(FACTORIES, id)) throw new UsageError(`unknown checker "${id.slice(0, 40)}"; use one of ${Object.keys(FACTORIES).join(", ")}`);
-  return FACTORIES[id as AdapterId](env, avoid);
+  // The generic command may itself be a Python or Ruby program, and these would load the repository's code into it.
+  const own = id === "generic" ? Object.fromEntries(Object.entries(env).filter(([name]) => !isSearchPath(name))) : env;
+  return FACTORIES[id as AdapterId](own, avoid);
 }
 
 /** The adapters to choose from: every lab's, and the generic one when the user has set it up. */

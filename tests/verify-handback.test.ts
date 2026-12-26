@@ -64,4 +64,14 @@ describe("normaliseHandback", () => {
     expect(handback.claims).toEqual([{ text: "ok[31m done" }]);
     expect(warnings.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("takes the folder the builder worked in, and only one inside the repository", () => {
+    const of = (workdir: unknown) => normaliseHandback({ task: "t", workdir });
+    expect(of("./packages/api/").handback.workdir).toBe("packages/api");
+    expect(of(".").handback).not.toHaveProperty("workdir");
+    for (const bad of ["../other", "/etc", "a/../../b"]) {
+      expect(of(bad).handback).not.toHaveProperty("workdir");
+      expect(of(bad).warnings.join()).toContain("workdir");
+    }
+  });
 });

@@ -5,6 +5,7 @@
 // many or too long claims are refused instead. The task and the lists of files and commands are context only, so
 // those are cut with a warning.
 
+import { posix } from "node:path";
 import { UsageError } from "../errors.ts";
 import type { Lab } from "../agents/types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
@@ -23,7 +24,7 @@ export const HANDBACK_LIMITS = {
 };
 
 const LABS: readonly Lab[] = ["anthropic", "openai", "google", "other"];
-const KNOWN_FIELDS = new Set(["task", "claims", "files_changed", "commands_run", "builder", "run_id", "id", "schema", "ts", "agent", "model", "client", "repo", "tests_run", "commit"]);
+const KNOWN_FIELDS = new Set(["task", "claims", "files_changed", "commands_run", "builder", "run_id", "id", "schema", "ts", "agent", "model", "client", "repo", "tests_run", "commit", "workdir"]);
 
 type Obj = Record<string, unknown>;
 const isObject = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -111,6 +112,13 @@ export function normaliseHandback(raw: unknown): { handback: HandbackInput; warn
   }
 
   const handback: HandbackInput = { task, claims, files_changed: files, commands_run: commands };
+
+  const workdir = optionalString(raw, "workdir", 1000);
+  if (workdir !== undefined) {
+    const path = posix.normalize(cleanOneLine(workdir)).replace(/\/$/, "");
+    if (posix.isAbsolute(path) || path.split("/")[0] === "..") warnings.push("ignored workdir: it must be a folder inside the repository, relative to its top");
+    else if (path !== ".") handback.workdir = path;
+  }
 
   const builder: NonNullable<HandbackInput["builder"]> = {};
   const source = isObject(raw.builder) ? raw.builder : {};

@@ -141,6 +141,22 @@ describe("setup", () => {
     expect(readFileSync(toml, "utf8")).toBe(current);
   });
 
+  it.each(["claude", "codex", "gemini", "antigravity"])("keeps the home and checker of an earlier setup for %s, unless others are given", (app) => {
+    const mine = join(root, "it's mine");
+    const files = { claude: [".claude/settings.json", ".claude.json"], codex: [".codex/hooks.json", ".codex/config.toml"], gemini: [".gemini/settings.json"], antigravity: [".gemini/config/mcp_config.json"] }[app]!;
+    const now = () => files.map((name) => readFileSync(join(home, name), "utf8"));
+    setup(app, "--write", "--home", mine, "--checker", "claude:some-model");
+    const first = now();
+    setup(app, "--write");
+    expect(now()).toEqual(first);
+    setup(app, "--write", "--checker", "codex");
+    for (const text of now()) {
+      expect(text).toContain("mine");
+      expect(text).toContain("codex");
+      expect(text).not.toContain("some-model");
+    }
+  });
+
   it("keeps the person's own env and timeout when it is run again", () => {
     setup("claude", "--write");
     const settings = join(home, ".claude", "settings.json");

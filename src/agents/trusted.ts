@@ -13,7 +13,7 @@
 
 import { isAbsolute, join, resolve } from "node:path";
 import { accountHome } from "../util/account.ts";
-import { changesStart } from "../util/start-variables.ts";
+import { changesStart, isSearchPath } from "../util/start-variables.ts";
 import { loadUserConfig } from "./config.ts";
 import { allowsApiKeys, PAID_VARIABLES, PROXY_VARIABLES } from "./env.ts";
 import { currentRepositories, isUnder } from "./program.ts";
@@ -77,7 +77,7 @@ const CLOUD = /^(AWS|AZURE|GOOGLE|CLOUD_ML|VERTEX|ANTHROPIC)_/;
 
 export interface Trusted {
   env: Env;
-  /** `env` and the project's own variables, for proof commands. None that acts before the proof does. */
+  /** `env` and the project's own variables, for the checker's shell and the proofs (src/verify/environment.ts). */
   project: Env;
   /** markscheme's own variables that were set and not used. */
   ignored: string[];
@@ -104,7 +104,7 @@ export function trustedEnvironment(env: Env, pinned: { home?: string; checker?: 
   for (const name of loadUserConfig(out).generic?.passEnv ?? []) add(name);
   if (allowsApiKeys(out)) for (const name of Object.keys(env)) if (CLOUD.test(name) && !(name in out)) add(name);
 
-  const own = Object.entries(env).filter(([name]) => !name.startsWith("MARKSCHEME_") && !changesStart(name));
+  const own = Object.entries(env).filter(([name]) => !name.startsWith("MARKSCHEME_") && !KEPT.has(name) && (isSearchPath(name) || !changesStart(name)));
   const same = (name: string, value: string): boolean => (name === "MARKSCHEME_HOME" ? resolve(value) : value) === out[name];
   const ignored = NAMED_WHEN_IGNORED.filter((name) => {
     const value = env[name]?.trim();
