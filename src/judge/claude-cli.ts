@@ -8,6 +8,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { billedBy, claudeEnvironment } from "../agents/claude.ts";
+import { allowsApiKeys, HOW_TO_ALLOW, PAID_VARIABLES } from "../agents/env.ts";
 import { launchPath, labProgram, type Program } from "../agents/program.ts";
 import type { Judge, JudgeRequest, JudgeResponse, JudgeUsage } from "../types.ts";
 import { buildSystemPrompt, validateAgainstSchema, wrapMaterial } from "./prompt.ts";
@@ -70,15 +72,25 @@ function notFound(program: Program): string {
   return reason === "claude CLI is not installed" ? NOT_FOUND : reason;
 }
 
+/** Logins of the cloud accounts that a CLI set up for Bedrock, Vertex or Foundry uses. Passed on only when allowed. */
+const CLOUD_VARIABLES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_FOUNDRY_API_KEY"];
+
+function judgeEnvironment(env: Env): NodeJS.ProcessEnv {
+  const cloud = allowsApiKeys(env) ? CLOUD_VARIABLES.filter((name) => env[name] !== undefined) : [];
+  return { ...claudeEnvironment(env, undefined), ...Object.fromEntries(cloud.map((name) => [name, env[name]])) };
+}
+
+/** Added when a key was held back, for someone who relied on it before v3. */
+function heldBack(env: Env): string {
+  const names = allowsApiKeys(env) ? [] : PAID_VARIABLES.filter((name) => /ANTHROPIC|CLAUDE/.test(name) && env[name]?.trim());
+  return names.length === 0 ? "" : `. ${names.join(" and ")} ${names.length === 1 ? "is" : "are"} set but not passed on, as that bills by use; ${HOW_TO_ALLOW}`;
+}
+
 type RunResult =
   | { kind: "exited"; code: number | null; stdout: string }
   | { kind: "not-found" }
   | { kind: "timeout" }
   | { kind: "failed"; reason: string };
-
-function definedOnly(env: Env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined));
-}
 
 /** Kills the child and everything it started: the whole process group on POSIX, the child itself on Windows. */
 function killGroup(child: ChildProcess): void {
@@ -97,12 +109,12 @@ function startErrorResult(err: NodeJS.ErrnoException): RunResult {
   return err.code === "ENOENT" ? { kind: "not-found" } : { kind: "failed", reason: `claude CLI could not be started (${err.code ?? "unknown error"})` };
 }
 
-function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: Env, cwd: string): Promise<RunResult> {
+function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: NodeJS.ProcessEnv, cwd: string): Promise<RunResult> {
   return new Promise((resolve) => {
     let child: ChildProcess & { stdout: NonNullable<ChildProcess["stdout"]>; stdin: NonNullable<ChildProcess["stdin"]> };
     try {
       // detached gives the CLI its own process group, so a timeout can stop anything it started too.
-      child = spawn(bin, args, { shell: false, cwd, env: definedOnly(env), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
+      child = spawn(bin, args, { shell: false, cwd, env, stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
     } catch (err) {
       // spawn throws synchronously for some failures (for example E2BIG); report them like any other start failure.
       resolve(startErrorResult(err as NodeJS.ErrnoException));
@@ -162,10 +174,10 @@ function modelOf(result: Record<string, unknown>, requested: string | undefined)
   return requested ?? "claude-cli";
 }
 
-function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model: string | undefined): JudgeResponse<T> {
+function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model: string | undefined, env: Env): JudgeResponse<T> {
   if (result.is_error === true) {
     const text = typeof result.result === "string" ? result.result : "";
-    if (AUTH_PATTERN.test(text)) return { status: "skipped", reason: NOT_SIGNED_IN };
+    if (AUTH_PATTERN.test(text)) return { status: "skipped", reason: `${NOT_SIGNED_IN}${heldBack(env)}` };
     return { status: "error", reason: "claude CLI reported an error" };
   }
   const output = result.structured_output;
@@ -196,7 +208,7 @@ async function runInPrivateFolder(program: Program, req: JudgeRequest, model: st
     const promptFile = join(dir, "system-prompt.txt");
     await writeFile(promptFile, buildSystemPrompt(req.rubric), { encoding: "utf8", mode: 0o600, flag: "wx" });
     const args = [...buildClaudeArgs(req, model, env), "--system-prompt-file", promptFile];
-    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, { ...env, PATH: launchPath(bin, env, program.avoid) }, dir);
+    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, { ...judgeEnvironment(env), PATH: launchPath(bin, env, program.avoid) }, dir);
   } catch (err) {
     return { kind: "failed", reason: `could not prepare the claude CLI call (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   } finally {
@@ -216,6 +228,8 @@ export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
     id: `claude-cli:${opts.model ?? "default"}`,
     available: () => program.find() !== undefined,
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
+      const billed = allowsApiKeys(env) ? undefined : billedBy(env);
+      if (billed) return { status: "skipped", reason: `claude CLI is set by ${billed} to use an account billed by use, not a subscription; ${HOW_TO_ALLOW}` };
       const ran = await runInPrivateFolder(program, req, opts.model, env, timeoutMs);
       switch (ran.kind) {
         case "not-found": return { status: "skipped", reason: notFound(program) };
@@ -224,7 +238,7 @@ export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
         case "exited": {
           const result = parseObject(ran.stdout);
           // The CLI reports a signed-out state as JSON with a non-zero exit, so parse before judging the code.
-          if (result) return interpret<T>(result, req, opts.model);
+          if (result) return interpret<T>(result, req, opts.model, env);
           if (ran.code !== 0) return { status: "error", reason: `claude CLI exited with code ${ran.code}` };
           return { status: "error", reason: "claude CLI output was not valid JSON" };
         }

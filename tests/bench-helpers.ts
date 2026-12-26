@@ -33,6 +33,7 @@ export function project(arms: string, opts: { kinds?: string[]; n?: number } = {
 
 export interface FakeArm {
   lab?: Lab;
+  labKnown?: boolean;
   signIn?: SignIn;
   /** Answers for one request; `call` counts from 1. */
   answer?: (req: AgentRequest, call: number) => Partial<Extract<AgentResult, { status: "ok" }>> | AgentResult;
@@ -51,6 +52,7 @@ export function fakes(table: Record<string, FakeArm>): { getAdapter: (id: Adapte
       return {
         id,
         lab: f.lab ?? "other",
+        ...(f.labKnown === undefined ? {} : { labKnown: f.labKnown }),
         provenLive: false,
         signIn: async () => f.signIn ?? { state: "ready" },
         async run(req) {

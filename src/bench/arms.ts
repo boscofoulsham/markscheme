@@ -74,6 +74,7 @@ export function loadKinds(file: string, required: boolean): Map<string, string> 
   if (!required && !existsSync(file)) return new Map();
   const r = z.record(z.string(), z.string().min(1)).safeParse(readYaml(file));
   if (!r.success) throw issues(file, r.error);
+  if (Object.values(r.data).includes("all")) throw new UsageError(`${file}: a kind cannot be called "all", which stands for every case`);
   return new Map(Object.entries(r.data));
 }
 

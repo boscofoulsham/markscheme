@@ -1,7 +1,7 @@
-// Picks one arm for one kind of job from bench.json.
+// Picks one arm for one kind of job from bench.json, among the arms that bench lists no problems for (problems.ts).
 
 import { mean } from "../stats/index.ts";
-import { ALPHA, allPairs, caseValue, comparePairs, measured, tokensComparable, type Metric } from "./analyse.ts";
+import { ALPHA, allPairs, caseValue, comparePairs, tokensComparable, type Metric } from "./analyse.ts";
 import { isPlaceholderModel } from "./arms.ts";
 import type { Bench, BenchArm, BenchCase, BenchComparison } from "./schema.ts";
 
@@ -28,6 +28,8 @@ export interface Alternative {
   reason: string;
 }
 
+type Confidence = "clear" | "weak" | "none";
+
 export interface Choice {
   schema: "markscheme.choice/v1";
   kind: string;
@@ -38,7 +40,12 @@ export interface Choice {
   effort: string | null;
   skill: string | null;
   reason: string;
-  confidence: "clear" | "weak" | "none";
+  /** The lower of the two below. */
+  confidence: Confidence;
+  /** How sure it is that the arm is best on quality. */
+  confidenceQuality: Confidence;
+  /** How sure it is that the arm is the fastest, or lowest in tokens, of the tied ones. null when that decided nothing. */
+  confidenceCost: Confidence | null;
   alternatives: Alternative[];
 }
 
@@ -93,7 +100,7 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const prefer = opts.prefer ?? "quality";
   const minQuality = opts.minQuality ?? DEFAULT_MIN_QUALITY;
   const out: Alternative[] = [];
-  const none = (reason: string): Choice => ({ schema: "markscheme.choice/v1", kind: opts.kind, arm: null, adapter: null, model: null, effort: null, skill: null, reason, confidence: "none", alternatives: out });
+  const none = (reason: string): Choice => ({ schema: "markscheme.choice/v1", kind: opts.kind, arm: null, adapter: null, model: null, effort: null, skill: null, reason, confidence: "none", confidenceQuality: "none", confidenceCost: null, alternatives: out });
 
   const known: Array<{ id: string; kind: string }> = [...bench.cases, ...bench.arms.flatMap((a) => a.cases.map((c) => ({ id: c.caseId, kind: c.kind })))];
   const total = new Set(known.filter((c) => c.kind === opts.kind).map((c) => c.id)).size;
@@ -103,18 +110,18 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const candidates: Candidate[] = [];
   for (const arm of bench.arms) {
     const cases = arm.cases.filter((c: BenchCase) => c.kind === opts.kind);
-    const scores = cases.flatMap((c) => c.quality ?? []);
+    const problems = arm.kinds[opts.kind]?.problems ?? ["bench.json has nothing on this arm for this kind"];
     let why: string | undefined;
-    if (!measured(arm)) why = `${arm.status}${arm.reason ? `: ${arm.reason}` : ""}`;
+    if (problems.length > 0) why = `has ${plural(problems.length, "problem")}: ${problems.join("; ")}`;
     else if (opts.available && !opts.available.includes(arm.adapter)) why = "not in --available";
+    else if (opts.notLab !== undefined && arm.lab === null) why = "its lab is not known, so it could be the excluded one; set generic.lab in config.yml";
     else if (opts.notLab !== undefined && arm.lab === opts.notLab) why = `from the excluded lab ${opts.notLab}`;
-    else if (scores.length < total) why = `has a score on ${scores.length} of the ${total} cases of this kind, so it lacks ${total - scores.length}${arm.reason ? ` (${arm.reason})` : ""}`;
     if (why !== undefined) out.push(alternative(arm, why, null, null));
     else {
-      candidates.push({ arm: { ...arm, cases }, quality: mean(scores)!, ms: mean(cases.flatMap((c) => c.ms ?? [])), errors: cases.reduce((n, c) => n + c.errors, 0) });
+      candidates.push({ arm: { ...arm, cases }, quality: mean(cases.map((c) => c.quality ?? 0)) ?? 0, ms: mean(cases.flatMap((c) => c.ms ?? [])), errors: cases.reduce((n, c) => n + c.errors, 0) });
     }
   }
-  if (candidates.length === 0) return none(`No arm has a score on all ${total} cases of kind "${opts.kind}" within the limits given.`);
+  if (candidates.length === 0) return none(`No arm is free of problems on kind "${opts.kind}" and within the limits given.`);
   const drop = (c: Candidate, why: string) => out.push(alternative(c.arm, why, c.quality, c.ms));
 
   const pool = candidates.filter((c) => c.quality >= minQuality - 1e-9);
@@ -125,7 +132,9 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const reported = (scope: string) => bench.comparisons.filter((r) => r.metric === "quality" && r.scope === scope);
   const pairs = allPairs(candidates.map((c) => c.arm));
   const here = [...comparePairs(pairs, "quality", "all"), ...reported(opts.kind)];
-  const overall = reported("all");
+  // An arm's doubtful cases of another kind must not decide this one.
+  const sound = new Set(bench.arms.filter((a) => Object.values(a.kinds).every((k) => k.problems.length === 0)).map((a) => a.id));
+  const overall = reported("all").filter((r) => sound.has(r.a) && sound.has(r.b));
   const betterThan = (y: Candidate) =>
     candidates.find((x) => x !== y && (beats(here, x.arm.id, y.arm.id) || (beats(overall, x.arm.id, y.arm.id) && !beats(here, y.arm.id, x.arm.id))));
   const contenders = pool.filter((c) => {
@@ -135,21 +144,21 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   });
   if (contenders.length === 0) return none(`Every arm is clearly worse on quality than another, over this kind or over all cases, so there is no safe pick for kind "${opts.kind}".`);
 
-  const pick = (chosen: Candidate, confidence: "clear" | "weak", reason: string): Choice => {
+  const pick = (chosen: Candidate, quality: "clear" | "weak", costs: "clear" | "weak" | null, reason: string): Choice => {
     for (const c of contenders) if (c !== chosen) drop(c, "not clearly worse on quality, but not the one preferred");
     const { arm } = chosen;
-    return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence, alternatives: out };
+    return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence: costs === "weak" ? "weak" : quality, confidenceQuality: quality, confidenceCost: costs, alternatives: out };
   };
   const basis = `${total} cases of kind "${opts.kind}"`;
   const erred = contenders.filter((c) => c.errors > 0).map((c) => ` ${c.arm.id} had ${c.errors === 1 ? "1 error or time-out" : `${c.errors} errors or time-outs`}.`).join("");
 
   if (contenders.length === 1) {
     const [only] = contenders as [Candidate];
-    if (pool.length === 1) return pick(only, "weak", `${only.arm.id} is the only arm that qualifies (quality ${show(only.quality)} on ${basis}); there is nothing to compare it with.${erred}`);
+    if (pool.length === 1) return pick(only, "weak", null, `${only.arm.id} is the only arm that qualifies (quality ${show(only.quality)} on ${basis}); there is nothing to compare it with.${erred}`);
     if (pool.every((c) => c === only || beats(here, only.arm.id, c.arm.id))) {
-      return pick(only, "clear", `${only.arm.id} is clearly better on quality (${show(only.quality)}) than every other qualifying arm on ${basis}.${erred}`);
+      return pick(only, "clear", null, `${only.arm.id} is clearly better on quality (${show(only.quality)}) than every other qualifying arm on ${basis}.${erred}`);
     }
-    return pick(only, "weak", `${only.arm.id} is the only arm not clearly worse on quality than another on ${basis}, but it is not clearly better than each of them.${erred}`);
+    return pick(only, "weak", null, `${only.arm.id} is the only arm not clearly worse on quality than another on ${basis}, but it is not clearly better than each of them.${erred}`);
   }
 
   const cost = costOf(contenders, prefer);
@@ -157,16 +166,17 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const byQuality = (a: Candidate, b: Candidate) => (Math.abs(a.quality - b.quality) < 1e-9 ? 0 : b.quality - a.quality);
   const order = prefer === "quality" ? [byQuality, byCost] : [byCost, byQuality];
   const chosen = [...contenders].sort((a, b) => order[0]!(a, b) || order[1]!(a, b) || a.errors - b.errors || a.arm.id.localeCompare(b.arm.id))[0]!;
-  const others = contenders.filter((c) => c !== chosen);
   const tie = `Quality is a tie between ${contenders.map((c) => `${c.arm.id} (${show(c.quality)})`).join(", ")}: no difference is clear at p < ${ALPHA} on ${basis}, which does not show they are equal.`;
+  // A lead in time or tokens is clear only when it is itself tested as clear, and not bought with more errors.
+  const { metric } = cost;
+  const leads = (others: readonly Candidate[]): "clear" | "weak" => {
+    const rows = metric === "weighted" ? [] : comparePairs(allPairs([chosen, ...others].map((c) => c.arm)), metric, "all");
+    return others.every((c) => beats(rows, chosen.arm.id, c.arm.id) && chosen.errors <= c.errors) ? "clear" : "weak";
+  };
   if (prefer === "quality") {
     const top = contenders.filter((c) => byQuality(c, chosen) === 0);
     const why = top.length === 1 ? `${chosen.arm.id} has the highest score, but the lead is not clear, so this is a weak pick.` : `${chosen.arm.id} is the ${cost.words} of the ${top.length} arms that share the highest score, so this is a weak pick.`;
-    return pick(chosen, "weak", `${tie} ${why}${erred}`);
+    return pick(chosen, "weak", top.length === 1 ? null : leads(top.filter((c) => c !== chosen)), `${tie} ${why}${erred}`);
   }
-  // A lead in time or tokens is clear only when it is itself tested as clear, and not bought with more errors.
-  const { metric } = cost;
-  const rows = metric === "weighted" ? [] : comparePairs(allPairs(contenders.map((c) => c.arm)), metric, "all");
-  const clear = others.every((c) => beats(rows, chosen.arm.id, c.arm.id) && chosen.errors <= c.errors);
-  return pick(chosen, clear ? "clear" : "weak", `${tie} ${chosen.arm.id} is the ${cost.words} of them on the cases they all answered.${cost.caveat}${erred}`);
+  return pick(chosen, "weak", leads(contenders.filter((c) => c !== chosen)), `${tie} ${chosen.arm.id} is the ${cost.words} of them on the cases they all answered.${cost.caveat}${erred}`);
 }

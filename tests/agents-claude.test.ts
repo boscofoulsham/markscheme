@@ -61,6 +61,13 @@ describe("claude adapter", () => {
     expect(call!.argv.join(" ")).not.toContain("say the word");
   });
 
+  it("passes on the CLI's warning that a setting was not used", async () => {
+    const warning = "Warning: Unknown --effort value 'minimal' \u2014 ignoring it and using the default effort.";
+    const { result } = await runWith([{ stdout: success(), stderr: `(node:1) some notice\n${warning}\n` }], {}, { effort: "minimal" });
+    expect(result).toMatchObject({ status: "ok", notApplied: [warning] });
+    expect((await runWith([{ stdout: success(), stderr: "(node:1) some notice" }])).result).not.toHaveProperty("notApplied");
+  });
+
   it("maps each tool level", async () => {
     const expected = { none: "", read: "Read,Grep,Glob", write: "Bash,Read,Grep,Glob,Edit,Write" } as const;
     for (const [level, tools] of Object.entries(expected)) {

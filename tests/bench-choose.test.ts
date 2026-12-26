@@ -30,7 +30,7 @@ function arm(id: string, quality: number[], ms: number, extra: Partial<BenchArm>
     passRate: null,
     ms: null,
     tokens: null,
-    kinds: {},
+    kinds: { sort: { n: quality.length, quality: null, ms: null, tokens: null, problems: [] } },
     cases: quality.map((q, i) => ({ caseId: `c${i}`, kind: "sort", attempts: 1, errors: 0, timeouts: 0, unjudged: 0, quality: q, passRate: q === 1 ? 1 : 0, ms: ms + i, inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 })),
     ...extra,
   };
@@ -48,13 +48,14 @@ const bench = (...arms: BenchArm[]): Bench => ({
   comparisons: [],
 });
 
+const withProblem = (a: BenchArm, problem: string): BenchArm => ({ ...a, kinds: { sort: { ...a.kinds["sort"]!, problems: [problem] } } });
 const ones = (n: number) => new Array<number>(n).fill(1);
 const zeros = (n: number) => new Array<number>(n).fill(0);
 
 describe("choose", () => {
   it("picks the clearly better arm", () => {
     const c = chooseArm(bench(arm("good", ones(8), 900), arm("bad", zeros(8), 100)), { kind: "sort", minQuality: 0 });
-    expect(c).toMatchObject({ adapter: "claude", model: "model-good", confidence: "clear" });
+    expect(c).toMatchObject({ adapter: "claude", model: "model-good", confidence: "clear", confidenceQuality: "clear", confidenceCost: null });
   });
 
   it("calls a tie and takes the faster arm", () => {
@@ -85,23 +86,23 @@ describe("choose", () => {
 
   it("says none when the evidence is too little", () => {
     const none = (b: Bench, opts = {}) => chooseArm(b, { kind: "sort", ...opts });
-    expect(none(bench(arm("a", ones(2), 1), arm("b", ones(2), 2)))).toMatchObject({ confidence: "none", adapter: null, model: null });
+    expect(none(bench(arm("a", ones(2), 1), arm("b", ones(2), 2)))).toMatchObject({ confidence: "none", confidenceQuality: "none", confidenceCost: null, adapter: null, model: null });
     expect(none(bench(arm("a", ones(8), 1)), { kind: "unknown" }).confidence).toBe("none");
     expect(none(bench(arm("a", zeros(8), 1))).reason).toMatch(/0\.8/);
-    expect(none(bench(arm("a", ones(8), 1, { status: "skipped", cases: [] }))).confidence).toBe("none");
+    expect(none(bench(withProblem(arm("a", ones(8), 1, { status: "skipped", cases: [] }), "no attempts"), arm("b", zeros(8), 1))).confidence).toBe("none");
   });
 
-  it("leaves out an incomplete arm with too few cases, and takes a lone arm only weakly", () => {
-    const c = chooseArm(bench(arm("a", ones(8), 1), arm("b", ones(1), 1, { status: "incomplete" })), { kind: "sort" });
+  it("leaves out an arm with problems, and takes a lone arm only weakly", () => {
+    const c = chooseArm(bench(arm("a", ones(8), 1), withProblem(arm("b", ones(1), 1, { status: "incomplete" }), "7 of 8 attempts were not made")), { kind: "sort" });
     expect(c).toMatchObject({ model: "model-a", confidence: "weak" });
   });
 
-  it("leaves out an arm that lacks some of the cases, and judges the rest on all of theirs", () => {
-    const partial = arm("partial", ones(3), 500, { status: "incomplete" });
+  it("says what the problem of an arm is, and judges the rest on all of theirs", () => {
+    const partial = withProblem(arm("partial", ones(3), 500, { status: "incomplete" }), "9 of 12 attempts were not made");
     const bad = arm("bad", [...ones(6), ...zeros(6)], 100);
     const c = chooseArm(bench(arm("good", ones(12), 900), bad, partial), { kind: "sort" });
     expect(c.arm).toBe("good");
-    expect(c.alternatives.find((a) => a.arm === "partial")!.reason).toMatch(/3 of the 12 cases.*lacks 9/);
+    expect(c.alternatives.find((a) => a.arm === "partial")!.reason).toMatch(/9 of 12 attempts/);
     expect(c.alternatives.find((a) => a.arm === "bad")!.reason).toMatch(/0\.50 is below/);
   });
 
@@ -119,14 +120,14 @@ describe("choose", () => {
     steady.cases[0]!.ms = 60_000;
     Object.assign(hang.cases[0]!, { errors: 1, timeouts: 1, ms: 30_000 });
     const c = chooseArm(bench(steady, hang), { kind: "sort", prefer: "speed" });
-    expect(c.confidence).toBe("weak");
+    expect(c.confidenceCost).toBe("weak");
     expect(c.reason).toMatch(/hang had 1 error/);
     hang.cases.forEach((x) => (x.ms = x.caseId === "c0" ? 30_000 : 5000 + Number(x.caseId.slice(1))));
     expect(chooseArm(bench(steady, hang), { kind: "sort" }).arm).toBe("steady");
-    // The same lead with no error on either side is clear.
+    // The same lead with no error on either side is clear, for time only: quality is still a tie.
     const quick = arm("quick", ones(10), 4000);
     quick.cases[0]!.ms = 30_000;
-    expect(chooseArm(bench(steady, quick), { kind: "sort", prefer: "speed" })).toMatchObject({ arm: "quick", confidence: "clear" });
+    expect(chooseArm(bench(steady, quick), { kind: "sort", prefer: "speed" })).toMatchObject({ arm: "quick", confidence: "weak", confidenceQuality: "weak", confidenceCost: "clear" });
   });
 
   it("prefers the higher score within a tie on quality, and says it is weak", () => {

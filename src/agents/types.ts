@@ -31,7 +31,8 @@ export interface AgentUsage {
 }
 
 export type AgentResult =
-  | { status: "ok"; text: string; json?: unknown; model: string; ms: number; usage?: AgentUsage; notes: string[] }
+  /** `notApplied`: what the program said about a model or effort it was asked for and did not use. */
+  | { status: "ok"; text: string; json?: unknown; model: string; ms: number; usage?: AgentUsage; notes: string[]; notApplied?: string[] }
   /** Not installed, not signed in, or a usage limit reached. Never counts as a pass or a fail. */
   | { status: "skipped"; reason: string }
   | { status: "error"; reason: string; ms: number };
@@ -41,6 +42,8 @@ export type SignIn = { state: "ready" } | { state: "not_installed" | "not_signed
 export interface AgentAdapter {
   readonly id: AdapterId;
   readonly lab: Lab;
+  /** False when `lab` is only a guess, as for a command whose config does not say. */
+  readonly labKnown?: boolean;
   /** False until this adapter has completed a live run in this project; shown as "not run live". */
   readonly provenLive: boolean;
   /** The model to check with when the user names none: the cheapest that did as well as the rest on evals/done-check. */

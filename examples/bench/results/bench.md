@@ -21,6 +21,13 @@
 Means over cases, with a 95% interval in brackets from 6 cases up. Each interval is for its own figure and is not adjusted for looking at many pairs.
 Token counts are not comparable between labs: each tool counts in its own way. Compare them only within one lab.
 
+## Problems
+
+`choose` will not pick an arm for a kind it is listed with here:
+
+- astra, every kind: none of the 12 attempts were made (codex CLI is not installed)
+- gemini, every kind: none of the 12 attempts were made (gemini CLI is not installed)
+
 ## Clear differences between pairs
 
 | cases of | measure | pair | shared cases | difference | adjusted p |

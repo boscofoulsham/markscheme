@@ -1,6 +1,6 @@
 {
   "schema": "markscheme.bench/v1",
-  "createdAt": "2026-12-26T15:24:50.885Z",
+  "createdAt": "2026-12-26T15:47:41.236Z",
   "suite": "bench-example",
   "seed": 1,
   "repeat": 1,
@@ -245,7 +245,8 @@
               "hi": 19946.172802567777,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -280,7 +281,8 @@
               "hi": null,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -315,7 +317,8 @@
               "hi": null,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -918,7 +921,8 @@
               "hi": 26465.596751366033,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -953,7 +957,8 @@
               "hi": 4345.186122146639,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -988,7 +993,8 @@
               "hi": 2627.920545275391,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -1591,7 +1597,8 @@
               "hi": 24258.940628305336,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -1626,7 +1633,8 @@
               "hi": 4092.196638976339,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -1661,7 +1669,8 @@
               "hi": 2886.8590423553255,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -2264,7 +2273,8 @@
               "hi": 24925.48228530967,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -2299,7 +2309,8 @@
               "hi": 3265.59599837318,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -2334,7 +2345,8 @@
               "hi": 2506.9326943527617,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -2937,7 +2949,8 @@
               "hi": 31080.54757399333,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -2972,7 +2985,8 @@
               "hi": 3821.4233082569476,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -3007,7 +3021,8 @@
               "hi": 2512.94748241054,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -3615,7 +3630,8 @@
               "hi": 25118.392679137607,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "extract": {
           "n": 12,
@@ -3650,7 +3666,8 @@
               "hi": null,
               "n": 12
             }
-          }
+          },
+          "problems": []
         },
         "rewrite": {
           "n": 12,
@@ -3685,7 +3702,8 @@
               "hi": null,
               "n": 12
             }
-          }
+          },
+          "problems": []
         }
       },
       "cases": [
@@ -4218,7 +4236,35 @@
       "passRate": null,
       "ms": null,
       "tokens": null,
-      "kinds": {},
+      "kinds": {
+        "debug": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (codex CLI is not installed)"
+          ]
+        },
+        "extract": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (codex CLI is not installed)"
+          ]
+        },
+        "rewrite": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (codex CLI is not installed)"
+          ]
+        }
+      },
       "cases": []
     },
     {
@@ -4244,7 +4290,35 @@
       "passRate": null,
       "ms": null,
       "tokens": null,
-      "kinds": {},
+      "kinds": {
+        "debug": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (gemini CLI is not installed)"
+          ]
+        },
+        "extract": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (gemini CLI is not installed)"
+          ]
+        },
+        "rewrite": {
+          "n": 0,
+          "quality": null,
+          "ms": null,
+          "tokens": null,
+          "problems": [
+            "none of the 12 attempts were made (gemini CLI is not installed)"
+          ]
+        }
+      },
       "cases": []
     }
   ],

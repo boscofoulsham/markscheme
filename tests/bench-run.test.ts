@@ -195,12 +195,12 @@ describe("bench", () => {
     const p = project(ONE);
     const at = (version: string | null) => ({ ...fakes({ claude: {} }), appIdentity: async () => version });
     await cmdBench(args(p), io(p.dir), at("1.0"));
-    for (const [version, calls] of [["1.0", 0], [null, 0], ["1.1", 8]] as const) {
+    for (const [version, calls] of [["1.0", 0], ["1.1", 8], ["1.0", 0], [null, 8]] as const) {
       const f = at(version);
       const t = io(p.dir);
       await cmdBench(args(p), t, f);
       expect(f.calls).toHaveLength(calls);
-      if (calls) expect(t.err()).toMatch(/8 stored attempts .*again/);
+      if (calls) expect(t.err()).toMatch(/another version of the app/);
     }
     const generic = (command: string) => appIdentity("generic", { MARKSCHEME_HOME: p.dir, MARKSCHEME_GENERIC_COMMAND: command });
     expect(await generic("one --x")).toBe(await generic("one --x"));

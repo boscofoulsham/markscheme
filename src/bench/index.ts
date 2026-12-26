@@ -1,6 +1,6 @@
 // `markscheme bench` and `markscheme choose`.
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { getAdapter } from "../agents/index.ts";
@@ -14,9 +14,11 @@ import { measured } from "./analyse.ts";
 import { appIdentity } from "./app.ts";
 import { loadArms, loadKinds } from "./arms.ts";
 import { chooseArm, type Choice } from "./choose.ts";
+import { refusedSetting } from "./problems.ts";
 import { renderBench } from "./report.ts";
 import { runBench, type BenchOptions } from "./run.ts";
 import { parseBench } from "./schema.ts";
+import { writeResult } from "./store.ts";
 
 export interface BenchDeps {
   /** Injected by tests; the real adapters otherwise. */
@@ -46,8 +48,8 @@ function numberFlag(value: string | undefined, flag: string, fallback: number, m
   return n;
 }
 
-/** Variables that would lead an agent from its copy back to the suite or the project. */
-const POINTS_HOME = /^(PWD|OLDPWD|INIT_CWD|CLAUDE_PROJECT_DIR|npm_package_.*|npm_lifecycle_.*|npm_config_local_prefix)$/;
+/** Variables that would lead an agent from its copy back to the suite or the project, or set an effort no arm asked for. */
+const KEPT_FROM_AGENTS = /^(CLAUDE_CODE_EFFORT_LEVEL|PWD|OLDPWD|INIT_CWD|CLAUDE_PROJECT_DIR|npm_package_.*|npm_lifecycle_.*|npm_config_local_prefix)$/;
 
 const BENCH_HELP = `markscheme bench --suite <markscheme.yml or its folder> --arms <arms.yml>
 
@@ -108,15 +110,20 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
   const outDir = resolve(io.cwd, v.out ?? ".markscheme/bench");
   const get = deps.getAdapter ?? getAdapter;
   // A benched agent must not set off a stop hook of ours, which would spend usage checking it.
-  const agentEnv = { ...Object.fromEntries(Object.entries(io.env).filter(([name]) => !POINTS_HOME.test(name))), MARKSCHEME_CHECKING: "1" };
+  const agentEnv = { ...Object.fromEntries(Object.entries(io.env).filter(([name]) => !KEPT_FROM_AGENTS.test(name))), MARKSCHEME_CHECKING: "1" };
   // Injected adapters are not the apps on this machine, so they have no version to look up.
   const identity = deps.appIdentity ?? (deps.getAdapter ? async () => null : appIdentity);
 
+  const arms = loadArms(armsFile);
+  for (const arm of arms) {
+    const refused = refusedSetting(arm, agentEnv);
+    if (refused) throw new UsageError(`${armsFile}: arm "${arm.id}": ${refused}`);
+  }
   const options: BenchOptions = {
     suite,
     suiteDir,
     suiteFile,
-    arms: loadArms(armsFile),
+    arms,
     kinds,
     outDir,
     repeat: numberFlag(v.repeat, "--repeat", suite.repeat ?? 1, 1, MAX_REPEAT),
@@ -134,10 +141,9 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
   }
 
   const bench = await runBench(options);
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "bench.json"), `${JSON.stringify(bench, null, 2)}\n`);
   const report = renderBench(bench);
-  writeFileSync(join(outDir, "bench.md"), report);
+  const kept = writeResult(outDir, bench, report);
+  if (kept) io.stderr(`${kept}\n`);
   io.stdout(v.json === true ? `${JSON.stringify(bench)}\n` : `${report}\nWritten: ${join(outDir, "bench.json")} and bench.md\n`);
   if (bench.arms.some(measured)) return 0;
   io.stderr("no arm could be measured\n");
@@ -146,7 +152,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
 
 function renderChoice(c: Choice): string {
   const picked = c.adapter === null ? "no choice" : [c.adapter, c.model ?? "default model", ...(c.effort ? [`effort ${c.effort}`] : []), ...(c.skill ? [`skill ${c.skill}`] : [])].join(", ");
-  const lines = [`${c.kind}: ${picked} (confidence ${c.confidence})`, c.reason, ...c.alternatives.map((a) => `  ${a.arm}: ${a.reason}`)];
+  const lines = [`${c.kind}: ${picked} (confidence ${c.confidence}: quality ${c.confidenceQuality}${c.confidenceCost === null ? "" : `, time or tokens ${c.confidenceCost}`})`, c.reason, ...c.alternatives.map((a) => `  ${a.arm}: ${a.reason}`)];
   return `${lines.join("\n")}\n`;
 }
 

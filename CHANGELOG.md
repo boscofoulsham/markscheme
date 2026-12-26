@@ -4,7 +4,14 @@ Versions follow semantic versioning. The action is used as `boscofoulsham/marksc
 
 ## Unreleased (3.0.0)
 
-For agents that say "done" when it isn't. v1 and v2 configs, commands and results formats do not change.
+For agents that say "done" when it isn't. v1 and v2 configs, commands and results formats do not change, with one change in behaviour:
+
+- **The `claude-cli` judge no longer uses an API key unless you allow it.**
+  - `ANTHROPIC_API_KEY`, gateways, and Bedrock, Vertex and Foundry settings used to reach the CLI and could bill by use.
+  - If you relied on that, judged checks are now skipped with a message that names the variable. Set `allow_api_keys: true` in `~/.markscheme/config.yml` or `MARKSCHEME_ALLOW_API_KEYS=1` to go back.
+  - See [docs/judges.md](docs/judges.md#claude-cli).
+
+New in this version:
 
 - **Done check** (`markscheme verify`, see [docs/done-check.md](docs/done-check.md))
   - An independent checker tries to prove or refute each claim in a handback, and markscheme replays its proofs.
@@ -21,6 +28,7 @@ For agents that say "done" when it isn't. v1 and v2 configs, commands and result
   - Proposes a change from real failures. Keeps it only when the checks and a blind judge both prefer it on held-out cases.
 - **Comparisons** (`markscheme bench` and `choose`, see [docs/bench.md](docs/bench.md))
   - Compares apps, models, effort levels and skills on quality, time and tokens, with a live run over six Claude setups in `examples/bench/results`.
+  - `choose` never picks an arm with doubtful attempts, such as missing or unjudged ones, or ones by another model.
 - **Live judge runs**: `calibrate` has been run through a signed-in Claude CLI (see `examples/calibration/live`).
 
 ## 2.1.1

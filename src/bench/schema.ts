@@ -35,6 +35,15 @@ export type BenchCase = z.infer<typeof benchCase>;
 
 const tokens = z.object({ input: summary, output: summary, cachedInput: summary });
 
+const kindSummary = z.object({
+  n: count,
+  quality: summary.nullable(),
+  ms: summary.nullable(),
+  tokens: tokens.nullable(),
+  /** What makes the arm's results for this kind doubtful (problems.ts). `choose` picks only among arms with none. */
+  problems: z.array(text),
+});
+
 const benchArm = z.object({
   id: text,
   adapter: z.enum(["claude", "codex", "gemini", "antigravity", "generic", "fake"]),
@@ -60,7 +69,7 @@ const benchArm = z.object({
   passRate: summary.nullable(),
   ms: summary.nullable(),
   tokens: tokens.nullable(),
-  kinds: z.record(text, z.object({ n: count, quality: summary.nullable(), ms: summary.nullable(), tokens: tokens.nullable() })),
+  kinds: z.record(text, kindSummary),
   cases: z.array(benchCase),
 });
 export type BenchArm = z.infer<typeof benchArm>;
@@ -107,6 +116,11 @@ export function parseBench(json: string, source = "bench.json"): Bench {
     raw = JSON.parse(json);
   } catch (err) {
     throw new UsageError(`${source} is not JSON: ${(err as Error).message}`);
+  }
+  const arms = (raw as { arms?: unknown } | null)?.arms;
+  const old = (arm: { kinds?: object } | null) => arm?.kinds !== undefined && !Object.values(arm.kinds).some((k) => Array.isArray((k as { problems?: unknown } | null)?.problems));
+  if ((raw as { schema?: unknown } | null)?.schema === BENCH_SCHEMA && Array.isArray(arms) && arms.some(old)) {
+    throw new UsageError(`${source} is from before bench listed the problems of each arm, so nothing can be chosen from it; run bench again`);
   }
   const r = benchSchema.safeParse(raw);
   if (!r.success) {

@@ -39,9 +39,8 @@ function leads(rows: readonly BenchComparison[]): string {
   return [...by].map(([a, b]) => `${a} than ${joined(b)}`).join("; ");
 }
 
-/** The largest loss that the unclear pairs of a scope could have shown, or null when some could show none. */
-function largestShowable(rows: readonly BenchComparison[]): number | null {
-  const unclear = rows.filter((r) => !isClear(r));
+/** The largest loss that these unclear pairs could have shown, or null when some could show none. */
+function largestShowable(unclear: readonly BenchComparison[]): number | null {
   return unclear.some((r) => r.detectable === null) ? null : Math.max(...unclear.map((r) => r.detectable!));
 }
 
@@ -59,8 +58,8 @@ function summary(b: Bench): string[] {
     const within = kinds.length ? ` Within one kind there are clear differences in ${joined(kinds)}.` : "";
     out.push(clear.length ? `Quality was clearly better for ${leads(clear)}, over all cases.${within}` : `There was no clear difference in quality between any two arms over all cases.${within}`);
     if (clear.length < overall.length) {
-      const all = largestShowable(overall);
-      const perKind = rows("quality").filter((c) => c.scope !== "all");
+      const all = largestShowable(overall.filter((c) => !isClear(c)));
+      const perKind = rows("quality").filter((c) => c.scope !== "all" && !isClear(c));
       const inKind = perKind.length ? `; within one kind, ${largestShowable(perKind)?.toFixed(2) ?? "none: too few cases"}` : "";
       out.push(`That does not show the arms are equal: the smallest gap in quality these cases had an 80% chance of showing is ${all?.toFixed(2) ?? "none: too few cases"}${all === null ? "" : ` (about ${Math.round(all * b.cases.length)} of ${b.cases.length} cases lost)`}${inKind}.`);
     }
@@ -73,12 +72,21 @@ function summary(b: Bench): string[] {
   const wrong = [
     ...scored.filter((a) => a.status === "incomplete").map((a) => `${a.id} is incomplete, with ${a.completed} of ${a.planned} attempts (${a.reason ?? "stopped"})`),
     ...scored.filter((a) => a.errors > 0).map((a) => `${a.id} had ${plural(a.errors, "error")}${a.timeouts ? `, ${a.timeouts} of them time-outs` : ""}`),
-    ...scored.filter((a) => a.outside > 0).map((a) => `${a.id} looked outside its folder in ${plural(a.outside, "attempt")}`),
   ];
   const unjudged = b.arms.reduce((n, a) => n + a.unjudged, 0);
   if (unjudged > 0) wrong.push(`${plural(unjudged, "check")} ${unjudged === 1 ? "was" : "were"} not judged, so those attempts have no score; run the same command again to ask only the judge`);
   if (wrong.length > 0) out.push(`Take care: ${wrong.join("; ")}.`);
+  const doubtful = scored.filter((a) => problemsOf(a).length > 0).map((a) => a.id);
+  if (doubtful.length > 0) out.splice(1, 0, `Do not rely on the figures of ${joined(doubtful)}: see Problems below.`);
   return out;
+}
+
+/** Each problem of an arm once, with the kinds it is about. */
+function problemsOf(a: BenchArm): string[] {
+  const kinds = Object.entries(a.kinds);
+  const by = new Map<string, string[]>();
+  for (const [kind, { problems }] of kinds) for (const p of problems) by.set(p, [...(by.get(p) ?? []), kind]);
+  return [...by].map(([problem, where]) => `${a.id}, ${where.length === kinds.length && kinds.length > 1 ? "every kind" : joined(where)}: ${problem}`);
 }
 
 function comparisonRow(c: BenchComparison): string[] {
@@ -118,6 +126,9 @@ export function renderBench(b: Bench): string {
   ];
   const unproven = [...new Set(scored.filter((a) => a.provenLive === false).map((a) => a.adapter))];
   if (unproven.length > 0) out.push("", `Adapters not yet run live in this project: ${unproven.join(", ")}.`);
+
+  const problems = b.arms.flatMap(problemsOf);
+  if (problems.length > 0) out.push("", "## Problems", "", "`choose` will not pick an arm for a kind it is listed with here:", "", ...problems.map((p) => `- ${clean(p)}`));
 
   out.push("", "## Clear differences between pairs", "");
   if (b.comparisons.length === 0) {

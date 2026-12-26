@@ -58,7 +58,10 @@ export function workspaceOf(c: SuiteCase, at: Places): string | undefined {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw refuse(`${given} is not a folder`);
   if (holds(dir, at.suiteFile)) throw refuse(`${given} holds the suite file, so the agent would be given the expected answers`);
   if (holds(dir, at.outDir)) throw refuse(`${given} holds the output folder, so the agent would be given earlier answers`);
-  return dir;
+  // Copied and hashed from where a link leads: links themselves are left out.
+  const real = realpathSync(dir);
+  if (files(real).length === 0) throw refuse(`${given} has no files in it to give the agent (symbolic links inside it are left out)`);
+  return real;
 }
 
 /** Files in a workspace that git ignores: a clone would not have them. Empty when git cannot say. */

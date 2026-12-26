@@ -9,7 +9,7 @@
 // read and write anywhere the user can, so cwd must be disposable and a copy is not a sandbox.
 
 import { parseAnswer, validate } from "./answer.ts";
-import { askSignIn, failure, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
+import { askSignIn, clip, failure, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
 import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
 import { labProgram } from "./program.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn, ToolLevel } from "./types.ts";
@@ -59,7 +59,7 @@ const PARENT_SESSION_VARIABLES = [
   "CLAUDE_PID",
 ];
 
-function claudeEnvironment(env: Env, effort: string | undefined): NodeJS.ProcessEnv {
+export function claudeEnvironment(env: Env, effort: string | undefined): NodeJS.ProcessEnv {
   const child = childEnvironment(env, SIGN_IN_VARIABLES);
   for (const name of PARENT_SESSION_VARIABLES) delete child[name];
   // It would override --effort, and a comparison must run at the level it says it ran at.
@@ -117,8 +117,20 @@ function modelOf(result: Record<string, unknown>, requested: string | undefined)
   return main?.[0] ?? requested ?? "claude-default";
 }
 
+/**
+ * What the CLI warned about a model or effort it did not use. For an unknown effort it only warns and goes on at the
+ * default (seen live, version 2.1.358).
+ */
+function notApplied(stderr: string, env: Env): string[] {
+  return stderr
+    .split("\n")
+    .filter((line) => /effort|model/i.test(line) && /unknown|ignor|unsupported|not supported|not available|invalid|fall(?:ing|en)? ?back/i.test(line))
+    .slice(0, 3)
+    .map((line) => clip(line, env));
+}
+
 /** The variable that would send a check to a gateway or bill a key, if there is one. */
-function billedBy(env: Env): string | undefined {
+export function billedBy(env: Env): string | undefined {
   // The usual way to use OpenRouter, LiteLLM and the like. "claude auth status" calls such a token a normal sign-in.
   if (env.ANTHROPIC_AUTH_TOKEN?.trim()) return "ANTHROPIC_AUTH_TOKEN";
   if (isGateway(env.ANTHROPIC_BASE_URL, ["anthropic.com"])) return "ANTHROPIC_BASE_URL";
@@ -173,6 +185,7 @@ export function createClaudeAdapter(env: Env, avoid: readonly string[] = []): Ag
         json = checked.value;
       }
       const usage = usageOf(result);
+      const ignored = notApplied(stderr, env);
       return {
         status: "ok",
         text: answer || (json === undefined ? "" : JSON.stringify(json)),
@@ -181,6 +194,7 @@ export function createClaudeAdapter(env: Env, avoid: readonly string[] = []): Ag
         ms,
         ...(usage ? { usage } : {}),
         notes: [],
+        ...(ignored.length > 0 ? { notApplied: ignored } : {}),
       };
     });
   }
