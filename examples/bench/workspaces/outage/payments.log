@@ -1,0 +1,9 @@
+14:04:03 req=a1 charge ok
+14:09:16 req=a3 charge ok
+14:12:52 req=a4 charge ok
+14:14:10 WARN card network slow, retrying req=a4
+14:17:28 req=a5 ERROR stock reservation failed, charge not attempted
+14:19:06 req=a6 charge ok
+14:23:42 req=a7 ERROR stock reservation failed, charge not attempted
+14:25:08 req=a8 ERROR stock reservation failed, charge not attempted
+14:28:29 req=a9 ERROR stock reservation failed, charge not attempted
