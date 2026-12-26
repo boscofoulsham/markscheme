@@ -2,16 +2,16 @@
 // (plain http for this machine only), no redirects followed, and never in an error message.
 //
 // Limits: one bearer token, no OAuth flow and no refresh. A call whose reply is lost is sent again, so a slow
-// server can end up with a doubled event or run. Contract A names the tools but not their arguments; these are
-// run_start(NewRun), run_update(RunUpdate), run_finish({id, status, result}) and run_list().
+// server can end up with a doubled event or run. The rules are those of commonplace's docs/runs.md.
 
 import { redactText, secretValues } from "../secrets.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { cap, cleaner, type Cleaner } from "./clean.ts";
-import type { NewRun, Run, RunEvent, RunStatus, RunStore, RunUpdate } from "./types.ts";
+import type { CheckData, NewRun, Run, RunEvent, RunStatus, RunStore, RunUpdate } from "./types.ts";
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
+const WITHHELD = "Withheld by the server's privacy filter.";
 const PROTOCOL = "2025-06-18";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -108,22 +108,61 @@ export class CommonplaceRunStore implements RunStore {
   }
 
   async start(run: NewRun): Promise<Run> {
-    const data = await this.tool("run_start", this.clean.run(run) as unknown as Record<string, unknown>);
+    // The server names its own runs, takes https links only, and refuses what its privacy filter dislikes.
+    const { chat_url, ...rest } = this.clean.run(run);
+    delete rest.id;
+    const args = { ...rest, ...(chat_url?.startsWith("https://") ? { chat_url } : {}) };
+    const data = await this.unlessPrivate(
+      () => this.tool("run_start", args),
+      () => this.tool("run_start", { title: "Title withheld by the server's privacy filter", agent: rest.agent, ...(rest.status ? { status: rest.status } : {}) }),
+    );
     const created = (data.run ?? data) as Run;
     if (typeof created.id !== "string" || created.id === "") throw new RemoteError("run_start returned no run id");
     return created;
   }
 
   async update(update: RunUpdate): Promise<void> {
-    await this.tool("run_update", this.clean.update(update) as unknown as Record<string, unknown>);
+    const { title, event, needs, ...rest } = this.clean.update(update);
+    const sent = event && { ...event, text: event.text || null };
+    const send = (args: Record<string, unknown>) => this.reopening(update.id, () => this.tool("run_update", args));
+    await this.unlessPrivate(
+      () => send({ ...rest, ...(title === undefined ? {} : { title }), ...(needs === undefined ? {} : { needs }), ...(sent ? { event: sent } : {}) }),
+      // The status and the verdict must not be lost with the words.
+      () => send({
+        ...rest,
+        ...(needs === undefined ? {} : { needs: needs && { question: "Look at this run on the machine it ran on.", options: [], url: null } }),
+        ...(sent ? { event: { kind: sent.kind, text: WITHHELD, ...(sent.kind === "check" ? { data: { claim: WITHHELD, verdict: (sent.data as CheckData).verdict } } : {}) } } : {}),
+      }),
+    );
   }
 
   async finish(id: string, status: Extract<RunStatus, "done" | "failed">, result: string): Promise<void> {
-    await this.tool("run_finish", { id, status, result: this.clean.text(result) });
+    const send = (text: string) => this.reopening(id, () => this.tool("run_finish", { id, status, result: text }));
+    await this.unlessPrivate(() => send(this.clean.text(result) || status), () => send(WITHHELD));
+  }
+
+  /** A finished run takes a new status only after it is reopened. */
+  private async reopening(id: string, work: () => Promise<unknown>): Promise<void> {
+    try {
+      await work();
+    } catch (error) {
+      if (!/already finished/.test((error as Error).message)) throw error;
+      await this.tool("run_update", { id, status: "running" });
+      await work();
+    }
+  }
+
+  private async unlessPrivate<T>(work: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!/PRIVACY_REFUSED/.test((error as Error).message)) throw error;
+      return without();
+    }
   }
 
   async list(): Promise<Run[]> {
-    const data = await this.tool("run_list", {});
+    const data = await this.tool("run_list", { limit: 200 });
     const runs: unknown = Array.isArray(data) ? data : data.runs;
     if (!Array.isArray(runs)) throw new RemoteError("run_list returned no list of runs");
     return runs as Run[];
@@ -210,7 +249,9 @@ export class CommonplaceRunStore implements RunStore {
     }
   }
 
-  private async tool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async tool(name: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    // The first server version refuses any text with an emoji in it.
+    const args = JSON.parse(JSON.stringify(input).replace(/[\u{10000}-\u{10FFFF}]/gu, "?")) as Record<string, unknown>;
     let renewed = false;
     return this.attempts(async () => {
       for (;;) {

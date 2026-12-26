@@ -39,6 +39,37 @@ describe("commonplace run store", () => {
     });
   }
 
+  it("keeps to the server's sizes, one-line titles and plain characters", async () => {
+    const store = await open();
+    const { id } = await store.start({ title: `Fix it ${"\u{1F642}".repeat(300)}\nand more`, agent: "a".repeat(300), chat_url: "file:///x" });
+    const evidence = "\u001b[31mred\u001b[0m\u0007".repeat(3000);
+    await store.update({ id, status: "checking", event: { kind: "check", text: evidence, data: { claim: "c".repeat(9000), verdict: "refuted", evidence, checker: "k" } } });
+    await store.update({ id, event: { kind: "progress", text: "", data: null } });
+    await store.update({ id, status: "needs_you", needs: { question: "q".repeat(5000), options: ["a\nb", "o".repeat(900), ""], url: null } });
+    expect(fake!.events[0]).toMatchObject({ text: expect.stringMatching(/^redred/), data: { verdict: "refuted", evidence: expect.stringMatching(/^redred/) } });
+    expect(fake!.runs.get(id)).toMatchObject({ status: "needs_you", needs: { options: ["a b", expect.any(String)] } });
+  });
+
+  it("reopens a finished run to give it another status or result", async () => {
+    const store = await open();
+    const { id } = await store.start({ title: "t", agent: "a" });
+    await store.finish(id, "done", "ok");
+    await store.finish(id, "failed", "not ok");
+    expect(fake!.runs.get(id)).toMatchObject({ status: "failed", result: "not ok" });
+    await store.update({ id, status: "checking" });
+    expect(fake!.runs.get(id)).toMatchObject({ status: "checking" });
+  });
+
+  it("keeps the status and the verdict when the server's privacy filter refuses the words", async () => {
+    const store = await open();
+    const { id } = await store.start({ title: "PRIVATE", agent: "a" });
+    await store.update({ id, status: "needs_you", needs: { question: "PRIVATE?", options: [], url: null }, event: { kind: "check", text: "x", data: { claim: "PRIVATE", verdict: "refuted", evidence: "e", checker: "k" } } });
+    expect(fake!.runs.get(id)).toMatchObject({ status: "needs_you" });
+    expect(fake!.events[0]).toMatchObject({ kind: "check", data: { verdict: "refuted" } });
+    await store.finish(id, "failed", "PRIVATE");
+    expect(fake!.runs.get(id)).toMatchObject({ status: "failed" });
+  });
+
   it("starts a new session when the server has forgotten it", async () => {
     const store = await open({ session: true });
     const run = await store.start({ title: "t", agent: "a" });
@@ -153,12 +184,15 @@ describe("postVerdict", () => {
     expect(fake!.runs.get(stuck.runId!)).toMatchObject({ status: "needs_you", needs });
   });
 
-  it("uses the given run id, and creates the run if the store has not heard of it", async () => {
+  it("uses the given run id, and opens a new run if the store has not heard of it", async () => {
     const store = await open();
     const existing = await store.start({ title: "job", agent: "longrun" });
     expect((await postVerdict(store, existing.id, result("verified"), input)).runId).toBe(existing.id);
-    expect((await postVerdict(store, undefined, result("verified"), { ...input, run_id: "job-7" })).runId).toBe("job-7");
-    expect(fake!.runs.has("job-7")).toBe(true);
+    // The server names its own runs.
+    const posted = await postVerdict(store, undefined, result("verified"), { ...input, run_id: "job-7" });
+    expect(posted.warnings).toEqual([]);
+    expect(posted.runId).toMatch(/^run_/);
+    expect(fake!.runs.get(posted.runId!)).toMatchObject({ title: "Fix the parser" });
   });
 
   it("turns a dead server into a warning and leaves the result alone", async () => {

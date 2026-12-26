@@ -428,7 +428,7 @@ A `verify` with no `run_id` ends its own run:
 
 The same goes for a `run_id` that names a run nobody is following: one that had ended, was waiting, or did not exist. Any other run is left `running`.
 
-With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSCHEME_RUNS_URL`), markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
+With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSCHEME_RUNS_URL`), markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. This has been tested against commonplace's own stand-in server, and not yet against a deployed one. The token is one that commonplace issued: markscheme does not sign in for you, and does not renew it. Words that the server's privacy filter refuses are left out, and the verdict is kept. Posting never changes a verdict: a failure is a warning.
 
 ## Limits
 

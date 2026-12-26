@@ -2,8 +2,9 @@
 // streamable HTTP (JSON or SSE replies, optional session header) and GET /api/runs[/:id]. It refuses unknown
 // argument names and enum values, so a client that drifts from the contract fails its tests.
 //
-// Limits: no OAuth (one fixed bearer token), no server-sent notifications, no resumption. The tool argument shapes
-// are markscheme's reading of contract A, which names the tools but not their arguments.
+// Limits: no OAuth (one fixed bearer token), no server-sent notifications, no resumption. Sizes, refusals and the
+// rules for a finished run are copied from commonplace's docs/runs.md and src/core/runs (e66704b), its refusal of
+// emoji included. The privacy filter is one word: "PRIVATE".
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -56,6 +57,22 @@ function onlyKeys(value: unknown, keys: readonly string[], what: string): assert
 
 const oneOf = (value: unknown, list: readonly string[], what: string) => check(typeof value === "string" && list.includes(value), `${what} must be one of ${list.join(", ")}`);
 
+// eslint-disable-next-line no-control-regex
+const REFUSED = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uD800-\uDFFF]/;
+function textOk(value: unknown, max: number, what: string, line = false): void {
+  check(typeof value === "string" && value.trim() !== "", `${what}: must not be empty`);
+  check(value.length <= max, `${what}: too big, over ${max} characters`);
+  check(!REFUSED.test(value), `${what}: must not contain control characters`);
+  check(!line || !/[\r\n]/.test(value), `${what}: must be one line`);
+  check(!value.includes("PRIVATE"), `PRIVACY_REFUSED: ${what}`);
+}
+function finishedOk(run: Json, status: unknown, result?: unknown): void {
+  if (run.status !== "done" && run.status !== "failed") return;
+  const reopens = status === "running" && result === undefined;
+  check(status === undefined || status === run.status || reopens, `Run ${String(run.id)} has already finished as "${String(run.status)}".`);
+  check(result === undefined || run.result === null || run.result === result, `Run ${String(run.id)} has already finished as "${String(run.status)}" with a different result.`);
+}
+
 export async function startFakeCommonplace(options: FakeOptions = {}): Promise<FakeCommonplace> {
   const requests: FakeRequest[] = [];
   const runs = new Map<string, Json>();
@@ -70,53 +87,69 @@ export async function startFakeCommonplace(options: FakeOptions = {}): Promise<F
       return run;
     };
     if (name === "run_start") {
-      onlyKeys(args, ["id", "title", "agent", "repo", "chat_url", "parent_id", "status"], "run_start");
+      onlyKeys(args, ["title", "agent", "repo", "chat_url", "parent_id", "status", "needs"], "run_start");
       check(typeof args.title === "string" && typeof args.agent === "string", "run_start needs title and agent");
+      textOk(args.title, 200, "title", true);
+      textOk(args.agent, 100, "agent", true);
+      if (args.repo) textOk(args.repo, 200, "repo", true);
+      if (args.chat_url) check(/^https:/.test(String(args.chat_url)), "chat_url: must be an https URL");
       if (args.status !== undefined) oneOf(args.status, STATUSES, "status");
-      const id = typeof args.id === "string" ? args.id : `run_${randomUUID()}`;
-      const run = runs.get(id) ?? {
+      const id = `run_${randomUUID()}`;
+      const run: Json = {
         id, title: args.title, repo: args.repo ?? null, chat_url: args.chat_url ?? null, agent: args.agent,
         parent_id: args.parent_id ?? null, status: args.status ?? "running", started_at: now, updated_at: now, needs: null, result: null,
       };
       runs.set(id, run);
-      return run;
+      return { notice: "data", run };
     }
     if (name === "run_update") {
-      onlyKeys(args, ["id", "status", "needs", "event"], "run_update");
+      onlyKeys(args, ["id", "title", "status", "needs", "event"], "run_update");
       const run = known(args.id);
+      finishedOk(run, args.status ?? (args.needs ? "needs_you" : undefined));
+      if (args.title !== undefined) textOk(args.title, 200, "title", true);
       if (args.status !== undefined) {
         oneOf(args.status, STATUSES, "status");
         run.status = args.status;
       }
       if (args.needs !== undefined) {
-        if (args.needs !== null) onlyKeys(args.needs, NEEDS_FIELDS, "needs");
+        if (args.needs !== null) {
+          onlyKeys(args.needs, NEEDS_FIELDS, "needs");
+          textOk(args.needs.question, 1000, "needs.question");
+          check((args.needs.options as unknown[]).length <= 10, "needs.options: too many");
+          for (const option of args.needs.options as unknown[]) textOk(option, 200, "needs.options", true);
+        }
         run.needs = args.needs;
       }
       if (args.event !== undefined) {
         const event = args.event;
         onlyKeys(event, ["kind", "text", "data"], "event");
         oneOf(event.kind, KINDS, "kind");
-        check(typeof event.text === "string", "event.text must be a string");
+        if (event.text !== null) textOk(event.text, 4000, "event.text");
+        const json = JSON.stringify(event.data ?? null);
+        check(json.length <= 8000, "event.data is over 8000 characters of JSON");
+        check(!/\\u00[01]|PRIVATE/.test(json.replaceAll("\\u0009", "")), json.includes("PRIVATE") ? "PRIVACY_REFUSED: event.data" : "event.data must not contain control characters");
         if (event.kind === "check") {
           onlyKeys(event.data, CHECK_DATA_FIELDS, "check data");
-          for (const field of CHECK_DATA_FIELDS) check(typeof (event.data as Json)[field] === "string", `check data needs ${field}`);
+          check((event.data as Json).claim, "a check event needs data with a claim and a verdict");
           oneOf((event.data as Json).verdict, VERDICTS, "verdict");
         }
         events.push({ run_id: run.id, at: now, kind: event.kind, text: event.text, data: event.data ?? null });
       }
+      if (args.title !== undefined) run.title = args.title;
       run.updated_at = now;
-      return run;
+      return { notice: "data", run };
     }
     if (name === "run_finish") {
       onlyKeys(args, ["id", "status", "result"], "run_finish");
       const run = known(args.id);
       oneOf(args.status, ["done", "failed"], "status");
-      check(typeof args.result === "string", "result must be a string");
+      textOk(args.result, 4000, "result");
+      finishedOk(run, args.status, args.result);
       Object.assign(run, { status: args.status, result: args.result, needs: null, updated_at: now });
-      return run;
+      return { notice: "data", run };
     }
     check(name === "run_list", `unknown tool: ${name}`);
-    onlyKeys(args, [], "run_list");
+    onlyKeys(args, ["limit"], "run_list");
     return { runs: [...runs.values()] };
   }
 
