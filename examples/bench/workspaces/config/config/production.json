@@ -1,0 +1,1 @@
+{ "http": { "timeoutMs": 8000, "hosts": ["b.internal", "c.internal"] } }

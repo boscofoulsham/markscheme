@@ -1,0 +1,1 @@
+{ "http": { "timeoutMs": 2000, "retries": 2, "backoffMs": 250, "hosts": ["a.internal"] }, "queue": { "size": 100 } }

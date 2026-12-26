@@ -1,0 +1,7 @@
+{
+  "GB": { "physical": 20, "digital": 20 },
+  "IE": { "physical": 23, "digital": 23 },
+  "DE": { "physical": 19, "digital": 19 },
+  "FR": { "physical": 20, "digital": 20 },
+  "NO": { "physical": 25 }
+}
