@@ -14,7 +14,7 @@ Some checks need a language model to decide, for example whether a claim is supp
 
 `claude-cli` runs the Claude Code CLI in headless mode (`claude -p`) and uses your Claude subscription, not an API key (see Billing below). It starts one process per judgement, so it is slower than the API and is meant for local use, not CI.
 
-- The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN` to use a different path.
+- The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN`, or `programs.claude` in `~/.markscheme/config.yml`, to use a different path.
 - Without a model (`claude-cli`) the CLI chooses its own default. With one (`claude-cli:claude-haiku-5-5`) the model is passed to `--model`. The judge id includes the model, so cached answers for different models are never mixed. Under `judge.require_calibration` the gate refuses `claude-cli` with no model. It also refuses a model that is not a versioned Claude model id, such as the aliases `sonnet` and `sonnet[1m]` (see Calibration).
 - The material to judge is sent on standard input. The system prompt (which can hold few-shot agent outputs) is written to a file readable only by you, in a new temporary folder, and passed with `--system-prompt-file`. Nothing untrusted goes on the command line, where other users could see it with `ps`. The folder is deleted after each call.
 - Set `MARKSCHEME_CLAUDE_MAX_BUDGET_USD` to pass `--max-budget-usd` and cap spending per call.

@@ -19,7 +19,8 @@ New in this version:
   - Adapters for Claude Code, Codex, Antigravity, Gemini CLI and a command of your own. No API key: keys are removed unless `MARKSCHEME_ALLOW_API_KEYS=1`.
   - Run live with Claude only. Codex, Antigravity and Gemini are **not run live**.
   - `markscheme setup`, an MCP server (`markscheme mcp`) and a stop hook.
-  - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against a fake only.
+  - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against commonplace's own stand-in server, not a deployed one.
+  - A check cannot push or deploy: proofs run behind a network wall on Linux, and Docker is out of reach unless you allow it. The Mac wall is **not run live**.
   - A benchmark of seeded false and true handbacks in `evals/done-check`.
 - **Loop governor** (`markscheme loop`, `loop_check`, see [docs/loop-governor.md](docs/loop-governor.md))
   - Answers continue, diagnose, redesign or stop, and refuses further rounds until a diagnosis is recorded.
