@@ -137,7 +137,7 @@ async function cacheFile(opts: DoneCheckOptions, project: ProjectEnvironment, re
     return undefined;
   }
   const key = createHash("sha256")
-    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project)]))
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env)]))
     .digest("hex");
   return join(dir, `${key}.json`);
 }

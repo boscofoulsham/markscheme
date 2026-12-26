@@ -12,6 +12,7 @@ import { allowsApiKeys, PAID_VARIABLES } from "../agents/env.ts";
 import { isUnder } from "../agents/program.ts";
 import { isHiddenFromAgent, isRunnerFileCommand } from "../secrets.ts";
 import { changesStart, isSearchPath } from "../util/start-variables.ts";
+import { outsideInstalls, toolVersions } from "./python.ts";
 import { pathSpellings } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
@@ -20,6 +21,8 @@ export interface ProjectEnvironment {
   env: Env;
   /** Names of variables that are set and were not passed on, which a test could have needed. */
   withheld: string[];
+  /** Worth telling whoever reads the result. */
+  warnings: string[];
 }
 
 /** Settings of the checkers' CLIs. A repository could steer its own checker with them. */
@@ -49,7 +52,24 @@ export function projectEnvironment(base: Env, repo: string, settings: Env = base
     else if (passed.includes(name) || !(CHECKER_SETTING.test(name) || isHiddenFromAgent(name, value))) env[name] = value;
     else if (/^[A-Za-z_]\w{0,63}$/.test(name) && !NOT_THE_PROJECTS.test(name)) withheld.push(name);
   }
-  return { env, withheld: withheld.sort() };
+  const { folders, unsure } = outsideInstalls(base, repo);
+  if (folders.length > 0) env.PYTHONPATH = [...(env.PYTHONPATH ? [env.PYTHONPATH] : []), ...folders].join(delimiter);
+  const warnings = unsure.length === 0 ? [] : [`${unsure.join(", ")}: installed outside the repository in a way that may still load its code from the repository itself, so a proof may have run that instead of the copy, or written beside it: a virtual environment inside the repository is copied`];
+  return { env, withheld: withheld.sort(), warnings };
+}
+
+const DATABASE = /^(postgres(ql)?|cockroachdb|mysql2?|mariadb|mssql|sqlserver|mongodb(\+srv)?|rediss?|amqps?)$/i;
+
+/**
+ * A value of the same shape as a secret, with nothing of it. The address of a database keeps its kind, port and name, and
+ * every address gets a host that no network has, so that a proof cannot reach a real service with it.
+ */
+export function standIn(value: string): string {
+  const url = /^([a-z][\w+.-]*):\/\/(?:[^/?#]*@)?[^/?#]*?(:\d+)?(\/[^?#@]*)?(?:[?#].*)?$/is.exec(value);
+  if (url && DATABASE.test(url[1]!)) return `${url[1]}://dummy:dummy@dummy.invalid${url[2] ?? ""}${url[3] ?? ""}`;
+  // The path of a web address can be the secret itself.
+  const scheme = /^([a-z][\w+.-]*):\/\//i.exec(value)?.[1];
+  return scheme ? `${scheme}://dummy.invalid/` : value.replace(/\p{L}/gu, "x").replace(/\d/g, "0");
 }
 
 /** What the checker's CLI is started with: the project's variables, and its own settings and sign-in from `own`. */
@@ -76,8 +96,8 @@ const OF_THE_SESSION =
   /^(PATH|PWD|OLDPWD|SHLVL|_|SHELL|TERM.*|COLORTERM|COLUMNS|LINES|LS_COLORS|LESS.*|PAGER|MANPATH|INFOPATH|EDITOR|VISUAL|PS\d|PROMPT.*|HIST.*|MAIL|HOSTNAME|HOSTTYPE|LOGNAME|USERNAME|DISPLAY|WAYLAND_DISPLAY|WINDOWID|XAUTHORITY|DBUS_.*|XDG_.*|SSH_.*|GPG_.*|TMUX.*|STY|WINDOW|TMPDIR|TMP|TEMP|NO_COLOR|FORCE_COLOR|COLOR|LC_TERMINAL.*|ITERM.*|KITTY_.*|WT_.*|WEZTERM_.*|ALACRITTY_.*|GHOSTTY_.*|KONSOLE_.*|VTE_.*|GNOME_.*|DESKTOP_.*|VSCODE_.*|ELECTRON_.*|__.*|FNM_.*|NVM_.*|PYENV_.*|DIRENV_.*|VIRTUAL_ENV_PROMPT|CONDA_PROMPT_MODIFIER|INVOCATION_ID|JOURNAL_STREAM|MANAGERPID|SYSTEMD_.*|Apple_.*|LaunchInstanceID|SECURITYSESSIONID|INIT_CWD|NODE|npm_.*|(HTTPS?|ALL|NO)_PROXY|MARKSCHEME_.*|CLAUDE.*|AI_AGENT|COREPACK_.*|NIX_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|CODEX_CA_CERTIFICATE|GIT_.*|SUDO_.*)$/i;
 const SESSION_ID = /(^|_)(SESSION|SESSION_?ID|PID|PPID|SOCK|SOCKET|TTY)$/i;
 
-/** Changes when a variable that a test could read changes, and not from one terminal to the next. */
-export function environmentKey({ env }: ProjectEnvironment): string {
+/** Changes when a variable that a test could read changes, or the version of node or python, and not from one terminal to the next. */
+export function environmentKey({ env }: ProjectEnvironment, base: Env): string {
   const told = Object.entries(env).filter(([name]) => !OF_THE_SESSION.test(name) && !SESSION_ID.test(name)).sort(([a], [b]) => (a < b ? -1 : 1));
-  return createHash("sha256").update(JSON.stringify(told)).digest("hex");
+  return createHash("sha256").update(JSON.stringify([told, toolVersions(base)])).digest("hex");
 }

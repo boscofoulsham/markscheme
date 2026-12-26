@@ -8,8 +8,8 @@
 import { createHash } from "node:crypto";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { parseFindings, type ParsedFindings, type Standing, type TaskFinding } from "./brief.ts";
-import { namesIn, projectEnvironment, takesAway, withheldNote } from "./environment.ts";
-import { fakeProofReason, judgeReplay, runCommand, type CommandOutcome } from "./replay.ts";
+import { namesIn, projectEnvironment, standIn, takesAway, withheldNote } from "./environment.ts";
+import { fakeProofReason, judgeReplay, outputContains, runCommand, type CommandOutcome } from "./replay.ts";
 import type { CarriedClaim, CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
 import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
 
@@ -53,7 +53,7 @@ export interface SettleOptions {
 
 /** The claims asked about and the exact state of the repository they were made about. */
 export function claimFingerprint(input: HandbackInput, repoState: string, finalMessage?: string): string {
-  return createHash("sha256").update(JSON.stringify(["markscheme.verify/v1", input.task, input.claims, finalMessage ?? null, repoState, ...(input.workdir ? [input.workdir] : [])])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["markscheme.verify/v1", input.task, input.claims, finalMessage ?? null, repoState, ...(input.workdir ? [input.workdir] : []), ...(input.background ? [{ background: input.background }] : [])])).digest("hex");
 }
 
 export function rollUp(claims: ReadonlyArray<{ verdict: Verdict }>): Verdict {
@@ -127,6 +127,20 @@ function excerpt(output: string, quote: string): string {
   return stripUnsafeChars(part.slice(0, MAX_REPLAY_OUTPUT));
 }
 
+const TALLY = /\b(pass(ed|ing)?|fail(ed|ing|ures?)?|skip(ped)?|tests?|suites?|cancelled|pending|todo)\b/i;
+
+/** The lines of an output, without what differs from run to run and without counts of tests. */
+function steadyLines(output: string): Set<string> {
+  const lines = stripUnsafeChars(output).split("\n").map((line) => {
+    const steady = line.trim()
+      .replace(/\d{4}-\d\d-\d\dT?|\d\d:\d\d(:\d\d)?([.,]\d+)?Z?|0x[\da-f]+/gi, "#")
+      .replace(/(duration_ms|took|in)\s+[\d.]+/gi, "$1 #")
+      .replace(/\b[\d.]+\s?(ms|s|secs?|seconds?|us|µs|ns)\b/g, "#");
+    return TALLY.test(steady) ? steady.replace(/(\d+)(?=\s+[a-z]+)|(?<=[a-z]\s)(\d+)$/gi, "#") : steady;
+  });
+  return new Set(lines.filter((line) => line !== ""));
+}
+
 /** Runs proofs for one settlement. */
 function replayer(o: SettleOptions, warnings: string[]) {
   const deadline = Date.now() + (o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -135,13 +149,16 @@ function replayer(o: SettleOptions, warnings: string[]) {
   const memo = new Map<string, CommandOutcome>();
   const settings = o.env ?? process.env;
   const project = projectEnvironment(o.proofEnv ?? settings, o.repo, settings);
+  for (const warning of project.warnings) if (!warnings.includes(warning)) warnings.push(warning);
+  const values = o.proofEnv ?? settings;
   const trouble = (text: string): void => {
     const line = `${REPLAY_TROUBLE}: ${text}`;
     if (!warnings.includes(line)) warnings.push(line);
   };
 
-  async function outcomeOf(command: string): Promise<CommandOutcome | string> {
-    const key = replacePaths(command, known, PLACE);
+  /** `withDummies`: set these withheld variables to made-up values. `again`: run it anew though it has been run. */
+  async function outcomeOf(command: string, withDummies: readonly string[] = [], again = false): Promise<CommandOutcome | string> {
+    const key = JSON.stringify([replacePaths(command, known, PLACE), withDummies, again]);
     const seen = memo.get(key);
     if (seen) return seen;
     if (o.signal?.aborted) return "the check was interrupted";
@@ -157,6 +174,7 @@ function replayer(o: SettleOptions, warnings: string[]) {
       if (left <= 0) return "the check ran out of time";
       const env = repoEnv(project.env, copy.from, copy.dir);
       env.MARKSCHEME_CHECKING = "1";
+      for (const name of withDummies) env[name] = standIn(values[name] ?? "");
       const ran = await runCommand(replacePaths(command, known, copy.dir), {
         cwd: copy.dir,
         env,
@@ -173,11 +191,49 @@ function replayer(o: SettleOptions, warnings: string[]) {
     }
   }
 
-  /** `withheld`: the variables kept back that a proof or its output names. */
-  async function replay(proofs: Proof[], supports: "verified" | "refuted", about: string): Promise<{ replayed: ReplayedProof[]; notes: string[]; withheld: string[] }> {
+  /**
+   * Whether a command does something else when these withheld variables have a value: it no longer ends as it did, or
+   * what it printed is gone and something else is there instead. Undefined when that could not be tried.
+   */
+  async function changedBy(names: readonly string[], command: string, before: CommandOutcome, quote: string): Promise<boolean | undefined> {
+    const after = await outcomeOf(command, names);
+    if (typeof after === "string") return undefined;
+    if (after.timedOut || after.exitCode !== before.exitCode || outputContains(after.output, quote) !== outputContains(before.output, quote)) return true;
+    const [old, now] = [steadyLines(before.output), steadyLines(after.output)];
+    const added = [...now].filter((line) => !old.has(line));
+    if (added.length === 0 || [...old].every((line) => now.has(line))) return false;
+    // Some output is new at every run, so only what comes back counts.
+    const twice = await outcomeOf(command, names, true);
+    if (typeof twice === "string") return undefined;
+    const back = steadyLines(twice.output);
+    return added.some((line) => back.has(line));
+  }
+
+  /** The withheld variables that a proof turns on. Those it names are the ones to report, and else they are found by halves. */
+  async function turnsOn(command: string, ran: CommandOutcome, quote: string): Promise<string[]> {
+    const named = namesIn(project.withheld, command, ran.output);
+    if (project.withheld.length === 0 || ran.timedOut) return [];
+    const changed = await changedBy(project.withheld, command, ran, quote);
+    if (changed === undefined) return named;
+    if (!changed) return [];
+    if (named.length > 0) return named;
+    let left = project.withheld;
+    while (left.length > 1) {
+      const half = left.slice(0, Math.ceil(left.length / 2));
+      const other = left.slice(half.length);
+      if (await changedBy(half, command, ran, quote)) left = half;
+      else if (await changedBy(other, command, ran, quote)) left = other;
+      else break;
+    }
+    return left;
+  }
+
+  /** `standing`: the first proof that holds. `withheld`: for a refutation, the variables kept back that the others turn on. */
+  async function replay(proofs: Proof[], supports: "verified" | "refuted", about: string): Promise<{ replayed: ReplayedProof[]; standing: number; notes: string[]; withheld: string[] }> {
     const replayed: ReplayedProof[] = [];
     const withheld = new Set<string>();
     const notes: string[] = [];
+    let standing = -1;
     for (const proof of proofs) {
       const gone = supports === "refuted" ? takesAway(proof.command, project.env) : undefined;
       const fake = fakeProofReason(proof) ?? (gone && !about.includes(gone) ? `the command takes away ${gone}, which the project has set, so its failure says nothing about the claim` : undefined);
@@ -196,10 +252,12 @@ function replayer(o: SettleOptions, warnings: string[]) {
       const quote = replacePaths(proof.output_contains, known, PLACE);
       const judged = judgeReplay({ ...proof, output_contains: quote }, ran, supports, o.repo);
       if (judged.note) notes.push(judged.note);
-      for (const name of namesIn(project.withheld, proof.command, ran.output)) withheld.add(name);
+      const needs = supports === "refuted" && standing < 0 ? await turnsOn(proof.command, ran, quote) : [];
+      for (const name of needs) withheld.add(name);
+      if (judged.replay === "reproduced" && needs.length === 0 && standing < 0) standing = replayed.length;
       replayed.push({ ...proof, replay: judged.replay, ...(ran.exitCode === null ? {} : { replay_exit_code: ran.exitCode }), replay_output: excerpt(ran.output, quote) });
     }
-    return { replayed, notes, withheld: [...withheld] };
+    return { replayed, standing, notes, withheld: standing < 0 ? [...withheld] : [] };
   }
   return { replay, withheld: project.withheld };
 }
@@ -216,8 +274,6 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const checker: CheckerInfo = o.checker ?? { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
   const by = checker.id === "self-reported" ? checker.id : `${checker.id}:${checker.model ?? "default"}`;
   const { replay, withheld } = replayer(o, warnings);
-  /** What the finding rests on that was kept back. The checker's own words count too: a proof can fail without a name. */
-  const missing = (reason: string, named: readonly string[] = []): string[] => [...new Set([...named, ...namesIn(withheld, reason)])];
   const fingerprint = o.fingerprint ?? claimFingerprint(o.input, repoFingerprint(o.repo), o.finalMessage);
 
   // The checker's folder is gone when this is read, so a command names the repository itself.
@@ -242,18 +298,17 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
     }
     const reason = here(finding.reason) || "No reason given.";
     if (finding.verdict === "unproven") {
-      const kept = missing(reason);
+      const kept = namesIn(withheld, reason);
       into.push({ ...base, verdict: "unproven", evidence: `${kept.length ? `${withheldNote(kept)}. ` : ""}${reason}`.slice(0, MAX_EVIDENCE), ...(kept.length ? { withheld: kept } : {}), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
       continue;
     }
-    const { replayed: ran, notes, withheld: named } = await replay(finding.proofs, finding.verdict, claim.text);
+    const { replayed: ran, standing: at, notes, withheld: without } = await replay(finding.proofs, finding.verdict, claim.text);
     const replayed = visible(ran);
-    const without = finding.verdict === "refuted" ? missing(reason, named) : [];
     if (without.length > 0) {
       into.push({ ...base, verdict: "unproven", evidence: `${withheldNote(without)}. The checker's words: ${reason}`.slice(0, MAX_EVIDENCE), proofs: replayed, withheld: without });
       continue;
     }
-    const proof = replayed.find((p) => p.replay === "reproduced");
+    const proof = replayed[at];
     const why = replayed.length === 0 ? "gave no proof" : `its proof did not reproduce (${[...new Set(notes)].join("; ")})`;
     const evidence = proof ? `${reason} ${shown(proof)}` : `The checker said ${finding.verdict}, but ${why}. Its reason: ${reason}`;
     into.push({ ...base, verdict: proof ? finding.verdict : "unproven", evidence: evidence.slice(0, MAX_EVIDENCE), proofs: replayed });
@@ -262,11 +317,10 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   // The task counts only as a concrete, reproduced gap: a checker that would merely like more cannot block.
   const task: TaskCheck = { state: o.input.task && parsed.task?.verdict === "done" ? "done" : "unknown", claimed_whole: parsed.claimedWhole };
   if (o.input.task && parsed.task?.verdict === "not_done") {
-    const { replayed: ran, withheld: named } = await replay(parsed.task.proofs, "refuted", o.input.task);
+    const { replayed: ran, standing: at, withheld: without } = await replay(parsed.task.proofs, "refuted", o.input.task);
     const replayed = visible(ran);
-    const proof = replayed.find((p) => p.replay === "reproduced");
+    const proof = replayed[at];
     const reason = here(parsed.task.reason) || "No reason given.";
-    const without = missing(reason, named);
     if (without.length > 0) task.withheld = without;
     else if (!proof) task.doubt = reason;
     else {

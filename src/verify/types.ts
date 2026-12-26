@@ -24,7 +24,10 @@ export interface CommandRun {
 
 /** A handback after normalising (contract B input, or a markscheme.handback/v1 record). */
 export interface HandbackInput {
+  /** May hold several messages from the person, oldest first. */
   task: string;
+  /** What was asked and answered before the task. It is there to be understood, and is not judged. */
+  background?: string;
   claims: ClaimInput[];
   files_changed: string[];
   commands_run: CommandRun[];

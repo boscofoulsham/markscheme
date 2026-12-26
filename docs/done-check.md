@@ -117,11 +117,11 @@ The checker and every proof get the same variables of your project, from the com
 - settings of the checkers' own CLIs, such as `OPENAI_BASE_URL`
 - anything that looks like a secret, such as `DATABASE_URL` with a password in it, or an API key.
 
-The checker is told the names of what was withheld, never the values. A claim that fails for want of one is `unproven`, with "not checked here: DATABASE_URL was withheld", and the verdict is not stored.
+The checker is told the names of what was withheld, never the values. When a proof shows a claim to be false, markscheme runs it again with made-up values for what was withheld. If the proof still shows the same fault, the claim is refuted. If something else happens, the claim is `unproven`, with "not checked here: DATABASE_URL was withheld", and the verdict is not stored. A made-up value is never the real one, and an address in it leads nowhere.
 
 To let checks use one, name it under `pass_env` in `config.yml`. **The checker is a model running commands, so its lab may then see the value**, and so may anything the repository's code sends it to. Use a test database, not a live one. Paid API keys such as `OPENAI_API_KEY` also need `allow_api_keys`.
 
-On the command line, the variables outrank the file.
+On the command line, these variables outrank the file.
 
 | Variable | What it does |
 |---|---|
@@ -133,6 +133,19 @@ On the command line, the variables outrank the file.
 | `MARKSCHEME_RUNS_TOKEN` | Bearer token for that server. The hook and the MCP server read this one too |
 | `MARKSCHEME_CLAUDE_BIN`, `MARKSCHEME_CODEX_BIN`, `MARKSCHEME_GEMINI_BIN`, `MARKSCHEME_ANTIGRAVITY_BIN` | Path to a CLI that is not on `PATH` |
 | `MARKSCHEME_CHECKING` | Set by markscheme for checker processes and replays. The hook does not check when it is set, and says so |
+
+### Python environments outside the repository
+
+A virtual environment inside the repository is copied. One outside it, such as Poetry's or conda's, is used where it is. When your project is installed there with `pip install -e`, Python would import your own files, not the copy's. So markscheme puts the copy's folders first on `PYTHONPATH`. It looks for such installs in the active environment, the first `python` on `PATH`, and the usual folders of Poetry, pipenv and conda. When it cannot make sure of a package, a warning names it.
+
+What remains:
+
+- A proof that sets its own `PYTHONPATH`, or runs `python -I` or `python -E`, can still import your own files.
+- A proof that installs packages changes the environment itself.
+- An environment kept anywhere else is not found unless it is active.
+- Compiled extensions are used as they were built. A change to their source is not seen.
+
+A virtual environment inside the repository has none of the first three.
 
 ### Any other CLI: the generic checker
 
@@ -309,12 +322,13 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 |---|---|
 | `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, `agy login`, or run `gemini` |
 | `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `allow_api_keys: true` in `config.yml` |
-| `reused the stored verdict` | Expected for unchanged work and unchanged project variables. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
+| `reused the stored verdict` | Expected for unchanged work, unchanged project variables and the same `node` and `python`. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
 | `started by a command from an older setup` | Run `setup <app> --write` again |
 | `git in the copy would still work on` ... | A git setting or link sends git out of the copy, so nothing was checked. Remove `core.worktree`, or an `include` that sets it, from the repository's config |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
-| `not checked here: NAME was withheld` | The proof needs a variable that looks like a secret. See [Your project's variables](#your-projects-variables) |
+| `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |
+| `installed outside the repository in a way that may still load its code` | Use a virtual environment inside the repository, such as `.venv`. See [Python environments](#python-environments-outside-the-repository) |
 | `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
 | `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |

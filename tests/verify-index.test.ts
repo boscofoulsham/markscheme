@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -353,6 +353,52 @@ describe("runDoneCheck", () => {
       expect((await runDoneCheck(input, options([real], { env }))).verdict).toBe("refuted");
     });
 
+    it("decides by what a withheld variable changes, not by its name", async () => {
+      const refutes = (command: string, quote = "", exit = 1) => ({ verdict: "refuted", reason: "ACME_API_KEY is not read", proofs: [{ command, exit_code: exit, output_contains: quote }] });
+      const run = (finding: object, extra: Record<string, string>) => runDoneCheck(input, options([saying(finding)], { env: { ...options([]).env, ACME_API_KEY: "sk-acme-0123456789abcdef", ...extra }, fresh: true }));
+      const node = (code: string) => `node -e '${code}'`;
+      const connects = 'if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set"); throw new Error("connect ENOTFOUND")';
+      // The proof reads the code: the variable is only named, so the claim is false.
+      for (const finding of [
+        refutes("grep -n ACME_API_KEY value.txt"),
+        refutes(node('console.log("warning: ACME_API_KEY is not set, live tests skipped, took " + process.hrtime.bigint() + "ms"); console.log("got 41, wanted 42"); process.exit(1)'), "got 41, wanted 42"),
+        // A warning that goes away with the variable leaves the same failure.
+        refutes(node('if (!process.env.ACME_API_KEY) console.log("warning: no ACME_API_KEY"); console.log("got 41, wanted 42"); process.exit(1)'), "got 41, wanted 42"),
+      ]) {
+        const result = await run(finding, {});
+        expect(result.claims[0], JSON.stringify(finding)).toMatchObject({ verdict: "refuted" });
+        expect(result.claims[0]).not.toHaveProperty("withheld");
+        expect(result.warnings.join(" ")).not.toContain("pass_env");
+      }
+      // The variable changes what happens: a different failure, or no failure, named or not.
+      const urls = { DATABASE_URL: url };
+      expect((await run(refutes(node(connects), "Error: "), urls)).claims[0]).toMatchObject({ verdict: "unproven", withheld: ["DATABASE_URL"] });
+      expect((await run({ ...refutes(node('if (new URL(process.env.DATABASE_URL ?? "x:/none").pathname !== "/shop") { console.log("no settings"); process.exit(1) }'), "no settings"), reason: "it fails" }, urls)).claims[0]).toMatchObject({ verdict: "unproven", withheld: ["DATABASE_URL"] });
+      const quiet = await run({ ...refutes(node('const e = process.env; if (!e["DATABASE" + "_URL"]) { console.log("no settings"); process.exit(1) }'), "no settings"), reason: "it fails" }, { ...urls, OTHER_SECRET: "abcdefgh12345678" });
+      // Nobody names it, so it is found by trying.
+      expect(quiet.claims[0]).toMatchObject({ verdict: "unproven", withheld: ["DATABASE_URL"] });
+      // One proof that does not depend on it is enough.
+      const both = await run({ verdict: "refuted", reason: "r", proofs: [refutes(node(connects), "Error: ").proofs[0], refutes("grep -x 42 value.txt").proofs[0]] }, urls);
+      expect(both.claims[0]).toMatchObject({ verdict: "refuted" });
+    }, 60_000);
+
+    it("never gives a proof the real value of what was withheld", async () => {
+      const print = 'node -e \'if (process.env.DATABASE_URL) console.log("is " + Buffer.from(process.env.DATABASE_URL).toString("hex")); console.log("no"); process.exit(1)\'';
+      const result = await runDoneCheck(input, options([saying({ verdict: "refuted", proofs: [{ command: print, exit_code: 1, output_contains: "no" }] })], { env: { ...options([]).env, DATABASE_URL: url } }));
+      expect(JSON.stringify(result)).not.toContain(Buffer.from("hunter2").toString("hex"));
+      const { standIn } = await import("../src/verify/environment.ts");
+      expect(standIn(url)).toBe("postgres://dummy:dummy@dummy.invalid/shop");
+      expect(standIn("https://hooks.example.com/services/T0/B0/s3cr3t?token=abc")).toBe("https://dummy.invalid/");
+      expect(standIn("sk-Acme_12")).toBe("xx-xxxx_00");
+    });
+
+    it("asks again when a proof that names a withheld variable fails for another reason", async () => {
+      const adapter = saying({ verdict: "refuted", proofs: [{ command: "grep -n ACME_API_KEY value.txt", exit_code: 0, output_contains: "" }] });
+      const result = await runDoneCheck(input, options([adapter], { env: { ...options([]).env, ACME_API_KEY: "sk-acme-0123456789abcdef" } }));
+      expect(result.claims[0]).not.toHaveProperty("withheld");
+      expect(adapter.requests).toHaveLength(2);
+    });
+
     it("does not let a checker refute a claim by taking a variable away", async () => {
       const env = { ...options([]).env, SHOP_MODE: "test" };
       const without = (command: string) => saying({ verdict: "refuted", proofs: [{ command, exit_code: 1, output_contains: "" }] });
@@ -404,6 +450,102 @@ describe("runDoneCheck", () => {
       await runDoneCheck(input, options([adapter], { env: { ...two, SHOP_MODE: "live" } }));
       expect(adapter.requests).toHaveLength(2);
     });
+  });
+
+  describe("python installed outside the repository", () => {
+    const python = (() => { try { return execFileSync("python3", ["-c", "import sys; print(sys.version_info[0:2] >= (3, 8))"], { encoding: "utf8" }).trim() === "True"; } catch { return false; } })();
+    const site = (venv: string) => join(venv, "lib", readdirSync(join(venv, "lib"))[0]!, "site-packages");
+    const venvAt = (): string => {
+      const venv = join(base, "venv");
+      execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
+      return venv;
+    };
+    /** Writes a database beside the package, as a real test did, and says where the code came from. */
+    const proof = { command: "python -c 'import acme, pathlib; p = pathlib.Path(acme.__file__).parent; (p / \"dev.db\").write_text(\"x\"); print(\"value\", acme.V)'", exit_code: 0, output_contains: "value 41" };
+    const check = (env: Record<string, string>) => {
+      const adapter = fake([{ ...ok, json: { ...answer, findings: [{ ...answer.findings[0], proofs: [proof] }] } } as AgentResult]);
+      return { adapter, run: runDoneCheck(input, options([adapter], { env: { ...options([]).env, ...env }, fresh: true })) };
+    };
+    const pack = (dir: string): void => {
+      mkdirSync(join(repo, dir, "acme"), { recursive: true });
+      writeFileSync(join(repo, dir, "acme", "__init__.py"), "V = 41\n");
+    };
+
+    it.skipIf(!python)("uses the copy's code, however the environment is found", async () => {
+      const venv = venvAt();
+      const from = { VIRTUAL_ENV: { VIRTUAL_ENV: venv, PATH: `${venv}/bin:${process.env.PATH}` }, PATH: { PATH: `${venv}/bin:${process.env.PATH}` }, CONDA_PREFIX: { CONDA_PREFIX: venv, PATH: `${venv}/bin:${process.env.PATH}` } };
+      const finder = (mapping: string) => `import sys\nfrom importlib.machinery import PathFinder\nfrom importlib.util import spec_from_file_location\nMAPPING: dict[str, str] = ${mapping}\nclass F:\n    @classmethod\n    def find_spec(cls, name, path=None, target=None):\n        if name in MAPPING:\n            return spec_from_file_location(name, MAPPING[name] + "/__init__.py")\ndef install():\n    sys.meta_path.append(F)\n`;
+      for (const layout of ["src", "."]) {
+        pack(layout);
+        if (layout === "src") writeFileSync(join(site(venv), "__editable__.acme-0.1.pth"), `${join(repo, "src")}\n`);
+        else {
+          rmSync(join(repo, "src"), { recursive: true });
+          writeFileSync(join(site(venv), "__editable__.acme-0.1.pth"), "import __editable___acme_0_1_finder; __editable___acme_0_1_finder.install()\n");
+          writeFileSync(join(site(venv), "__editable___acme_0_1_finder.py"), finder(`{'acme': '${join(repo, "acme")}'}`));
+        }
+        for (const [how, env] of Object.entries(from)) {
+          const { adapter, run } = check(env);
+          const result = await run;
+          expect(result.verdict, `${layout} ${how}`).toBe("verified");
+          expect(existsSync(join(repo, layout, "acme", "dev.db")), `${layout} ${how}`).toBe(false);
+          expect(result.warnings.join(" ")).not.toContain("installed outside");
+          expect(adapter.requests).toHaveLength(1);
+        }
+      }
+    }, 60_000);
+
+    it.skipIf(!python)("finds the environments of Poetry and others that are not active", async () => {
+      const venv = venvAt();
+      pack("src");
+      writeFileSync(join(site(venv), "acme.pth"), `${join(repo, "src")}\n`);
+      mkdirSync(join(base, ".cache", "pypoetry", "virtualenvs"), { recursive: true });
+      symlinkSync(venv, join(base, ".cache", "pypoetry", "virtualenvs", "acme-x-py3"));
+      const adapter = fake([{ ...ok, json: { ...answer, findings: [{ ...answer.findings[0], proofs: [{ ...proof, command: proof.command.replace("python", `${venv}/bin/python`) }] }] } } as AgentResult]);
+      expect((await runDoneCheck(input, options([adapter]))).verdict).toBe("verified");
+      expect(existsSync(join(repo, "src", "acme", "dev.db"))).toBe(false);
+    }, 60_000);
+
+    it.skipIf(!python)("says so when it cannot make sure of it", async () => {
+      const venv = venvAt();
+      const env = { VIRTUAL_ENV: venv, PATH: `${venv}/bin:${process.env.PATH}` };
+      pack("python");
+      writeFileSync(join(site(venv), "__editable___acme_0_1_finder.py"), `MAPPING = {'acme': '${join(repo, "python")}'}\n`);
+      expect((await check(env).run).warnings.join(" ")).toMatch(/acme.*installed outside the repository/);
+      rmSync(join(site(venv), "__editable___acme_0_1_finder.py"));
+      // Another project's install is nobody's business here.
+      writeFileSync(join(site(venv), "__editable__.other-0.1.pth"), "/elsewhere/src\n");
+      expect((await check(env).run).warnings.join(" ")).not.toContain("installed outside");
+      mkdirSync(join(site(venv), "acme-0.1.dist-info"));
+      writeFileSync(join(site(venv), "acme-0.1.dist-info", "direct_url.json"), JSON.stringify({ dir_info: { editable: true }, url: `file://${repo}` }));
+      expect((await check(env).run).warnings.join(" ")).toMatch(/acme.*installed outside the repository/);
+    }, 60_000);
+  });
+
+  it("checks again when node or python is another version", async () => {
+    const adapter = fake([ok]);
+    const versions = ["one", "two"].map((name) => {
+      const dir = join(base, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "python3"), `#!/bin/sh\necho ${name}\n`, { mode: 0o755 });
+      return dir;
+    });
+    const run = (dir: string, extra: Record<string, string> = {}) => runDoneCheck(input, options([adapter], { env: { HOME: base, PATH: `${dir}:${process.env.PATH}`, ...extra } }));
+    await run(versions[0]!);
+    // The same program by another way is the same version, as with fnm's folder for each terminal.
+    symlinkSync(versions[0]!, join(base, "link"));
+    expect((await run(join(base, "link"))).warnings.join(" ")).toContain("reused");
+    expect(adapter.requests).toHaveLength(1);
+    await run(versions[1]!);
+    expect(adapter.requests).toHaveLength(2);
+    // pyenv puts one script on PATH for every version, and a variable or a file chooses.
+    mkdirSync(join(base, ".pyenv", "shims"), { recursive: true });
+    writeFileSync(join(base, ".pyenv", "shims", "python3"), "#!/bin/sh\n", { mode: 0o755 });
+    const shims = join(base, ".pyenv", "shims");
+    await run(shims);
+    await run(shims, { PYENV_VERSION: "3.12.1" });
+    writeFileSync(join(base, ".pyenv", "version"), "3.11.2\n");
+    await run(shims);
+    expect(adapter.requests).toHaveLength(5);
   });
 
   it("tries the next checker once when one is skipped or errors", async () => {
