@@ -1,0 +1,96 @@
+// Contract B (the done check) and the pieces that make it up. Owner: lead.
+// The field names in HandbackInput, VerifyResult and ClaimResult are shared with commonplace, longrun and
+// home-base: extra fields may be added, but none may be renamed or removed.
+
+import type { AgentAdapter, Lab } from "../agents/types.ts";
+
+/** Same values as contract A. */
+export type Verdict = "verified" | "refuted" | "unproven" | "skipped";
+
+export interface ClaimInput {
+  text: string;
+  evidence?: string;
+}
+
+export interface CommandRun {
+  command: string;
+  /** What the agent says happened. Never trusted. */
+  result?: string;
+}
+
+/** A handback after normalising (contract B input, or a markscheme.handback/v1 record). */
+export interface HandbackInput {
+  task: string;
+  claims: ClaimInput[];
+  files_changed: string[];
+  commands_run: CommandRun[];
+  /** Used only to choose a checker from another lab. */
+  builder?: { agent?: string; model?: string; lab?: Lab };
+  run_id?: string;
+  id?: string;
+}
+
+/** A command the checker ran, which markscheme runs again itself in a fresh copy of the repo. */
+export interface Proof {
+  command: string;
+  /** Exit code the checker saw. */
+  exit_code: number;
+  /** A short piece of the output that decides the claim, exactly as printed. May be empty. */
+  output_contains: string;
+}
+
+export interface ReplayedProof extends Proof {
+  /** What markscheme saw when it ran the command itself. */
+  replay: "reproduced" | "different" | "timeout" | "not_run";
+  replay_exit_code?: number;
+  replay_output?: string;
+}
+
+/** What a checker says about one claim, before replay. */
+export interface CheckerFinding {
+  /** 0-based index into the claims it was given. */
+  claim: number;
+  verdict: "verified" | "refuted" | "unproven";
+  reason: string;
+  proofs: Proof[];
+}
+
+export interface ClaimResult {
+  text: string;
+  verdict: Verdict;
+  evidence: string;
+  checker: string;
+  proofs: ReplayedProof[];
+  /** True for the check that the task itself was done, which the handback did not state as a claim. */
+  implicit?: boolean;
+}
+
+export interface CheckerInfo {
+  id: string;
+  lab: Lab;
+  model: string | null;
+  independence: "other-lab" | "same-lab-fresh-session" | "self-reported" | "none";
+}
+
+export interface VerifyResult {
+  schema: "markscheme.verify/v1";
+  /** refuted when any claim is; else unproven when any is unproven or skipped; else verified. skipped: no check ran. */
+  verdict: Verdict;
+  claims: ClaimResult[];
+  summary: string;
+  checker: CheckerInfo;
+  usage: { ms: number; input_tokens: number; output_tokens: number };
+  /** Identifies the claims plus the exact repo state, so an unchanged handback is not checked (and paid for) twice. */
+  fingerprint: string;
+  warnings: string[];
+}
+
+export interface VerifyOptions {
+  repo: string;
+  checker: AgentAdapter;
+  model?: string;
+  effort?: string;
+  /** Whole check, checker and replays together. Default 10 minutes. */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
