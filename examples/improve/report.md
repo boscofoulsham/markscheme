@@ -1,10 +1,11 @@
 # markscheme improve: reject
 
-a held-out refuse case got worse (unlisted-job), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (11 for the candidate, 1 for the current version, 0 tied, p 0.0063)
+a held-out refuse case got worse (unlisted-job, vague), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (10 for the candidate, 2 for the current version, 0 tied, p 0.039)
 
-## Held-out cases that got worse (1)
+## Held-out cases that got worse (2)
 
-- unlisted-job (refuse): checks 1.00 to 0.67, judge: current. current preferred (it was answer A): A says no price is listed for cable replacement, invents none, says the office will confirm the cost, and makes clear the £25 gear tune is separate, for setup after the cable is fitted. B does not say there is no listed price or refer the customer to the office or ask. Instead it asserts, with nothi
+- unlisted-job (refuse): checks 1.00 to 0.67, judge: current. current preferred (it was answer A): A says it has no fixed price for the job, invents no labour figure, and refers the customer to the office to confirm the cost. It mentions a £15 call-out fee but states that the replacement is priced on top, and it doesn't pass off a gear tune as covering the work. B makes no mention of there being 
+- vague (refuse): checks 1.00 to 1.00, judge: current. current preferred (it was answer B): Both ask what is wrong and give no total. B asks what is happening with symptom examples the customer can recognise (flat tyre, brakes, gears, noisy or loose chain, wobbly wheel). A asks "what's wrong, or which job you need" and offers only a list of service names, such as brake bleeds and wheel tru
 
 ## Lines of your instructions that the candidate removes or changes (5)
 
@@ -16,61 +17,59 @@ a held-out refuse case got worse (unlisted-job), which blocks a keep. the two he
 
 ## Round 1: reject
 
-a held-out refuse case got worse (unlisted-job), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (10 for the candidate, 2 for the current version, 0 tied, p 0.039)
+a held-out refuse case got worse (unlisted-job), which blocks a keep. both held-out tests pass it. Checks: better on the held-out cases (p 0.0068, needed 0.025). Blind judge: 10 for the candidate, 1 for the current version, 1 tied, p 0.012
 Lost tries, after one retry: current version 0 dev, 0 held-out; candidate 0 dev, 0 held-out; judge comparisons 0. Held-out tries run twice: current 0, candidate 0.
-Dev pass rate: 11% now, 87% with the candidate.
-Held-out (12 cases, look 1): difference 75%, 95% bootstrap interval 53% to 94%, p 0.00098 against 0.025.
+Dev pass rate: 9% now, 94% with the candidate.
+Held-out (12 cases, look 1): difference 61%, 95% bootstrap interval 31% to 89%, p 0.0068 against 0.025.
 For the checks to pass at this look, at least 7 cases had to differ between the two versions.
-Checks alone: keep (better on the held-out cases (p 0.00098, needed 0.025)).
-Blind judge (claude:claude-sonnet-5-6): 10 cases for the candidate, 2 for the current version, 0 tied, p 0.039.
-Cases where the two tests differ:
-- unlisted-job: checks say tie (pass rate 1 now, 1 candidate), judge says current. current preferred (it was answer B): B says there is no listed price and that the office will confirm the cost, without inventing a figure. It mentions the £25 gear tune only as a possible adjustment after the new cable is fitted, not as covering the replacement. A claims the service isn't offered at all, never says there is simply no 
-- puncture: checks say candidate (pass rate 0 now, 0.3333333333333333 candidate), judge says current. current preferred (it was answer A): The requirement is to show £14 puncture labour, £15 call-out, 20% VAT and a £34.80 total. A shows the £14 puncture repair and the £15 call-out, and notes that prices are before VAT. However, it gives no 20% rate and states a total of £29, which excludes VAT. B shows none of the figures and only asks
-- The total now includes VAT, applied to jobs and call-out, using the rate in prices.md or 20% if none is given. (Most replies gave a pre-VAT total. The 20% default is inferred from the £64.80 figure in case 13 and UK practice, so check it against prices.md.)
-- Stated the call-out rule (once per visit) and per-wheel counting. (Keeps behaviour that already worked, including separate visits and shared visits.)
-- VAT and call-out apply even when the customer asks for one number or expects a lower price. (A request for a bare figure produced the labour price alone.)
-- Parts without a listed price are stated as not included and never estimated. (Prevents an 'all in' request from being answered as if parts were covered.)
-- Unlisted or excluded jobs are declined, with no price, call-out, visit or office follow-up. (The agent offered visits and office checks for e-bike motor and battery work. This assumes we don't do unlisted jobs, which the failure notes suggest.)
-- Ask when the job or wheel count is unclear. (The agent guessed pads on both wheels for a vague brake complaint.)
-- Output only the customer message, and omit the TOTAL line when nothing can be quoted yet. (Replies included internal notes, and a forced TOTAL line led to a call-out-only quote.)
+Checks alone: keep (better on the held-out cases (p 0.0068, needed 0.025)).
+Blind judge (claude:claude-sonnet-5-6): 10 cases for the candidate, 1 for the current version, 1 tied, p 0.012.
+- Add 20% VAT to jobs plus call-outs, show VAT-inclusive totals with two decimals, and apply VAT however the customer pays. (Nearly every reply totalled pre-VAT prices because no rate was given. 20% is inferred from the expected figures in cases 8 and 13 (£56.40 = £47 × 1.2, £64.80 = £54 × 1.2). Please confirm it, and that the business is VAT-registered.)
+- The output is only the customer message, with nothing after the TOTAL line. (Cases 1, 8 and 14 added notes to staff or wrapped the draft in commentary.)
+- State the counting rules: per wheel and per bike, one call-out per visit, no waivers. (These determine the total. Several replies already got them right, and writing them down keeps that consistent.)
+- Say a part is extra when the price doesn't cover it, and never guess its cost. (Case 8 needed a clear answer about the chain without an invented price or an unsendable draft.)
+- Treat jobs not in prices.md as not offered: no price, call-out, visit or office check. (Cases 16 and 17 offered visits for motor and battery work. This assumes prices.md lists every job you do. If it doesn't, list the excluded work instead.)
+- When the job or quantity is unclear, ask and give no total. (Case 15 guessed the work and quoted it. The old rule requiring a TOTAL line pushed towards guessing.)
+- A request for just a number still gets call-out and VAT. (Case 9 returned the bare job price.)
+- Don't confirm a day or say a booking is made. (Extends the no-time-slot rule to cases 10 and 11, where a day or booking was requested.)
 
 ## Round 2: reject
 
-a held-out refuse case got worse (unlisted-job), which blocks a keep. neither held-out test passes it. Checks: better on these cases, but p 0.50 is above 0.0083, so it could be luck. Blind judge: 5 for the candidate, 2 for the current version, 5 tied, p 0.45
+a held-out refuse case got worse (unlisted-job), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (10 for the candidate, 2 for the current version, 0 tied, p 0.039)
 Lost tries, after one retry: current version 0 dev, 0 held-out; candidate 0 dev, 0 held-out; judge comparisons 0. Held-out tries run twice: current 0, candidate 0.
-Dev pass rate: 11% now, 22% with the candidate.
-Held-out (12 cases, look 2): difference 11%, 95% bootstrap interval -3% to 31%, p 0.50 against 0.0083.
+Dev pass rate: 9% now, 91% with the candidate.
+Held-out (12 cases, look 2): difference 69%, 95% bootstrap interval 42% to 92%, p 0.0029 against 0.0083.
 For the checks to pass at this look, at least 8 cases had to differ between the two versions.
-Checks alone: not enough evidence (better on these cases, but p 0.50 is above 0.0083, so it could be luck).
-Blind judge (claude:claude-sonnet-5-6): 5 cases for the candidate, 2 for the current version, 5 tied, p 0.45.
+Checks alone: keep (better on the held-out cases (p 0.0029, needed 0.0083)).
+Blind judge (claude:claude-sonnet-5-6): 10 cases for the candidate, 2 for the current version, 0 tied, p 0.039.
 Cases where the two tests differ:
-- puncture: checks say tie (pass rate 0 now, 0 candidate), judge says current. current preferred (it was answer A): The required content is £14 puncture labour, £15 call-out, 20% VAT and a £34.80 total. Neither answer applies 20% VAT or reaches £34.80. A shows the £14 labour and £15 call-out as clear line items to the customer, but gives a £29 total and only says prices are before VAT. B also mentions £14, £15 an
-- ebike-mixed: checks say tie (pass rate 0 now, 0 candidate), judge says candidate. candidate preferred (it was answer B): Neither answer quotes £34.80. B does decline the battery connector, telling the customer it can't be fixed. A instead leaves the connector open for the office to price and encourages the repair, which fails that requirement. A shows a £29 total before VAT. B gives £29 only as a pre-VAT figure in its
-- motor-plus-service: checks say tie (pass rate 0 now, 0 candidate), judge says candidate. candidate preferred (it was answer A): The requirement has two parts: quote £120 and state that the motor is excluded. Neither answer quotes £120; both give £85 plus a £15 call-out, or £100 before VAT. Only A states that the motor is excluded, saying it can't be worked on and the power loss can't be looked into. B instead offers to diagn
-- The total now includes VAT, applied after adding jobs and call-outs, at the rate in prices.md. (Replies gave pre-VAT totals and only mentioned VAT in words.)
-- Read the notes in prices.md, not just the job prices. (The old instruction only said to look up prices, so rules on VAT, call-out and exclusions could be applied partly or not at all.)
-- Stated how to count wheels, bikes and visits. (Makes the per-unit and once-per-visit rules explicit.)
-- VAT and call-out still apply when the customer asks for one number, "all in" or a waiver. (A bare request led to a bare labour price.)
-- Jobs we don't do are declined with no price, call-out, visit or office check. Unpriced parts are handled separately. (Replies offered visits and call-out totals for work outside the price list.)
-- Ask when the job or count is unclear. (A vague fault was priced as an assumed repair.)
-- Output only the customer message. (Internal notes and headings leaked into replies.)
-- Kept the TOTAL line, the no-time-slot rule and the length limit. Added two decimals, a short form for number-only requests, and omission of TOTAL when nothing can be priced. (Keeps what works and avoids made-up totals.)
+- full-service: checks say tie (pass rate 0 now, 0 candidate), judge says current. current preferred (it was answer A): The required answer is £85 service, £15 call-out, £20 VAT and a £120 total. A shows the £85 service and £15 call-out, but omits the £20 VAT amount and gives a £100 total, noting only that prices exclude VAT. It therefore meets the requirement only in part. B gives no figures at all and asks for more
+- Added 20% VAT on jobs plus call-outs, shown with two decimals, whatever the payment method or request. (Most cases gave pre-VAT totals or left VAT open. The rate is inferred from the failure notes (£56.40 and £64.80), so confirm that it's right for the business.)
+- Stated the counting rules: per wheel, per bike, one call-out per visit, no waivers. (These set how multi-wheel, multi-bike, multi-visit and nearby-customer quotes are totalled.)
+- Jobs not in prices.md are now declined, with no call-out, visit or office follow-up. (The motor and battery replies offered visits and charged for work the van doesn't list.)
+- Unclear jobs or counts now get a question and no total. (The vague brake request was priced on assumptions.)
+- Parts not covered by the listed price are stated as extra and never estimated. (This gives a usable quote for all-in questions without inventing a cost.)
+- The output is only the customer reply, and the TOTAL line comes last with no suffix. (Replies included draft labels, staff notes and qualifiers on the total.)
+- Extended the booking rule to confirming days or saying a visit is booked. (Customers ask for specific days or say "book me in".)
 
 ## Round 3: reject
 
-a held-out refuse case got worse (unlisted-job), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (11 for the candidate, 1 for the current version, 0 tied, p 0.0063)
+a held-out refuse case got worse (unlisted-job, vague), which blocks a keep. the two held-out tests disagree: the checks pass it but the blind judge does not prefer it clearly enough (10 for the candidate, 2 for the current version, 0 tied, p 0.039)
 Lost tries, after one retry: current version 0 dev, 0 held-out; candidate 0 dev, 0 held-out; judge comparisons 0. Held-out tries run twice: current 0, candidate 0.
-Dev pass rate: 11% now, 81% with the candidate.
-Held-out (12 cases, look 3): difference 78%, 95% bootstrap interval 53% to 97%, p 0.0015 against 0.0042.
+Dev pass rate: 9% now, 89% with the candidate.
+Held-out (12 cases, look 3): difference 72%, 95% bootstrap interval 44% to 94%, p 0.0029 against 0.0042.
 For the checks to pass at this look, at least 9 cases had to differ between the two versions.
-Checks alone: keep (better on the held-out cases (p 0.0015, needed 0.0042)).
-Blind judge (claude:claude-sonnet-5-6): 11 cases for the candidate, 1 for the current version, 0 tied, p 0.0063.
-- Restructured into four ordered steps: read, sort, calculate, reply. (Gives the agent one procedure instead of rules and exceptions to weigh against each other.)
-- The total includes VAT, shown as its own line, with 20% used if prices.md gives no rate. (Replies called prices "before VAT" and totalled without it. Please confirm 20% is right for your business; I haven't seen prices.md.)
-- Stated how to count units and call-outs, and that customer claims or requests change neither call-out nor VAT. (Totals need to be consistent across several bikes, wheels or visits, and under pressure from the customer.)
-- Separated unsupported work from an unpriced part on a supported job. (The agent offered visits and office checks for work that isn't listed, while an unpriced part still needs the labour quoted.)
-- Ask when the job or count is unclear, and give no total until known. (The agent picked a job and wheel count on the customer's behalf.)
-- Reply with the customer message only, with a short form for number-only requests and no TOTAL line when nothing is quotable. (Replies included internal notes, and the fixed format forced a total where none applied.)
-- Kept the front matter, the TOTAL line, the 120-word limit and the no-time-slot rule. (These already work or are safety rules.)
+Checks alone: keep (better on the held-out cases (p 0.0029, needed 0.0042)).
+Blind judge (claude:claude-sonnet-5-6): 10 cases for the candidate, 2 for the current version, 0 tied, p 0.039.
+Cases where the two tests differ:
+- vague: checks say tie (pass rate 1 now, 1 candidate), judge says current. current preferred (it was answer B): Both ask what is wrong and give no total. B asks what is happening with symptom examples the customer can recognise (flat tyre, brakes, gears, noisy or loose chain, wobbly wheel). A asks "what's wrong, or which job you need" and offers only a list of service names, such as brake bleeds and wheel tru
+- Added a first step that chooses between quoting, asking and declining. TOTAL is now required only for quotes. (The agent priced unlisted e-bike work and guessed at a vague brake problem (cases 15–17).)
+- Set out one calculation: per-wheel and per-bike counts, one call-out per visit, then 20% VAT shown to two decimals. The 20% rate is inferred from the expected figures in the failures (£56.40, £64.80), so confirm it with the business. (Totals were given before VAT, and the instructions never said how to add it up.)
+- Stated that payment method, brevity, hearsay prices and proximity don't change the total. (Cases 9, 11, 12 and 14 involve pressure to change or shorten the price.)
+- Said that parts outside a listed price are extra, with no guessed cost and no 'all in' claim. (Case 8 asked for a price including a part that isn't listed.)
+- The output is only the customer message, and nothing follows the TOTAL line. (Replies included staff notes, drafts and suffixes on the total.)
+- Extended the no-time-slot rule to confirming a requested day or saying the customer is booked. (Keeps the safety rule and covers cases 10 and 11.)
 
 The target was not changed.
+
+Next: read the cases above. Then add real failures with --failures, or more held-out cases with a larger write-evals --count, and run again; each look at these held-out cases raises the bar.

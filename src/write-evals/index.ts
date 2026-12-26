@@ -1,8 +1,7 @@
 // `markscheme write-evals`: an agent studies the target and writes cases; markscheme validates them, tries each
 // on good and broken versions, and splits off a held-out set.
 
-import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -10,10 +9,10 @@ import { UsageError } from "../errors.ts";
 import { casesNeeded, thresholdFor } from "../improve/gate.ts";
 import { secretValues } from "../secrets.ts";
 import type { CliIo } from "../types.ts";
-import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps } from "./agent.ts";
+import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps, tempDir } from "./agent.ts";
 import { MAX_CASES, PATTERN_RULES, sensitive, STUDY_SCHEMA, validateCases, type Case, type Refused, type Rejected } from "./cases.ts";
 import { discriminate, type Discrimination } from "./discriminate.ts";
-import { CASES_FILE, CASES_SCHEMA, checkOutFiles, DEV_FILE, EVAL_FILES, FLAGGED_FILE, HELDOUT_FILE, HELDOUT_WARNING, MANIFEST_FILE, MANIFEST_SCHEMA, oursInEvals, renderSidecar, renderSuite, shellQuote, SIDECAR_FILE, splitCases, SUITE_MARKER, writeAtomic } from "./suite.ts";
+import { CASES_FILE, CASES_SCHEMA, checkOutFiles, DEV_FILE, EVAL_FILES, FLAGGED_FILE, HELDOUT_FILE, HELDOUT_WARNING, MANIFEST_FILE, MANIFEST_SCHEMA, oursInEvals, renderSidecar, renderSuite, shellQuote, SIDECAR_FILE, splitCases, SUITE_MARKER, writeAtomic, countAdvice, countFor } from "./suite.ts";
 import { copyTarget, hidden, loadTarget, sha256, type Target } from "./target.ts";
 
 export const WRITE_EVALS_HELP = `markscheme write-evals --target <repo folder | skill folder | file> [--goal "..."] --out <dir>
@@ -179,7 +178,8 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
       say(`going on from ${saved.cases.length} saved cases`);
     } else {
       say(`studying ${target ? target.path : "the goal"} with ${agentName(writer)}`);
-      const copy = mkdtempSync(join(tmpdir(), "markscheme-study-"));
+      const temp = tempDir("markscheme-study-");
+      const copy = temp.path;
       const prompt = studyPrompt(target, goal, count);
       try {
         if (target) copyTarget(target, copy, exclude);
@@ -219,7 +219,7 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
         };
         goalSaved = goal === undefined ? null : await clean(goal);
       } finally {
-        rmSync(copy, { recursive: true, force: true });
+        temp.remove();
       }
       mkdirSync(out, { recursive: true });
       writeAtomic(join(out, CASES_FILE), `${JSON.stringify(saved, null, 2)}\n`);
@@ -311,7 +311,7 @@ export async function cmdWriteEvals(args: string[], io: CliIo, deps: AgentDeps =
       if (!target) io.stdout("with no target there are no instructions to remove: only the lazy answer was tried as a broken version\n");
       const needed = casesNeeded(thresholdFor(0.05, 1));
       const room = target ? manifest.counts.heldoutWeaknesses : heldout.length;
-      if (room < needed) io.stdout(`improve needs at least ${needed} held-out cases that the target fails, and there are ${room}: ${target && manifest.counts.weaknesses === 0 ? "it fails none of these, so there may be nothing to improve" : "use a larger --count"}\n`);
+      if (room < needed) io.stdout(`improve needs at least ${needed} held-out cases that the target fails, and there are ${room}: ${target && manifest.counts.weaknesses === 0 ? "it fails none of these, so there may be nothing to improve" : countAdvice(countFor(needed, manifest.counts.heldoutWeaknesses || (target ? manifest.counts.weaknesses * holdout : room), count))}\n`);
       io.stdout(`WARNING: ${HELDOUT_FILE} must not be shown to an agent that edits the target.\n`);
     }
     return 0;

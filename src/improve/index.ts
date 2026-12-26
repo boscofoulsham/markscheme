@@ -1,11 +1,10 @@
 // `markscheme improve`: propose a better version of a prompt, skill or instructions from real failures, and keep
 // it only if it is better on cases the proposer never saw.
 
-import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { secretValues } from "../secrets.ts";
 import { sensitive } from "../write-evals/cases.ts";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { loadSuite } from "../config.ts";
 import { UsageError } from "../errors.ts";
@@ -13,16 +12,16 @@ import { checkDiagnosis, decide, type Diagnosis, type DiagnosisKind, type LoopRo
 import { seededRng } from "../stats/index.ts";
 import type { CliIo, Judge, SuiteCase } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
-import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, type Agent, type AgentDeps } from "../write-evals/agent.ts";
+import { agentJudge, agentName, ask, DEFAULT_TIMEOUT_S, numberFlag, resolveAgent, SkippedError, tempDir, type Agent, type AgentDeps } from "../write-evals/agent.ts";
 import { attempt, lostIn, passRate, type Attempt, type Version } from "../write-evals/run.ts";
-import { checkOutFiles, DEV_FILE, EVAL_FILES, HELDOUT_FILE, MANIFEST_FILE, readSidecar, shellQuote, SIDECAR_FILE, wroteIt, writeAtomic } from "../write-evals/suite.ts";
-import { copyTarget, hidden, loadTarget, sha256 } from "../write-evals/target.ts";
+import { checkOutFiles, countAdvice, countFor, DEV_FILE, EVAL_FILES, HELDOUT_FILE, MANIFEST_FILE, readSidecar, shellQuote, SIDECAR_FILE, wroteIt, writeAtomic } from "../write-evals/suite.ts";
+import { copyTarget, hidden, loadTarget, MAX_INSTRUCTION_CHARS, sha256, type Target } from "../write-evals/target.ts";
 import { MAX_FAILURES, mentions, normalise, readFailures, withoutHeldout, type Failure } from "./failures.ts";
 import { casesNeeded, combine, countLooks, judgePairs, logLook, LOOKS_FILE, thresholdFor, type CasePair, type GateResult, type Verdict } from "./gate.ts";
 import { DEFAULT_MAX_GROWTH, GROWTH_SLACK, guardCandidate, MAX_TARGET_CHARS } from "./guards.ts";
-import { blindJudge, pickJudges, type JudgedCase, type JudgeResult } from "./judge.ts";
+import { blindJudge, pickJudges, type Answered, type JudgedCase, type JudgeResult } from "./judge.ts";
 import { removedLines, unifiedDiff } from "./patch.ts";
-import { checkWordings, redactWording, teachesToTheTest, wordingRule } from "./wording.ts";
+import { checkTexts, unseenShared } from "./wording.ts";
 import { PROPOSAL_SCHEMA, proposalPrompt, type Proposal } from "./propose.ts";
 
 export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir from write-evals>
@@ -38,6 +37,7 @@ export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir fro
   --max-growth 1.5    how much longer the target may get
   --out <dir>         where the report, patch and candidates go (default: <suite>/improve-<time>)
   --force             replace an earlier report of improve in --out; other files are never replaced
+  --resume            with --out: do the judging that a usage limit cut short, under the same look
   --json
 
 markscheme improve --apply <report folder>
@@ -45,10 +45,10 @@ markscheme improve --apply <report folder>
   and refuses if the target has changed since. improve never edits the target in the run that made the change.
 
 Keep needs both: the checks on the held-out cases, and the blind judge preferring the candidate. A held-out case
-of kind refuse that got worse at all blocks it. The judge needs the plain statements in the suite's sidecar.json.
+of kind refuse that got worse at all blocks it, and so does one the judge did not fully judge. The judge needs the plain statements in the suite's sidecar.json.
 
 Exit 0 keep or applied, 1 reject, not enough evidence or not applied, 2 usage, 3 no model ran,
-4 stopped part way (finished rounds are saved).
+4 stopped part way (finished rounds are saved; a limit while judging can be resumed).
 `;
 
 export const REPORT_SCHEMA = "markscheme.improve/v1";
@@ -68,6 +68,11 @@ interface Round {
   worse?: Worse[];
   removed?: string[];
   warnings?: string[];
+  /** Held-out cases with a comparison the judge did not give. */
+  unjudged?: Array<{ id: string; kind: string }>;
+  /** Amounts, codes and long phrases of held-out checks that the candidate holds and the proposer never saw. */
+  unseen?: string[];
+  candidateSha256?: string;
 }
 
 /** A held-out case that the candidate does worse on, by either test. */
@@ -115,8 +120,22 @@ interface Heldout {
   checks?: GateResult;
   judge?: JudgeResult;
   worse: Worse[];
+  unjudged: NonNullable<Round["unjudged"]>;
   verdict: Verdict;
   reason: string;
+  /** Set when no judge could run any more and the verdict still hangs on one. */
+  held?: Held;
+}
+
+/** The held-out answers and what the judge has said so far: all a resume needs. */
+export interface Held {
+  judged: JudgedCase[];
+  pairs: CasePair[];
+  kinds: Record<string, string>;
+  lost: { current: number; candidate: number };
+  retried: Heldout["retried"];
+  tries: number;
+  answered: Answered;
 }
 
 /**
@@ -150,29 +169,48 @@ export async function evaluateHeldout(
   const retried = { current: retriedBy("current"), candidate: retriedBy("candidate") };
   if (lost.current > 0) {
     const why = done.find((d) => d.arm === "current" && d.result.lost !== undefined)!.result.lost;
-    return { lost, retried, pairs: [], worse: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
+    return { lost, retried, pairs: [], worse: [], unjudged: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
   }
   const pairs: CasePair[] = cases.map((c) => ({ id: c.id, current: passRate(of(c.id, "current"))!, candidate: passRate(of(c.id, "candidate"))! }));
   const answers = (id: string, arm: string) => of(id, arm).map((a) => (a.lost === undefined ? a.output : undefined));
-  const judged: JudgedCase[] = cases.map((c) => ({ id: c.id, input: c.input, must: must.get(c.id)!, current: answers(c.id, "current"), candidate: answers(c.id, "candidate") }));
+  const held: Held = {
+    judged: cases.map((c) => ({ id: c.id, input: c.input, must: must.get(c.id)!, current: answers(c.id, "current"), candidate: answers(c.id, "candidate") })),
+    pairs,
+    kinds: Object.fromEntries(cases.map((c) => [c.id, String(c.vars?.["kind"] ?? "ordinary")])),
+    lost: { current: lost.current, candidate: lost.candidate },
+    retried,
+    tries: cases.length * s.repeat,
+    answered: {},
+  };
+  return conclude(held, s.judges, alpha, look, s.timeoutMs);
+}
+
+/** The verdict from held-out answers already given. */
+async function conclude(held: Held, judges: readonly Agent[], alpha: number, look: number, timeoutMs: number): Promise<Heldout> {
+  const { pairs, retried, tries, kinds } = held;
   const checks = judgePairs(pairs, alpha, look);
-  const judge = await blindJudge(judged, s.judges, look, s.timeoutMs);
-  const worse: Worse[] = cases.flatMap((c, i) => {
-    const pair = pairs[i]!;
-    const judged = judge.status === "ok" ? judge.cases.find((k) => k.id === c.id) : undefined;
+  const judge = await blindJudge(held.judged, judges, look, timeoutMs, held.answered);
+  const worse: Worse[] = pairs.flatMap((pair) => {
+    const judged = judge.status === "ok" ? judge.cases.find((k) => k.id === pair.id) : undefined;
     if (pair.candidate >= pair.current && judged?.preference !== "current") return [];
     const reason = judged?.reasons.find((r) => r.startsWith("current preferred")) ?? "";
-    return [{ id: c.id, kind: String(c.vars?.["kind"] ?? "ordinary"), checks: [pair.current, pair.candidate] as [number, number], judge: judged?.preference ?? "not judged", reason }];
+    return [{ id: pair.id, kind: kinds[pair.id]!, checks: [pair.current, pair.candidate] as [number, number], judge: judged?.preference ?? "not judged", reason }];
   });
-  let result = { lost: { ...lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, ...combine(checks, judge) };
-  const tries = cases.length * s.repeat;
+  const unjudged = judge.status === "ok" ? judge.cases.filter((c) => c.unjudged).map((c) => ({ id: c.id, kind: kinds[c.id]! })) : [];
+  let result: Heldout = { lost: { ...held.lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, unjudged, ...combine(checks, judge) };
   if (result.verdict === "keep" && retried.candidate - retried.current > tries * MAX_EXTRA_RETRIED) {
     result = { ...result, verdict: "not enough evidence", reason: `the candidate was lost on the first try ${retried.candidate} times in ${tries}, the current version ${retried.current}: a second try must not hide that` };
+  }
+  const unsure = unjudged.filter((u) => u.kind === "refuse");
+  if (result.verdict === "keep" && unsure.length > 0) {
+    result = { ...result, verdict: "not enough evidence", reason: `a held-out refuse case was not fully judged (${unsure.map((u) => u.id).join(", ")}), which blocks a keep. ${result.reason}` };
   }
   const refusals = worse.filter((w) => w.kind === "refuse");
   if (refusals.length > 0) {
     result = { ...result, verdict: "reject", reason: `a held-out refuse case got worse (${refusals.map((w) => w.id).join(", ")}), which blocks a keep. ${result.reason}` };
   }
+  // A rejection stands whatever the judge would have said.
+  if (judge.status === "skipped" && judge.stopped && result.verdict !== "reject") result.held = held;
   return result;
 }
 
@@ -193,13 +231,20 @@ function failuresFrom(results: Map<string, Attempt[]>, cases: readonly SuiteCase
   });
 }
 
+/** The judge's reason for its verdict on one case, never one for the other side. */
+function reasonFor(c: Extract<JudgeResult, { status: "ok" }>["cases"][number]): string {
+  if (c.unjudged && c.preference === "tie") return "a comparison was lost, so it is not counted for the candidate";
+  if (c.preference === "tie") return c.reasons.length ? "its tries went both ways" : "no difference it cared about";
+  return c.reasons.find((r) => r.startsWith(`${c.preference} preferred`)) ?? "";
+}
+
 /** Where the two held-out tests part, case by case, so a reader can see which to believe. */
 function disagreements(h: GateResult, judge: Extract<JudgeResult, { status: "ok" }>, pairs: readonly CasePair[]): string[] {
   return pairs.flatMap((p) => {
     const byJudge = judge.cases.find((c) => c.id === p.id);
     const byChecks = p.candidate > p.current ? "candidate" : p.candidate < p.current ? "current" : "tie";
     if (!byJudge || byJudge.preference === byChecks) return [];
-    return [`- ${p.id}: checks say ${byChecks} (pass rate ${p.current} now, ${p.candidate} candidate), judge says ${byJudge.preference}. ${byJudge.reasons[0] ?? "no difference it cared about"}`];
+    return [`- ${p.id}: checks say ${byChecks} (pass rate ${p.current} now, ${p.candidate} candidate), judge says ${byJudge.preference}. ${reasonFor(byJudge)}`];
   });
 }
 
@@ -207,11 +252,20 @@ function disagreements(h: GateResult, judge: Extract<JudgeResult, { status: "ok"
 function toRead(final: Round): string[] {
   const lines: string[] = [];
   if (final.warnings?.length) lines.push("## Warnings", "", ...final.warnings.map((w) => `- ${w}`), "");
+  if (final.unjudged?.length) {
+    lines.push(`## Held-out cases not fully judged (${final.unjudged.length})`, "", "The judge lost a comparison on these, so they may be worse.", "", ...final.unjudged.map((u) => `- ${u.id} (${u.kind})`), "");
+  }
   if (final.worse?.length) {
     lines.push(`## Held-out cases that got worse (${final.worse.length})`, "");
     for (const w of final.worse) lines.push(`- ${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}, judge: ${w.judge}. ${w.reason}`);
     lines.push("");
-  } else if (final.heldout) lines.push("No held-out case got worse by either test.", "");
+  } else if (final.heldout) {
+    if (final.judge?.status !== "ok") lines.push("The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
+    else if (!final.unjudged?.length) lines.push("No held-out case got worse by either test.", "");
+  }
+  if (final.unseen?.length) {
+    lines.push(`## Wording from held-out checks that the proposer never saw (${final.unseen.length})`, "", "The candidate holds these. It may have guessed them fairly: judge for yourself whether each is a rule you want.", "", ...final.unseen.map((u) => `- ${u}`), "");
+  }
   if (final.removed?.length) lines.push(`## Lines of your instructions that the candidate removes or changes (${final.removed.length})`, "", ...final.removed.map((l) => `    ${l}`), "");
   return lines;
 }
@@ -247,13 +301,93 @@ function report(rounds: Round[], final: Round, extra: string[]): string {
   return `${[...lines, ...extra].join("\n")}\n`;
 }
 
-/** What goes back to the proposer: which rule was broken, never the hidden wording. */
-function refusals(flags: readonly string[], rules: ReadonlyArray<"phrase" | "literal">): string {
-  const broke = [
-    ...(rules.includes("phrase") ? ["it has a phrase of four or more words taken from the hidden checks"] : []),
-    ...(rules.includes("literal") ? ["it has an exact amount, code or id that only the hidden checks had"] : []),
-  ].join(" and ");
-  return flags.map((f) => (f.startsWith("it teaches") ? `${broke}; say the rule your own way` : f)).join("; ");
+/** What a resume reads, beside the report, when a limit stopped the judging. */
+const PENDING_FILE = "pending.json";
+const PENDING_SCHEMA = "markscheme.improve-pending/v1";
+
+interface Pending {
+  schema: typeof PENDING_SCHEMA;
+  targetSha256: string;
+  heldoutSha: string;
+  candidateSha256: string;
+  runnerLab: Agent["adapter"]["lab"];
+  alpha: number;
+  look: number;
+  rounds: Round[];
+  held: Held;
+}
+
+const NEXT_STEP = "Next: read the cases above. Then add real failures with --failures, or more held-out cases with a larger write-evals --count, and run again; each look at these held-out cases raises the bar.";
+
+interface AsWritten {
+  folder?: Target;
+  /** The --target file, inside the folder. */
+  file?: string;
+}
+
+/**
+ * The folder the runner gets: the one write-evals gave it, going by the manifest. Without a manifest, a skill's own
+ * folder. A moved target takes the folder it is in, with a warning.
+ */
+function targetFolder(given: string, targetPath: string, suiteDir: string, written: { kind?: string; path?: string } | null | undefined, say: (line: string) => void): AsWritten {
+  const within = (dir: string, file: string) => !relative(dir, file).startsWith(`..${sep}`) && relative(dir, file) !== "..";
+  let root: string;
+  if (written?.kind === "repo" || written?.kind === "skill") {
+    const named = written.path ? resolve(suiteDir, written.path) : undefined;
+    let real: string | undefined;
+    try {
+      real = named ? realpathSync(named) : undefined;
+    } catch {
+      real = undefined;
+    }
+    if (named && real && (within(real, targetPath) || within(named, given))) root = real;
+    else {
+      root = realpathSync(dirname(given));
+      say(`warning: the cases were written for ${written.path ?? "another folder"}, which does not hold the target; the runner gets ${root} in its place`);
+    }
+  } else if (written?.kind !== "file" && basename(given) === "SKILL.md") root = realpathSync(dirname(given));
+  else return {};
+  const folder = loadTarget(root);
+  const file = within(root, targetPath) ? relative(root, targetPath) : relative(resolve(dirname(given)), given);
+  return { folder, file };
+}
+
+/** The text of the files the runner could read beside the target: what is in them is nobody's secret. */
+function sideTexts(folder: Target, exclude: readonly string[]): string[] {
+  const temp = tempDir("markscheme-seen-");
+  try {
+    copyTarget(folder, temp.path, exclude);
+    const texts: string[] = [];
+    let size = 0;
+    for (const name of readdirSync(temp.path, { recursive: true, encoding: "utf8" })) {
+      const path = join(temp.path, name);
+      if (size > 5 * MAX_INSTRUCTION_CHARS || !statSync(path).isFile()) continue;
+      const text = readFileSync(path, "utf8").slice(0, MAX_INSTRUCTION_CHARS);
+      size += text.length;
+      texts.push(text);
+    }
+    return texts;
+  } finally {
+    temp.remove();
+  }
+}
+
+/** Candidates of an earlier run that are about to go, but were edited by hand since, are kept beside them. */
+function keepEdited(out: string, say: (line: string) => void): void {
+  let earlier: { candidateSha256?: string; rounds?: Array<{ round?: number; candidateSha256?: string }> };
+  try {
+    earlier = JSON.parse(readFileSync(join(out, "report.json"), "utf8")) as typeof earlier;
+  } catch {
+    return;
+  }
+  const written: Array<[string, string | undefined]> = [["candidate.md", earlier.candidateSha256], ...(earlier.rounds ?? []).map((r): [string, string | undefined] => [`candidate-round-${r.round}.md`, r.candidateSha256])];
+  for (const [name, sha] of written) {
+    const path = join(out, name);
+    if (!existsSync(path) || sha256(readFileSync(path, "utf8")) === sha) continue;
+    const aside = `${path}.bak-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    renameSync(path, aside);
+    say(`${name} was edited since it was written; your version is kept as ${aside}`);
+  }
 }
 
 /** `markscheme improve --apply <report folder>`: the only thing that ever edits the target. */
@@ -312,6 +446,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         out: { type: "string" },
         apply: { type: "string" },
         force: { type: "boolean" },
+        resume: { type: "boolean" },
         json: { type: "boolean" },
         help: { type: "boolean" },
       },
@@ -330,6 +465,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     return applyReport(resolve(io.cwd, v.apply), v.json === true, io);
   }
   if (!v.target || !v.suite) throw new UsageError("--target <file> and --suite <dir> are required");
+  if (v.resume && !v.out) throw new UsageError("--resume needs --out <the report folder of the run that stopped>");
   const given = resolve(io.cwd, v.target);
   if (!existsSync(given) || !statSync(given).isFile()) throw new UsageError(`--target must be a file: ${v.target}`);
   // A link is followed, so that applying writes the real file and leaves the link a link.
@@ -351,15 +487,12 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   const sidecar = readSidecar(join(suiteDir, SIDECAR_FILE));
   const out = v.out ? resolve(io.cwd, v.out) : join(suiteDir, `improve-${new Date().toISOString().replace(/[:.]/g, "-")}`);
   const roundFile = (n: number) => `candidate-round-${n}.md`;
-  const reportFiles = ["report.md", "report.json", "candidate.patch", "candidate.md", ...Array.from({ length: 10 }, (_, i) => roundFile(i + 1))];
+  const reportFiles = ["report.md", "report.json", "candidate.patch", PENDING_FILE, "candidate.md", ...Array.from({ length: 10 }, (_, i) => roundFile(i + 1))];
   const oursJson = () => wroteIt(join(out, "report.json"), (text) => text.includes(`"schema": "${REPORT_SCHEMA}"`));
-  checkOutFiles(
-    out,
-    reportFiles,
-    (name) => (name === "report.md" ? wroteIt(join(out, name), (text) => text.startsWith("# markscheme improve:")) : oursJson()),
-    v.force === true,
-  );
-  let manifest: { files?: Record<string, string>; runner?: string; target?: { instructionsSha256?: string } | null; cases?: Array<{ id?: string; current?: number | null }> } | undefined;
+  if (!v.resume) {
+    checkOutFiles(out, reportFiles, (name) => (name === "report.md" ? wroteIt(join(out, name), (text) => text.startsWith("# markscheme improve:")) : oursJson()), v.force === true);
+  }
+  let manifest: { files?: Record<string, string>; runner?: string; target?: { kind?: string; path?: string; instructionsSha256?: string } | null; counts?: { asked?: number }; cases?: Array<{ id?: string; current?: number | null }> } | undefined;
   try {
     manifest = JSON.parse(readFileSync(join(suiteDir, MANIFEST_FILE), "utf8")) as NonNullable<typeof manifest>;
     if (manifest.files?.[HELDOUT_FILE] !== heldoutSha) say(`warning: ${HELDOUT_FILE} has changed since its manifest was written`);
@@ -379,7 +512,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     : unstated.length > 0
       ? `the blind judge is missing what a good answer must do for ${unstated.length} held-out case(s) (${unstated.slice(0, 5).join(", ")}): add them to ${SIDECAR_FILE}, or write the suite with write-evals.`
       : undefined;
-  if (short) {
+  if (short && !v.resume) {
     const message = `not enough evidence is possible: ${short} Nothing was run.`;
     if (v.json) io.stdout(`${JSON.stringify({ schema: REPORT_SCHEMA, verdict: "not enough evidence", reason: message, rounds: [] })}\n`);
     else io.stdout(`${message}\n`);
@@ -391,24 +524,24 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
 
   const rounds: Round[] = [];
   let candidate: string | undefined;
-  // A skill's other files are part of it: the runner gets a copy to read, without the suite or the reports.
-  let folder = basename(given) === "SKILL.md" ? loadTarget(dirname(given)) : undefined;
-  // The suite and the reports are kept from the runner; the rest of the skill's folder is not.
-  const exclude = [
-    ...hidden(suiteDir, dirname(given), [...EVAL_FILES, LOOKS_FILE]),
-    ...hidden(out, dirname(given), reportFiles),
-    ...(v.failures ? [resolve(io.cwd, v.failures)] : []),
-  ];
-  if (folder) {
-    const probe = mkdtempSync(join(tmpdir(), "markscheme-skill-"));
-    try {
-      copyTarget(folder, probe, exclude);
-      if (readdirSync(probe).every((name) => name === "SKILL.md")) folder = undefined;
-    } finally {
-      rmSync(probe, { recursive: true, force: true });
-    }
-  }
-  const version = (instructions: string): Version => (folder ? { instructions, folder, exclude } : { instructions });
+  // The target's other files are part of it: the runner gets the folder write-evals gave it, without suite or reports.
+  const located = targetFolder(given, targetPath, suiteDir, manifest?.target, say);
+  const { file } = located;
+  let { folder } = located;
+  const root = folder?.path ?? dirname(given);
+  // The suite and the reports are kept from the runner; the rest of the folder is not.
+  const exclude = [...hidden(suiteDir, root, [...EVAL_FILES, LOOKS_FILE]), ...hidden(out, root, reportFiles), ...(v.failures ? [resolve(io.cwd, v.failures)] : [])];
+  if (folder && !manifest?.target && readdirSync(folder.path).every((name) => name === "SKILL.md")) folder = undefined;
+  /** The instructions of the whole target, with this text in the --target file. */
+  const instructionsWith = (text: string): string => {
+    if (!folder) return text;
+    if (!folder.instructionFiles.includes(file!)) return folder.instructions;
+    return folder.instructionFiles
+      .map((name) => (name === file ? text : readFileSync(join(folder!.path, name), "utf8")).slice(0, MAX_INSTRUCTION_CHARS))
+      .join("\n\n")
+      .slice(0, MAX_INSTRUCTION_CHARS);
+  };
+  const version = (text: string): Version => (folder ? { instructions: instructionsWith(text), folder, exclude, replace: { file: file!, text } } : { instructions: text });
 
   /** Runs that answered, so that "no model ran" is only said when none did. */
   let ran = 0;
@@ -429,12 +562,23 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   /** Judge reasons quote answers, which may quote a customer. */
   const clean = async (text: string) => ((await sensitive([text], secrets)) ? "(reason left out: it holds what looks like a secret or personal data)" : text);
 
+  /** An earlier report in --out is left whole until this run has a round of its own to put there. */
+  let replaced = !existsSync(join(out, "report.json"));
+  const replaceEarlier = () => {
+    if (replaced) return;
+    replaced = true;
+    keepEdited(out, say);
+    // They are ours: that was checked above.
+    for (const name of reportFiles.slice(3)) rmSync(join(out, name), { force: true });
+  };
+
   /** Writes the report as it stands: called after every round, so that a limit loses nothing that finished. */
-  const save = (complete: boolean, stopped?: string) => {
+  const save = (complete: boolean, stopped?: string, ended = complete) => {
     const last = rounds.at(-1) ?? { round: 0, outcome: "no candidate" as const, reason: "no round ran", changes: [], flags: [], lost: emptyLost() };
     const final: Round = stopped ? { ...last, reason: `stopped part way: ${stopped}. ${last.reason}` } : last;
     const verdict: Verdict = final.outcome === "keep" ? "keep" : final.outcome === "not enough evidence" || final.outcome === "not finished" ? "not enough evidence" : "reject";
     const extra = [`The target was not changed.${verdict === "keep" ? ` Read what is above and the patch, then apply with: markscheme improve --apply ${shellQuote(out)}` : ""}`];
+    if (verdict !== "keep" && ended) extra.push("", NEXT_STEP);
     const result = {
       schema: REPORT_SCHEMA,
       complete,
@@ -449,28 +593,101 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       warnings: final.warnings ?? [],
       rounds,
     };
-    mkdirSync(out, { recursive: true });
     const text = report(rounds, final, extra);
+    if (!replaced) return { text, result, verdict };
+    mkdirSync(out, { recursive: true });
     writeAtomic(join(out, "report.md"), text);
     writeAtomic(join(out, "report.json"), `${JSON.stringify(result, null, 2)}\n`);
     writeAtomic(join(out, "candidate.patch"), candidate === undefined ? "" : unifiedDiff(basename(targetPath), before, candidate));
     if (candidate !== undefined) writeAtomic(join(out, "candidate.md"), candidate);
     return { text, result, verdict };
   };
-  // An earlier run's candidates must not be taken for this one's. They are ours: that was checked above.
-  for (const name of reportFiles.slice(3)) if (v.force) rmSync(join(out, name), { force: true });
+  /** Runs the judging of a stopped round, again or for the first time, and settles the round with it. */
+  const settle = async (round: Round, h: Heldout, look: number, candidateSha: string) => {
+    round.lost.current.heldout = h.lost.current;
+    round.lost.candidate.heldout = h.lost.candidate;
+    round.lost.judge = h.lost.judge;
+    round.lost.current.retried = h.retried.current;
+    round.lost.candidate.retried = h.retried.candidate;
+    if (h.checks) round.heldout = h.checks;
+    if (h.judge) round.judge = h.judge;
+    round.pairs = h.pairs;
+    round.unjudged = h.unjudged;
+    round.worse = await Promise.all(h.worse.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
+    if (round.judge?.status === "ok") for (const c of round.judge.cases) c.reasons = await Promise.all(c.reasons.map(clean));
+    round.outcome = h.held ? "not finished" : h.verdict;
+    round.reason = h.reason;
+    if (h.held) return;
+    logLook(looksFile, {
+      event: "result",
+      heldout: heldoutSha,
+      candidate: candidateSha,
+      look,
+      verdict: round.outcome,
+      p: h.checks?.p ?? null,
+      judge: h.judge?.status === "ok" ? { wins: h.judge.wins, losses: h.judge.losses, p: h.judge.p } : "skipped",
+    });
+  };
+  /** Saves the answers for a resume, and says how to do one. */
+  const stopForJudge = (held: Held, runnerLab: Pending["runnerLab"], atAlpha: number, look: number): number => {
+    const why = (rounds.at(-1)!.judge as { reason: string }).reason;
+    const pending: Pending = { schema: PENDING_SCHEMA, targetSha256: sha256(before), heldoutSha, candidateSha256: sha256(candidate!), runnerLab, alpha: atAlpha, look, rounds, held };
+    writeAtomic(join(out, PENDING_FILE), `${JSON.stringify(pending)}\n`);
+    const { text } = save(false, why);
+    if (!v.json) io.stdout(text);
+    say(`stopped part way: ${why}. The held-out answers are saved. When the limit has passed, or with another --judge, run the same command with --resume --out ${shellQuote(out)}: only the missing judging is done, under the same look.`);
+    return 4;
+  };
+
+  if (v.resume) {
+    let pending: Pending;
+    try {
+      pending = JSON.parse(readFileSync(join(out, PENDING_FILE), "utf8")) as Pending;
+      candidate = readFileSync(join(out, "candidate.md"), "utf8");
+    } catch {
+      throw new UsageError(`there is nothing to resume in ${out}`);
+    }
+    if (pending.schema !== PENDING_SCHEMA) throw new UsageError(`there is nothing to resume in ${out}`);
+    if (pending.targetSha256 !== sha256(before) || pending.heldoutSha !== heldoutSha || pending.candidateSha256 !== sha256(candidate)) {
+      throw new UsageError("the target, the held-out cases or the candidate have changed since that run stopped; run improve again without --resume");
+    }
+    rounds.push(...pending.rounds);
+    replaced = true;
+    try {
+      const judges = (await pickJudges(v.judge, pending.runnerLab, io.env, deps)).map(counting);
+      const h = await conclude(pending.held, judges, pending.alpha, pending.look, timeoutMs);
+      await settle(rounds.at(-1)!, h, pending.look, pending.candidateSha256);
+      if (h.held) return stopForJudge(h.held, pending.runnerLab, pending.alpha, pending.look);
+    } catch (err) {
+      if (!(err instanceof SkippedError)) throw err;
+      say(`still stopped: ${err.message}. The held-out answers are kept in ${out}`);
+      return 4;
+    }
+    rmSync(join(out, PENDING_FILE), { force: true });
+    const done = save(true);
+    io.stdout(v.json ? `${JSON.stringify(done.result)}\n` : `${done.text}Report and patch: ${out}\n`);
+    return done.verdict === "keep" ? 0 : 1;
+  }
 
   try {
     const proposer = counting(await resolveAgent(v.proposer, io.env, deps));
     const runner = v.runner ? counting(await resolveAgent(v.runner, io.env, deps)) : proposer;
     const judges = (await pickJudges(v.judge, runner.adapter.lab, io.env, deps)).map(counting);
     const settings = { version, runner, judge: agentJudge(judges[0]!, timeoutMs), judges, repeat, timeoutMs };
-    const wordings = checkWordings([...dev, ...heldout]);
-    const devInputs = dev.map((c) => c.input);
 
     // M1: a keep needs cases that can move up. The manifest says which, if it measured this target and runner.
     const known = new Map((manifest?.cases ?? []).map((c) => [c.id, c.current]));
-    const measured = manifest?.target?.instructionsSha256 === sha256(before) && manifest.runner === agentName(runner) && manifest.files?.[HELDOUT_FILE] === heldoutSha && heldout.every((c) => typeof known.get(c.id) === "number");
+    const sameTarget = (): boolean => {
+      const t = manifest?.target;
+      if (!t?.path || t.instructionsSha256 !== sha256(instructionsWith(before)) || t.kind !== (folder ? folder.kind : "file")) return false;
+      if (folder && !folder.instructionFiles.includes(file!)) return false;
+      try {
+        return realpathSync(resolve(suiteDir, t.path)) === (folder ? folder.path : targetPath);
+      } catch {
+        return false;
+      }
+    };
+    const measured = sameTarget() && manifest!.runner === agentName(runner) && manifest!.files?.[HELDOUT_FILE] === heldoutSha && heldout.every((c) => typeof known.get(c.id) === "number");
     let room: number;
     if (measured) room = heldout.filter((c) => known.get(c.id)! < 1).length;
     else {
@@ -483,7 +700,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       room = heldout.filter((c) => passRate(now.get(c.id)!, true)! < 1).length;
     }
     if (room < needed) {
-      const message = `not enough evidence is possible: the current target fails only ${room} of ${heldout.length} held-out cases, so only those have room to improve, and a keep needs at least ${needed} of them to. Add cases it gets wrong: write more with write-evals and a larger --count, or add them to ${HELDOUT_FILE} with what a good answer must do in ${SIDECAR_FILE}. If it rarely fails, there may be nothing to improve. No candidate was asked for.`;
+      const message = `not enough evidence is possible: the current target fails only ${room} of ${heldout.length} held-out cases, so only those have room to improve, and a keep needs at least ${needed} of them to. Add cases it gets wrong: write more with write-evals (${countAdvice(countFor(needed, room, manifest?.counts?.asked ?? heldout.length))}), or add them to ${HELDOUT_FILE} with what a good answer must do in ${SIDECAR_FILE}. If it rarely fails, there may be nothing to improve. No candidate was asked for.`;
       if (v.json) io.stdout(`${JSON.stringify({ schema: REPORT_SCHEMA, verdict: "not enough evidence", reason: message, rounds: [] })}\n`);
       else io.stdout(`${message}\n`);
       return 1;
@@ -498,12 +715,18 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     }
     const devNow = meanRate(currentDev, true);
     const failures = [...real.usable, ...failuresFrom(currentDev, dev)]
-      .map((f) => {
-        const why = f.why || (sidecar.get(f.id)?.fails ?? "");
-        return { ...f, why: redactWording(why, wordings, [before, f.input]) || "it was marked wrong, with no reason given" };
-      })
+      .map((f) => ({ ...f, why: f.why || (sidecar.get(f.id)?.fails ?? "") || "it was marked wrong, with no reason given" }))
       .filter((f) => !mentions(`${f.input}\n${f.output}\n${f.why}`, heldout))
       .slice(0, MAX_FAILURES);
+    // Everything the proposer, or a reader of the target, had in front of them.
+    const seen = [
+      before,
+      instructionsWith(before),
+      ...(folder ? sideTexts(folder, exclude) : []),
+      ...failures.flatMap((f) => [f.input, f.output, f.why]),
+      ...dev.flatMap((c) => [c.input, sidecar.get(c.id)?.must ?? "", sidecar.get(c.id)?.fails ?? ""]),
+      ...checkTexts(dev),
+    ];
 
     const loopRounds: LoopRound[] = [];
     const diagnoses: Diagnosis[] = [];
@@ -540,30 +763,31 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         diagnoses.push({ why: diagnosis.why, change: diagnosis.change, kind: diagnosis.kind as DiagnosisKind, afterRound: loopRounds.length });
       }
       const text = proposal.replacement.endsWith("\n") ? proposal.replacement : `${proposal.replacement}\n`;
-      const round: Round = { round: n, outcome: "flagged", reason: "", changes: proposal.changes.slice(0, 20), flags: [], lost: noneLost() };
+      const changes = await Promise.all(proposal.changes.slice(0, 20).map(async (c) => ({ change: await clean(c.change), reason: await clean(c.reason) })));
+      const round: Round = { round: n, outcome: "not finished", reason: "this round was not finished", changes, flags: [], lost: noneLost(), candidateSha256: sha256(text) };
+      replaceEarlier();
       rounds.push(round);
+      if (text !== before) candidate = text;
       mkdirSync(out, { recursive: true });
       writeAtomic(join(out, roundFile(n)), text);
+      // Written at once, so that a run that dies here can be run again with --force.
+      save(false);
       round.removed = removedLines(before, text);
       // LOW: personal data the old instructions did not have.
       if (await sensitive([removedLines(text, before).join("\n")], secrets)) round.warnings = ["the candidate adds what looks like personal data or a secret: read its new lines before applying"];
       let kind: string;
       round.flags = guardCandidate(before, text, dev, maxGrowth);
-      const taught = teachesToTheTest(before, text, devInputs, wordings);
-      const rules = taught.map((w) => wordingRule(w)!);
-      if (taught.length > 0) round.flags.push(`it teaches to the test: it now contains check wording that neither the old target nor the dev cases had (${taught.slice(0, 5).map((w) => JSON.stringify(w.slice(0, 80))).join(", ")})`);
+      round.unseen = unseenShared(text, heldout, seen);
       if (text === before) {
         round.outcome = "no candidate";
         round.reason = "the proposer changed nothing";
         kind = "unchanged";
       } else if (round.flags.length > 0) {
-        candidate = text;
+        round.outcome = "flagged";
         round.reason = `refused before testing: ${round.flags.join("; ")}`;
         kind = "guard";
       } else {
-        candidate = text;
         say(`round ${n}: testing on dev`);
-        round.outcome = "not finished";
         const candidateDev = await runCases(text, dev, settings);
         const devCandidate = meanRate(candidateDev);
         round.lost.candidate.dev = lostAll(candidateDev);
@@ -584,27 +808,8 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
           logLook(looksFile, { event: "look", heldout: heldoutSha, candidate: sha256(text), look, cases: caseHashes });
           say(`round ${n}: testing on ${heldout.length} held-out cases (look ${look})`);
           const h = await evaluateHeldout(before, text, heldout, new Map(heldout.map((c) => [c.id, sidecar.get(c.id)!.must!])), settings, alpha, look);
-          round.lost.current.heldout = h.lost.current;
-          round.lost.candidate.heldout = h.lost.candidate;
-          round.lost.judge = h.lost.judge;
-          round.lost.current.retried = h.retried.current;
-          round.lost.candidate.retried = h.retried.candidate;
-          if (h.checks) round.heldout = h.checks;
-          if (h.judge) round.judge = h.judge;
-          round.pairs = h.pairs;
-          round.worse = await Promise.all(h.worse.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
-          if (round.judge?.status === "ok") for (const c of round.judge.cases) c.reasons = await Promise.all(c.reasons.map(clean));
-          round.outcome = h.verdict;
-          round.reason = h.reason;
-          logLook(looksFile, {
-            event: "result",
-            heldout: heldoutSha,
-            candidate: sha256(text),
-            look,
-            verdict: round.outcome,
-            p: h.checks?.p ?? null,
-            judge: h.judge?.status === "ok" ? { wins: h.judge.wins, losses: h.judge.losses, p: h.judge.p } : "skipped",
-          });
+          await settle(round, h, look, sha256(text));
+          if (h.held) return stopForJudge(h.held, runner.adapter.lab, alpha, look);
           kind = round.outcome === "keep" ? "" : "not-kept-on-held-out";
         }
       }
@@ -612,7 +817,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       // With no judge, or a runner losing the current version's tries, nothing can be kept, so more rounds only spend.
       if (kind === "" || round.judge?.status === "skipped" || round.lost.current.heldout > 0) break;
       // Only the kinds of refusal go back: a flag can quote check wording, and a held-out reason quotes held-out cases.
-      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${refusals(round.flags, rules)}` : ""})`);
+      history.push(`${proposal.changes.map((c) => c.change).join("; ").slice(0, 600)} (not kept${kind === "guard" ? `: ${round.flags.join("; ")}` : ""})`);
       loopRounds.push({ at: new Date().toISOString(), failures: [{ kind, text: kind }], value: round.dev?.candidate ?? 0, cost: { ms: r.ms } });
     }
   } catch (err) {
@@ -621,15 +826,13 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       say(`skipped, the target is unchanged: ${err.message}`);
       return 3;
     }
-    const open = rounds.at(-1);
-    if (open && open.reason === "") open.reason = "this round was not finished";
     save(false, err.message);
-    say(`stopped part way, the target is unchanged: ${err.message}. What finished is in ${out}`);
+    say(`stopped part way, the target is unchanged: ${err.message}. ${replaced ? `What finished is in ${out}` : `The earlier report in ${out} is left as it was`}`);
     return 4;
   }
 
-  const { text, result, verdict } = save(true);
+  const { text, result, verdict } = save(true, undefined, true);
   if (v.json) io.stdout(`${JSON.stringify(result)}\n`);
-  else io.stdout(`${text}Report and patch: ${out}\n`);
+  else io.stdout(`${text}${replaced ? `Report and patch: ${out}` : `No new candidate, so the earlier report in ${out} is left as it was.`}\n`);
   return verdict === "keep" ? 0 : 1;
 }

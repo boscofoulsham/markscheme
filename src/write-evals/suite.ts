@@ -8,7 +8,7 @@ import { UsageError } from "../errors.ts";
 import { stringify } from "yaml";
 import { seededRng } from "../stats/index.ts";
 import type { Case } from "./cases.ts";
-import { CASE_KINDS } from "./cases.ts";
+import { CASE_KINDS, MAX_CASES } from "./cases.ts";
 
 export const DEV_FILE = "dev.yml";
 export const HELDOUT_FILE = "heldout.yml";
@@ -135,3 +135,11 @@ export function oursInEvals(out: string): (name: string) => boolean {
   const marks: Record<string, (text: string) => boolean> = { [SIDECAR_FILE]: json(SIDECAR_SCHEMA), [MANIFEST_FILE]: json(MANIFEST_SCHEMA), [CASES_FILE]: json(CASES_SCHEMA) };
   return (name) => wroteIt(join(out, name), safe(marks[name] ?? ((text) => text.slice(0, 1000).includes(SUITE_MARKER))));
 }
+
+/** The --count likely to give `needed` failing held-out cases, when `failing` came from `asked`. Undefined: no telling. */
+export function countFor(needed: number, failing: number, asked: number): number | undefined {
+  return failing > 0 ? Math.ceil((needed * asked) / failing) : undefined;
+}
+
+export const countAdvice = (count: number | undefined): string =>
+  count === undefined ? "use a larger --count" : count > MAX_CASES ? `it would take about ${count} cases, more than --count allows: add some by hand` : `use a larger --count, about ${count} at the rate seen here`;

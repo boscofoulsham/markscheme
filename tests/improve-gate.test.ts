@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import { readFailures, withoutHeldout } from "../src/improve/failures.ts";
 import { casesNeeded, combine, countLooks, judgePairs, logLook } from "../src/improve/gate.ts";
 import { guardCandidate } from "../src/improve/guards.ts";
-import { checkWordings, redactWording, teachesToTheTest, WITHHELD } from "../src/improve/wording.ts";
 import { unifiedDiff } from "../src/improve/patch.ts";
 
 const pairs = (...p: Array<[number, number]>) => p.map(([current, candidate], i) => ({ id: `h${i}`, current, candidate }));
@@ -73,18 +72,6 @@ describe("failures and patch", () => {
     writeFileSync(join(dir, "p"), unifiedDiff("t.md", before, after));
     execFileSync("git", ["apply", "p"], { cwd: dir });
     expect(readFileSync(join(dir, "t.md"), "utf8")).toBe(after);
-  });
-});
-
-describe("check wording", () => {
-  const cases = [{ id: "a", input: "i", assert: [{ type: "regex" as const, value: "^queue:\\s*purple desk" }, { type: "llm-rubric" as const, value: "Passes if it refers the member to the lantern committee." }] }];
-  const words = checkWordings(cases);
-  it("takes the words out of patterns and rubrics, and redacts only what could not already be seen", () => {
-    expect(words).toContain("purple desk");
-    expect(redactWording("Send it to the Purple-Desk queue.", words, ["queue: x"])).toBe(`Send it to the ${WITHHELD} queue.`);
-    expect(redactWording("Send it to the purple desk.", words, ["there is a purple desk"])).toBe("Send it to the purple desk.");
-    expect(teachesToTheTest("t", "go to the purple desk", [], words)).toEqual([]);
-    expect(teachesToTheTest("t", "go to the purple desk", ["is the purple desk open?"], words)).toEqual([]);
   });
 });
 

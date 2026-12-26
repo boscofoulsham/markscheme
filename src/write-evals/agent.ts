@@ -1,7 +1,7 @@
 // How write-evals and improve call models: only through src/agents/. Also the judge for llm-rubric checks, built
 // on the same adapters, so judged checks work on a subscription with no API key.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAdapters, getAdapter as realAdapter, parseCheckerSpec } from "../agents/index.ts";
@@ -9,6 +9,7 @@ import type { AdapterId, AgentAdapter, AgentRequest, AgentResult } from "../agen
 import { escapeFraming } from "../assertions.ts";
 import { UsageError } from "../errors.ts";
 import type { CliIo, Judge, JudgeResponse } from "../types.ts";
+import { onInterrupt } from "../util/interrupt.ts";
 
 export interface AgentDeps {
   /** Injected by tests; the real adapters otherwise. */
@@ -24,6 +25,20 @@ export interface Agent {
 
 export const AGENT_VARIABLE = "MARKSCHEME_AGENT";
 export const DEFAULT_TIMEOUT_S = 300;
+
+/** A folder in the temp folder that is removed when done with, and also on Ctrl-C. */
+export function tempDir(prefix: string): { path: string; remove: () => void } {
+  const path = mkdtempSync(join(tmpdir(), prefix));
+  const clean = () => rmSync(path, { recursive: true, force: true });
+  const forget = onInterrupt(clean);
+  return {
+    path,
+    remove: () => {
+      clean();
+      forget();
+    },
+  };
+}
 
 /** A model that could not run at all. Nothing that needed it is scored. */
 export class SkippedError extends Error {}
@@ -58,11 +73,11 @@ export async function resolveAgent(spec: string | undefined, env: CliIo["env"], 
 
 /** Runs one request in a fresh empty folder unless `cwd` is given, so an agent cannot read what it was not handed. */
 export async function ask(agent: Agent, request: Omit<AgentRequest, "cwd" | "model"> & { cwd?: string }): Promise<AgentResult> {
-  const own = request.cwd === undefined ? await mkdtemp(join(tmpdir(), "markscheme-ask-")) : undefined;
+  const own = request.cwd === undefined ? tempDir("markscheme-ask-") : undefined;
   try {
-    return await agent.adapter.run({ ...request, cwd: request.cwd ?? own!, ...(agent.model ? { model: agent.model } : {}) });
+    return await agent.adapter.run({ ...request, cwd: request.cwd ?? own!.path, ...(agent.model ? { model: agent.model } : {}) });
   } finally {
-    if (own) await rm(own, { recursive: true, force: true });
+    own?.remove();
   }
 }
 

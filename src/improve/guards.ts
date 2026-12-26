@@ -19,7 +19,8 @@ export function guardCandidate(before: string, after: string, dev: readonly Suit
   if (!after.trim()) return ["the replacement is empty"];
   const limit = Math.min(MAX_TARGET_CHARS, Math.max(Math.floor(before.length * maxGrowth), before.length + GROWTH_SLACK));
   if (after.length > limit) flags.push(`it grows the target from ${before.length} to ${after.length} characters, over the limit of ${limit}`);
-  if (before.startsWith("---\n") && !after.startsWith("---\n")) flags.push("it drops the front matter");
+  const front = /^\uFEFF?---\r?\n/;
+  if (front.test(before) && !front.test(after)) flags.push("it drops the front matter");
 
   const flatBefore = normalise(before);
   const flatAfter = normalise(after);

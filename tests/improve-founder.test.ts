@@ -7,7 +7,6 @@ import { createFakeAdapter } from "../src/agents/index.ts";
 import type { AgentRequest } from "../src/agents/types.ts";
 import { withoutHeldout } from "../src/improve/failures.ts";
 import { cmdImprove } from "../src/improve/index.ts";
-import { checkWordings, teachesToTheTest } from "../src/improve/wording.ts";
 import { sha256 } from "../src/write-evals/target.ts";
 import { io } from "./bench-helpers.ts";
 
@@ -104,7 +103,7 @@ describe("M1 room to improve", () => {
   it("takes the rates from the manifest when they are for this target and runner", async () => {
     const dir = project();
     const heldout = sha256(readFileSync(join(dir, "evals", "heldout.yml")));
-    writeFileSync(join(dir, "evals", "manifest.json"), JSON.stringify({ schema: "markscheme.evals/v1", runner: "fake", target: { instructionsSha256: sha256(SKILL) }, files: { "heldout.yml": heldout }, cases: HELD.map((id) => ({ id, split: "heldout", current: 1, sort: "guard" })) }));
+    writeFileSync(join(dir, "evals", "manifest.json"), JSON.stringify({ schema: "markscheme.evals/v1", runner: "fake", target: { kind: "file", path: join(dir, "SKILL.md"), instructionsSha256: sha256(SKILL) }, files: { "heldout.yml": heldout }, cases: HELD.map((id) => ({ id, split: "heldout", current: 1, sort: "guard" })) }));
     const { fake, deps: d } = deps();
     expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
     expect(fake.requests).toHaveLength(0);
@@ -139,33 +138,6 @@ describe("M2 and M3 rules are for a person to judge", () => {
     await cmdImprove(args(other), io(other), deps({ replacement: "# Shed\nBe nice.\n" }).deps);
     expect(await cmdImprove(["--apply", "out"], io(other), {})).toBe(1);
     await expect(cmdImprove(args(other, "--apply", "out"), io(other), {})).rejects.toThrow(/on its own/);
-  });
-});
-
-describe("M4 teaching to the test", () => {
-  const cases = [{ id: "a", input: "i", assert: ["costs", "would be", "TOTAL:\\s*£54\\.00", "ORD-7731", "within 45 days", "ask for the order number first"].map((value) => ({ type: "regex" as const, value })) }];
-  const words = checkWordings(cases);
-  const taught = (text: string) => teachesToTheTest("t", text, [], words);
-
-  it("lets ordinary words through", () => {
-    expect(taught("Say what it costs and what the total would be.")).toEqual([]);
-  });
-
-  it("flags a long phrase, an amount and a code", () => {
-    expect(taught("Always ask for the order number first.")).toHaveLength(1);
-    expect(taught("The total is £54.00.")).toHaveLength(1);
-    expect(taught("Quote ORD-7731.")).toHaveLength(1);
-    expect(taught("Returns are within 45 days.").length).toBeGreaterThan(0);
-  });
-
-  it("tells the proposer the rule and not the wording", async () => {
-    const dir = project();
-    for (const f of ["dev.yml", "heldout.yml"]) writeFileSync(join(dir, "evals", f), readFileSync(join(dir, "evals", f), "utf8").replaceAll('"member number"', '"quote your purple member ticket"'));
-    const { fake, deps: d } = deps({ replacement: (n) => `# Shed\nAlways quote your purple member ticket. ${n}\n`, runner: () => "Sure." });
-    await cmdImprove(args(dir, "--rounds", "2"), io(dir), d);
-    const second = fake.requests.filter((r) => has(r, "replacement"))[1]!.prompt;
-    expect(second).toMatch(/four or more words/);
-    expect(second).not.toContain("purple");
   });
 });
 

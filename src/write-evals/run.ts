@@ -1,15 +1,14 @@
 // Runs one case input against a version of the target through an agent adapter, and scores an answer with the
 // suite's own checks.
 
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { AgentResult } from "../agents/types.ts";
 import { evaluateAssertion } from "../assertions.ts";
 import { promptFor } from "../bench/arms.ts";
 import { attemptScore } from "../runner.ts";
 import type { Assertion, CheckResult, Judge } from "../types.ts";
-import { ask, SkippedError, type Agent } from "./agent.ts";
+import { ask, SkippedError, tempDir, type Agent } from "./agent.ts";
 import { copyTarget, overwriteInstructions, type Target } from "./target.ts";
 
 export interface Version {
@@ -17,6 +16,8 @@ export interface Version {
   instructions: string;
   /** A repo or skill target is also given as a folder the agent can read. */
   folder?: Target;
+  /** One file of the folder, given this text in the copy. Without it, other instructions replace the instruction files. */
+  replace?: { file: string; text: string };
   exclude?: readonly string[];
 }
 
@@ -26,17 +27,22 @@ export function promptWith(instructions: string, input: string): string {
 }
 
 export async function runInput(version: Version, input: string, agent: Agent, timeoutMs: number): Promise<AgentResult> {
-  const folder = await mkdtemp(join(tmpdir(), "markscheme-case-"));
+  const temp = tempDir("markscheme-case-");
+  const folder = temp.path;
   try {
     if (version.folder) {
       copyTarget(version.folder, folder, version.exclude);
-      if (version.instructions !== version.folder.instructions) overwriteInstructions(version.folder, folder, version.instructions);
+      if (version.replace) {
+        const file = join(folder, version.replace.file);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, version.replace.text);
+      } else if (version.instructions !== version.folder.instructions) overwriteInstructions(version.folder, folder, version.instructions);
     }
     let prompt = promptWith(version.instructions, input);
     if (version.folder?.kind === "skill" && version.instructions.trim()) prompt = `The skill's other files are in the current folder.\n\n${prompt}`;
     return await ask(agent, { prompt, cwd: folder, tools: version.folder ? "read" : "none", timeoutMs });
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    temp.remove();
   }
 }
 

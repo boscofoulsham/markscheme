@@ -206,9 +206,10 @@ export async function validateCases(raw: readonly unknown[], secrets: readonly s
   const used = new Set<string>();
   for (const [i, item] of raw.slice(0, MAX_CASES).entries()) {
     const r = (item ?? {}) as Record<string, unknown>;
-    let base = slug(typeof r.id === "string" ? r.id : `case-${i + 1}`);
-    // The id is written too.
-    if (await sensitive([base], secrets)) base = `case-${i + 1}`;
+    const asked = typeof r.id === "string" ? r.id : `case-${i + 1}`;
+    let base = slug(asked);
+    // The id is written too. It is scanned as written: the slug of an address no longer looks like one.
+    if (await sensitive([asked, base], secrets)) base = `case-${i + 1}`;
     let id = base;
     for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
     used.add(id);

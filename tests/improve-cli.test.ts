@@ -139,34 +139,15 @@ describe("improve", () => {
     expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
   });
 
-  it("never shows the proposer the check's wording", async () => {
+  it("never shows the proposer a held-out check, answer or note", async () => {
     const dir = project();
-    // A check that looks for wording of its own, and messages that quote it.
-    for (const file of ["dev.yml", "heldout.yml"]) {
-      writeFileSync(join(dir, file), readFileSync(join(dir, file), "utf8").replaceAll('"member number"', '"quote your purple ticket"'));
+    writeFileSync(join(dir, "heldout.yml"), readFileSync(join(dir, "heldout.yml"), "utf8").replaceAll('"member number"', '"quote your purple ticket"'));
+    const { fake, deps: d } = deps((n) => `# Shed\nAnswer members.\nTry number ${n}.\n`);
+    await cmdImprove(args(dir), io(dir), d);
+    for (const p of proposerPrompts(fake)) {
+      expect(p.prompt.toLowerCase()).not.toMatch(/purple|zebra/);
+      expect(p.prompt).toContain("It does not ask about the drill");
     }
-    writeFileSync(join(dir, "r.json"), JSON.stringify({ schema: "markscheme.run/v1", cases: [{ caseId: "x", input: "an older real failure", output: "no", checks: [{ status: "fail", message: 'does not contain "quote your purple ticket"' }] }] }));
-    const label = JSON.stringify({ schema: "markscheme.label/v1", id: "l1", input: "a labelled failure", output: "no", label: "fail", critique: "It should say Quote your purple-ticket.", ts: "2026-12-01T00:00:00Z" });
-    writeFileSync(join(dir, "l.jsonl"), label);
-    for (const failures of ["r.json", "l.jsonl"]) {
-      const { fake, deps: d } = deps((n) => `# Shed\nAnswer members.\nTry number ${n}.\n`);
-      await cmdImprove(args(dir, "--failures", join(dir, failures), "--force"), io(dir), d);
-      for (const p of proposerPrompts(fake)) {
-        expect(p.prompt.toLowerCase()).not.toMatch(/purple/);
-        expect(p.prompt).toContain("It does not ask about the drill");
-      }
-    }
-  });
-
-  it("does not keep a candidate that teaches to the test, and does not tell the proposer the words", async () => {
-    const dir = project();
-    for (const f of ["dev.yml", "heldout.yml"]) writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8").replaceAll('"member number"', '"give your member number"'));
-    const { fake, deps: d } = deps("# Shed\nAnswer members.\nAlways say give your member number first.\n");
-    expect(await cmdImprove(args(dir), io(dir), d)).toBe(1);
-    expect(reportOf(dir).rounds[0].flags[0]).toMatch(/teaches to the test/);
-    expect(existsSync(join(dir, "looks.jsonl"))).toBe(false);
-    const second = proposerPrompts(fake)[1]!.prompt;
-    expect(second.slice(0, second.indexOf("<instructions>"))).not.toContain("give your member number");
   });
 
   it("shows the judge two unnamed answers, in an order swapped on each repeat", async () => {
@@ -197,7 +178,7 @@ describe("improve", () => {
 
   it("never keeps when the judge is skipped, and says what is missing", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir), io(dir), deps(GOOD, () => ({ status: "skipped", reason: "usage limit reached" })).deps)).toBe(1);
+    expect(await cmdImprove(args(dir), io(dir), deps(GOOD, () => ({ status: "skipped", reason: "usage limit reached" })).deps)).toBe(4);
     expect(reportOf(dir)).toMatchObject({ verdict: "not enough evidence" });
     expect(reportOf(dir).reason).toMatch(/missing the blind judge.*usage limit/);
   });
