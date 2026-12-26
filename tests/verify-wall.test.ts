@@ -1,0 +1,163 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { closeOff, findWall, linuxWalls, macProfile, needsClosed, noWallNote, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
+import { runCommand } from "../src/verify/replay.ts";
+
+const has = (program: string): boolean => spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
+const linux = process.platform === "linux";
+const { wall: here } = await findWall(process.env);
+
+describe.skipIf(!linux)("the wall on Linux", () => {
+  let dir: string;
+  let service: Server;
+  let sock: Server;
+  let port = 0;
+  let calls = 0;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "ms-wall-"));
+    service = createServer((c) => { calls++; c.end("the person's own service"); });
+    await new Promise<void>((done) => { service.listen(0, "127.0.0.1", done); });
+    port = (service.address() as { port: number }).port;
+    sock = createServer((c) => { calls++; c.end("the person's own database"); });
+    await new Promise<void>((done) => { sock.listen(join(dir, "db.sock"), done); });
+  });
+  afterAll(() => {
+    service.close();
+    sock.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const run = (wall: Wall, command: string, timeoutMs = 20_000) => runCommand(command, { cwd: dir, env: { PATH: process.env.PATH }, timeoutMs, behind: (argv) => through(wall, argv, socketsToClose({}, false)) });
+  const ask = (to: string): string => `node -e 'require("net").connect(${to}).on("data",d=>console.log(String(d))).on("error",e=>{console.log(e.code);process.exit(3)})'`;
+
+  const walls = linuxWalls(process.env, []).map((wall) => [`${wall.kind}${wall.asRoot ? " as root" : ""}`, wall] as const);
+  it("is looked for in every way that this system has the programs for", () => {
+    expect(walls.length > 0).toBe(has("unshare") || has("bwrap"));
+  });
+
+  describe.each(walls)("%s", (_name, wall) => {
+    it("holds, or is not used", async () => {
+      const holds = await whatHolds(wall);
+      if (holds === undefined) expect((await run(wall, ask(`${port},"127.0.0.1"`))).output).toMatch(/ECONNREFUSED/);
+    }, 30_000);
+  });
+
+  describe.skipIf(!here)("the one that is used", () => {
+    const wall = here!;
+    it("lets a server inside answer, and nothing outside it", async () => {
+      expect((await run(wall, `node -e 'const s=require("http").createServer((q,r)=>r.end("mine")).listen(0,"127.0.0.1",async()=>{console.log(await (await fetch("http://localhost:"+s.address().port)).text());s.close()})'`)).output).toBe("mine\n");
+      expect(await run(wall, ask(`${port},"127.0.0.1"`))).toMatchObject({ exitCode: 3, output: "ECONNREFUSED\n" });
+      expect(await run(wall, ask('80,"192.0.2.1"'))).toMatchObject({ exitCode: 3, output: "ENETUNREACH\n" });
+      expect(calls).toBe(0);
+    }, 30_000);
+
+    it("closes the sockets of services on this machine too", async () => {
+      expect((await run(wall, ask(`"${dir}/db.sock"`))).exitCode).toBe(3);
+      expect(calls).toBe(0);
+      // Those that the command makes itself work.
+      expect((await run(wall, `node -e 'const s=require("net").createServer(c=>c.end("mine")).listen("own.sock",()=>require("net").connect("own.sock").on("data",d=>{console.log(String(d));s.close()}))'`)).output).toBe("mine\n");
+    }, 30_000);
+
+    it("changes nothing else: who runs it, where, its files, its code and its output", async () => {
+      const id = spawnSync("id", ["-u"], { encoding: "utf8" }).stdout;
+      const ran = await run(wall, "id -u; pwd; echo a > made; echo err >&2; exit 7");
+      expect(ran).toMatchObject({ exitCode: 7, output: `${id}${dir}\nerr\n`, timedOut: false });
+      expect(readFileSync(join(dir, "made"), "utf8")).toBe("a\n");
+    }, 30_000);
+
+    it("lets the time limit stop everything that was started inside", async () => {
+      const ran = await run(wall, "setsid sleep 300 & echo $! > pid; sleep 300", 1500);
+      expect(ran).toMatchObject({ timedOut: true });
+      const pid = readFileSync(join(dir, "pid"), "utf8").trim();
+      expect(existsSync(`/proc/${pid}`) && !/ Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))).toBe(false);
+    }, 30_000);
+
+    it("works for an ordinary user as well, who stays that user", async () => {
+      if (process.getuid?.() !== 0 || !has("setpriv")) return;
+      const user = mkdtempSync(join(tmpdir(), "ms-wall-user-"));
+      spawnSync("chmod", ["755", user]);
+      const wallFor = linuxWalls(process.env, [], { uid: 65534, gid: 65534 }).find((w) => w.kind === "unshare");
+      const argv = through(wallFor!, ["sh", "-c", "id -u; id -g; grep -c lo: /proc/net/dev; grep CapEff /proc/self/status"], []);
+      const ran = spawnSync("setpriv", ["--reuid", "65534", "--regid", "65534", "--clear-groups", ...argv], { encoding: "utf8", cwd: user });
+      rmSync(user, { recursive: true, force: true });
+      if (/not permitted|denied/.test(ran.stderr)) return;
+      expect(ran.stdout).toBe("65534\n65534\n1\nCapEff:\t0000000000000000\n");
+    }, 30_000);
+  });
+
+  it("is not claimed where the system does not allow one", async () => {
+    const fake = join(dir, "unshare");
+    writeFileSync(fake, "#!/bin/sh\necho 'unshare: unshare failed: Operation not permitted' >&2\nexit 1\n", { mode: 0o755 });
+    const found = await findWall({ PATH: dir }, { fresh: true, folders: [] });
+    expect(found.wall).toBeUndefined();
+    expect(found.why).toBeTruthy();
+    expect(noWallNote(found)).toContain("the network is not closed to checks here");
+  }, 30_000);
+
+  it("is not believed when the program only pretends", async () => {
+    // Runs what it is given, with no wall round it.
+    writeFileSync(join(dir, "unshare"), "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do shift; done\nexec \"$@\"\n", { mode: 0o755 });
+    expect((await findWall({ PATH: `${dir}:/usr/bin:/bin` }, { fresh: true, folders: [] })).wall?.program).not.toBe(join(dir, "unshare"));
+  }, 30_000);
+});
+
+describe("Docker", () => {
+  it("is out of reach by default, by every name it goes by", () => {
+    const env: Record<string, string | undefined> = { DOCKER_HOST: "tcp://10.0.0.1:2375", DOCKER_CONTEXT: "prod", DOCKER_TLS_VERIFY: "1", CONTAINER_CONNECTION: "x", COMPOSE_PROJECT_NAME: "shop", HTTPS_PROXY: "http://proxy" };
+    closeOff(env, { wall: here, project: "ms-1" });
+    expect(env.DOCKER_HOST).toMatch(/^unix:\/\/.*docker-is-closed/);
+    expect(env.CONTAINER_HOST).toBe(env.DOCKER_HOST);
+    expect(env.DOCKER_CONTEXT).toBeUndefined();
+    expect(env.CONTAINER_CONNECTION).toBeUndefined();
+    expect(env.COMPOSE_PROJECT_NAME).toBe("ms-1");
+    if (linux) expect(socketsToClose({ DOCKER_HOST: "unix:///tmp" }, false)).toContain("/tmp");
+  });
+
+  it("stays where it was when it is allowed, under a project name of the check's own", () => {
+    const env: Record<string, string | undefined> = { DOCKER_HOST: "unix:///tmp", DOCKER_CONTEXT: "desktop" };
+    closeOff(env, { wall: here, docker: true, project: "ms-1" });
+    expect(env).toMatchObject({ DOCKER_HOST: "unix:///tmp", DOCKER_CONTEXT: "desktop", COMPOSE_PROJECT_NAME: "ms-1" });
+    expect(socketsToClose({ DOCKER_HOST: "unix:///tmp" }, true)).not.toContain("/tmp");
+  });
+
+  it("is recognised as what a failing command lacked", () => {
+    const env: Record<string, string | undefined> = {};
+    closeOff(env, { project: "x" });
+    const said = `Cannot connect to the Docker daemon at ${env.DOCKER_HOST}. Is the docker daemon running?`;
+    for (const text of [said, "Error: Could not find a valid Docker environment", "docker.errors.DockerException: Error while fetching server API version: ('Connection aborted.', FileNotFoundError(2, 'No such file or directory'))", "Could not find a working container runtime strategy", "failed to connect to the docker API at unix:///var/run/docker.sock"]) expect(needsClosed(text)).toBe("Docker");
+    for (const text of ["docker: 3 passed", "Cannot connect to the database"]) expect(needsClosed(text)).toBeUndefined();
+  });
+});
+
+describe("without a wall", () => {
+  it("sends web requests nowhere, those of Node among them", () => {
+    const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128" };
+    closeOff(env, { project: "x" });
+    expect(env).toMatchObject({ HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1" });
+    expect(env.NO_PROXY).toContain("127.0.0.1");
+  });
+  it("sets no proxy where there is one, as nothing gets out in any case", () => {
+    const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128", NO_PROXY: "x" };
+    closeOff(env, { wall: { kind: "unshare", program: "/usr/bin/unshare", closes: "machine" }, project: "x" });
+    expect(Object.keys(env).filter((name) => /proxy/i.test(name))).toEqual([]);
+  });
+});
+
+describe("the wall on a Mac (its text only: not run on a Mac)", () => {
+  it("denies the network but for this machine, and Docker's sockets last, as the last rule that fits is the one that counts", () => {
+    const profile = macProfile(["/private/var/run/docker.sock", '/Users/a "b"/x.sock']);
+    const lines = profile.split("\n");
+    expect(lines.slice(0, 3)).toEqual(["(version 1)", "(allow default)", "(deny network-outbound)"]);
+    expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).toContain("(allow network-outbound (remote unix-socket))");
+    expect(lines.at(-1)).toBe('(deny network-outbound (literal "/private/var/run/docker.sock") (literal "/Users/a \\"b\\"/x.sock"))');
+    expect(macProfile([])).not.toContain("literal");
+  });
+  it("is put in front of the command", () => {
+    const wall: Wall = { kind: "sandbox-exec", program: "/usr/bin/sandbox-exec", closes: "outside" };
+    expect(through(wall, ["/bin/bash", "-c", "x"], [])).toEqual(["/usr/bin/sandbox-exec", "-p", macProfile([]), "/bin/bash", "-c", "x"]);
+  });
+});

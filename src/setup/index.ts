@@ -13,6 +13,7 @@ import { parseRunsUrl } from "../runstate/remote.ts";
 import type { CommandHandler } from "../types.ts";
 import { findRepository } from "../util/git.ts";
 import { earlierFlags, PLANS, type Change, type Launcher, type SetupApp } from "./apps.ts";
+import { findWall, noWallNote, type FoundWall } from "../verify/wall.ts";
 
 const HELP = `Usage: markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home <dir>] [--checker <spec>]
                         [--runs-url <url>]
@@ -78,7 +79,7 @@ function pinnedFlags(values: { home?: string; checker?: string; "runs-url"?: str
   return [...(home ? ["--home", resolve(io.cwd, home)] : []), ...(checker ? ["--checker", checker] : []), ...(runsUrl ? ["--runs-url", runsUrl] : [])];
 }
 
-export function runSetup(args: string[], io: Parameters<CommandHandler>[1], launcher: Launcher = defaultLauncher()): number {
+export function runSetup(args: string[], io: Parameters<CommandHandler>[1], launcher: Launcher = defaultLauncher(), wall?: FoundWall): number {
   let parsed;
   try {
     parsed = parseArgs({
@@ -123,7 +124,8 @@ export function runSetup(args: string[], io: Parameters<CommandHandler>[1], laun
   const unseen = VERDICT_VARIABLES.filter((name) => name !== "MARKSCHEME_HOME" && name !== "MARKSCHEME_CHECKER" && io.env[name]?.trim());
   if (unseen.length) io.stdout(`- You have ${unseen.join(", ")} set. The hook and the MCP server ignore that: use allow_api_keys, programs or generic in config.yml instead.\n`);
   for (const note of plan.notes) io.stdout(`- ${note}\n`);
+  if (wall && !wall.wall) io.stdout(`- On this system ${noWallNote(wall)}. The guide says how to change that.\n`);
   return failed ? 1 : 0;
 }
 
-export const cmdSetup: CommandHandler = async (args, io) => runSetup(args, io);
+export const cmdSetup: CommandHandler = async (args, io) => runSetup(args, io, undefined, await findWall(io.env));

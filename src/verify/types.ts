@@ -112,7 +112,7 @@ export interface TaskCheck {
   state: "done" | "not_done" | "unknown";
   /** True when the builder said the whole task is done; false when it said that part is left, or asked something. */
   claimed_whole: boolean;
-  /** Set when every proof of the gap would have acted on the outside, so state is unknown and `doubt` is not the builder's to answer. */
+  /** Set when the gap could only be shown with something that is closed to checks, so state is unknown and `doubt` is not the builder's to answer. */
   cannot_check?: boolean;
   /** The part of the task that the builder's message itself says is not done, or needs an answer for. */
   left?: string;

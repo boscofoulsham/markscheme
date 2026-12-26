@@ -1,17 +1,21 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { shellGuard } from "../src/verify/guard.ts";
+import { refusalsIn, shellGuard, type GuardSettings } from "../src/verify/guard.ts";
+import { findWall } from "../src/verify/wall.ts";
+
+const { wall } = await findWall(process.env);
 
 let dir: string;
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "ms-guard-")); });
 afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
 
 /** As Claude Code starts it: a stdin that stays open and never says anything. */
-function run(command: string, limitMs?: number): Promise<{ code: number | null; out: string; ms: number }> {
-  const guard = shellGuard(join(dir, "shell"), "/bin/bash", limitMs);
+function run(command: string, limitMs = 120_000, more: Partial<GuardSettings> = {}): Promise<{ code: number | null; out: string; ms: number }> {
+  const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs, wall, project: "markscheme-00000000", ...more });
   return new Promise((done) => {
     const started = performance.now();
     const child = spawn(guard, [command], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], detached: true });
@@ -47,8 +51,29 @@ describe.skipIf(process.platform === "win32")("the guard in front of the checker
     expect(alive(readFileSync(join(dir, "other"), "utf8").trim())).toBe(false);
   }, 30_000);
 
+  it.skipIf(!wall || wall.closes !== "machine")("puts every command behind the wall, as Claude Code writes it", async () => {
+    let calls = 0;
+    const service = createServer((c) => { calls++; c.end(); });
+    await new Promise<void>((done) => { service.listen(0, "127.0.0.1", done); });
+    const { port } = service.address() as { port: number };
+    const ran = await run(`shopt -u extglob 2>/dev/null || true && eval 'node -e "fetch(\\"http://127.0.0.1:${port}\\",{method:\\"POST\\"}).catch(e=>console.log(e.cause.code))"; echo $TMPDIR' < /dev/null && pwd -P >| ${join(dir, "cwd")}`, undefined, { tmp: dir });
+    service.close();
+    expect(ran).toMatchObject({ code: 0, out: `ECONNREFUSED\n${dir}\n` });
+    expect(readFileSync(join(dir, "cwd"), "utf8").trim()).toBe(dir);
+    expect(calls).toBe(0);
+  }, 30_000);
+
+  it("refuses a push, says whose limit that is, and keeps what it refused", async () => {
+    const refusals = join(dir, "refusals");
+    const ran = await run("git push", undefined, { refusals });
+    expect(ran.code).toBe(126);
+    expect(ran.out).toMatch(/^markscheme did not run it: .*That is a limit of markscheme's, and says nothing about the claim/);
+    expect(refusalsIn(refusals)).toEqual(['"git push" writes to a remote repository']);
+    expect(refusalsIn(refusals)).toEqual([]);
+  }, 30_000);
+
   it("takes the command with it when it is stopped itself", async () => {
-    const guard = shellGuard(join(dir, "shell"), "/bin/bash");
+    const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs: 120_000, wall, project: "markscheme-00000000" });
     const child = spawn(guard, ["echo $$; exec sleep 300"], { cwd: dir, stdio: ["pipe", "pipe", "ignore"] });
     const pid = await new Promise<string>((done) => { child.stdout.once("data", (text) => { done(String(text).trim()); }); });
     const gone = new Promise((done) => { child.on("exit", done); });

@@ -3,7 +3,8 @@
 //
 // Limits: stored verdicts are plain files that the user, and so an agent running as the user, can write. A stored
 // verdict is reused only for the same claims, repository state and checker settings (see repoFingerprint for what the
-// state covers). The checker's work and the replays run in copies, which protect the repository but are not a sandbox.
+// state covers). The checker's work and the replays run in copies, with the network closed
+// where the system can do that (wall.ts). The user's files are not closed to them.
 
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { loadUserConfig } from "../agents/config.ts";
 import { findBinary } from "../agents/program.ts";
 import type { AgentAdapter, AgentResult, Lab } from "../agents/types.ts";
 import { UsageError } from "../errors.ts";
@@ -20,14 +22,16 @@ import { redactTyped, secretValues } from "../secrets.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
+import { dockerNow, newProject, removeProject, stopLeftovers, whyRefused } from "./bounds.ts";
 import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
-import { DEFAULT_PROOF_TIMEOUT_MS, shellGuard } from "./guard.ts";
+import { DEFAULT_PROOF_TIMEOUT_MS, refusalsIn, shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
 import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
 import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
+import { findWall, type FoundWall } from "./wall.ts";
 import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, removeNow, repoEnv, repoFingerprint, replacePaths, tooBroadToCheck, type RepoCopy } from "./workspace.ts";
 
 export { repoFingerprint };
@@ -59,6 +63,8 @@ export interface DoneCheckOptions {
    * and the proofs can read it, so that what was done on the outside is judged without doing it again.
    */
   sessionLog?: string;
+  /** What closes the network to the check. Looked for when it is left out. */
+  wall?: FoundWall;
   signal?: AbortSignal;
   adapters?: AgentAdapter[];
   /** Set by the stop hook and the MCP server, where the stand-in checker for tests must never run. */
@@ -262,13 +268,31 @@ interface Checked {
   candidate: CheckerChoice;
 }
 
-/** Claims the checker passed over, or decided on with no proof that held when it was run again. The same for a gap in the task. */
-function failedProofs(parsed: ParsedFindings, result: VerifyResult): { claims: FailedProof[]; task?: string } {
+/** The checker's words for something that markscheme would not run for it. */
+const SAYS_REFUSED = /markscheme (?:did not run|refused|would not|does not (?:run|allow))|\bnot (?:allowed|permitted) to run\b|\b(?:refused|declined|blocked) to run\b|act on the outside/i;
+
+/**
+ * What markscheme would not run for the checker is a limit of markscheme's, and never the checker's word that a claim
+ * cannot be checked. Such claims are asked about again, and are plain "unproven" if that does not help.
+ */
+function withoutRefusals(parsed: ParsedFindings, refusals: readonly string[]): { parsed: ParsedFindings; refused: Set<number> } {
+  const refused = new Set<number>();
+  if (refusals.length === 0) return { parsed, refused };
+  const findings = parsed.findings.map((f) => {
+    if (f.verdict !== "unproven" || !(f.cannot_check || SAYS_REFUSED.test(f.reason))) return f;
+    refused.add(f.claim);
+    return { claim: f.claim, verdict: f.verdict, proofs: f.proofs, reason: `markscheme did not run a command that the checker wanted: ${whyRefused(refusals.join("; ").slice(0, 300))}. The checker's words: ${f.reason}` };
+  });
+  return { parsed: { ...parsed, findings }, refused };
+}
+
+/** Claims the checker passed over, or decided on with no proof that held when it was run again, or that `refused` names. The same for a gap in the task. */
+function failedProofs(parsed: ParsedFindings, result: VerifyResult, refused: ReadonlySet<number> = new Set()): { claims: FailedProof[]; task?: string } {
   const settled = [...result.claims, ...(result.carried ?? [])];
   const decided = parsed.findings.flatMap((f): FailedProof[] => {
     const text = parsed.claims[f.claim]!.text;
     const now = settled.find((c) => c.text === text);
-    return f.verdict !== "unproven" && now?.verdict === "unproven" && !now.withheld && !("withdrawn" in now) ? [{ claim: f.claim, text, why: now.evidence }] : [];
+    return (f.verdict !== "unproven" || refused.has(f.claim)) && now?.verdict === "unproven" && !now.withheld && !now.cannot_check && !("withdrawn" in now) ? [{ claim: f.claim, text, why: now.evidence }] : [];
   });
   const found = new Set(parsed.findings.map((f) => f.claim));
   const passedOver = parsed.claims.flatMap(({ text }, claim): FailedProof[] => {
@@ -276,7 +300,7 @@ function failedProofs(parsed: ParsedFindings, result: VerifyResult): { claims: F
     return now?.verdict === "unproven" ? [{ claim, text, why: now.evidence }] : [];
   });
   const claims = [...decided, ...passedOver].sort((a, b) => a.claim - b.claim);
-  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown" && !result.task_check.withheld;
+  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown" && !result.task_check.withheld && !result.task_check.cannot_check;
   return { claims, ...(lostGap ? { task: `The earlier checker said the task is not done, but its proof did not hold. Its reason: ${parsed.task!.reason}` } : {}) };
 }
 
@@ -331,6 +355,8 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   // One folder for the checker's copies, so that the environment can point into it before the copy exists.
   const holder = mkdtempSync(join(realpathSync(tmpdir()), "markscheme-verify-"));
   const forgetHolder = onInterrupt(() => removeNow(holder));
+  const composeProject = newProject();
+  let clearDocker = (): void => {};
   let checked: Checked | undefined;
   const reasons: string[] = [];
   try {
@@ -338,8 +364,19 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     const env = repoEnv(checkerEnvironment(opts.env, project), pathSpellings(repo), join(root, basename(await realpath(repo))));
     delete env[SESSION_LOG];
     if (opts.sessionLog !== undefined) env[SESSION_LOG] = join(root, LOG_FILE);
+    const found = opts.wall ?? (await findWall(opts.env, { avoid: pathSpellings(repo) }));
+    const allowDocker = loadUserConfig(opts.env).allowDocker === true;
+    const docker = allowDocker ? dockerNow(project.env, pathSpellings(repo)) : undefined;
+    if (allowDocker) clearDocker = () => removeProject(composeProject, project.env, pathSpellings(repo));
+    const limits = { docker: allowDocker, ...(found.wall?.closes === "machine" ? {} : { reaches: found.wall ? "machine" as const : "all" as const }) };
+    const refusals = join(holder, "refusals");
+    const tmp = join(holder, "tmp");
+    await mkdir(tmp, { mode: 0o700 });
     const bash = findBinary("bash", opts.env, pathSpellings(repo));
-    const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), bash, Math.max(DEFAULT_PROOF_TIMEOUT_MS, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 5));
+    const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), {
+      bash, wall: found.wall, docker, project: composeProject, tmp, refusals,
+      limitMs: Math.max(DEFAULT_PROOF_TIMEOUT_MS, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 5),
+    });
     /** The copy for a checker, with the session log beside it. */
     const copyForChecker = async (): Promise<RepoCopy> => {
       const copy = await copyRepo(repo, { root, signal: abort.signal });
@@ -362,7 +399,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     // Worth saying when a missing checker changed who checked: with another lab's chosen, it did not.
     if (picked.candidates[0]?.independence !== "other-lab") warnings.push(...reasons.map((r) => `checker skipped, ${r}`));
 
-    const { prompt, schema } = buildBrief(input, { disposable: true, withheld: project.withheld, sessionLog: opts.sessionLog !== undefined, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
+    const { prompt, schema } = buildBrief(input, { disposable: true, ...limits, withheld: project.withheld, sessionLog: opts.sessionLog !== undefined, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
     for (const candidate of picked.candidates.slice(0, MAX_ATTEMPTS)) {
       const left = deadline - Date.now();
       if (abort.signal.aborted || left <= 0) {
@@ -432,6 +469,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       checkerDirs: dirs,
       fingerprint,
       signal: abort.signal,
+      wall: found,
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
       ...(opts.sessionLog === undefined ? {} : { sessionLog: opts.sessionLog }),
     });
@@ -440,7 +478,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     const askAgain = async (parsed: ParsedFindings, failed: ReturnType<typeof failedProofs>): Promise<ParsedFindings | undefined> => {
       const budget = Math.floor((deadline - Date.now()) * 0.6);
       if (abort.signal.aborted || budget < MIN_SECOND_LOOK_MS) return undefined;
-      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task, project.withheld, opts.sessionLog !== undefined);
+      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task, project.withheld, opts.sessionLog !== undefined, limits);
       const copy = await copyForChecker();
       try {
         const model = opts.model ?? candidate.model;
@@ -457,12 +495,13 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       }
     };
 
-    let settled = await settle(checked.parsed);
-    const failed = failedProofs(checked.parsed, settled);
+    const first = withoutRefusals(checked.parsed, refusalsIn(refusals));
+    let settled = await settle(first.parsed);
+    const failed = failedProofs(first.parsed, settled, first.refused);
     // Not when a proof could not be run here at all: a second one would meet the same trouble.
     if ((failed.claims.length > 0 || failed.task !== undefined) && !settled.warnings.some((w) => w.startsWith(REPLAY_TROUBLE))) {
-      const second = await askAgain(checked.parsed, failed).catch(() => undefined);
-      if (second) settled = mergeSecondLook(settled, await settle(second), failed.task !== undefined);
+      const second = await askAgain(first.parsed, failed).catch(() => undefined);
+      if (second) settled = mergeSecondLook(settled, await settle(withoutRefusals(second, refusalsIn(refusals)).parsed), failed.task !== undefined);
       else settled.warnings.push("a claim or the task was left open, and the checker could not be asked again");
     }
     const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
@@ -482,6 +521,8 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     return posted;
   } finally {
     opts.signal?.removeEventListener("abort", stop);
+    stopLeftovers(composeProject);
+    clearDocker();
     await rm(holder, { recursive: true, force: true });
     forgetHolder();
     forgetStop();

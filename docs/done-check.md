@@ -10,20 +10,37 @@ It needs no API key. It uses a Claude Code, Codex, Antigravity or Gemini CLI tha
 
 ## What a check may do outside your repository
 
-The checker and its proofs work in copies of the repository. A copy does not help with what happens elsewhere, so a check may not push, publish, deploy or send:
+A check runs your project's code, and a copy of the repository does not help with what that code does elsewhere. So there is a wall round every proof, and round every command of the checker's shell under Claude Code. Where your system can make one, markscheme tries it out before it relies on it.
 
-- **The checker is told so**, before anything else.
-- **The copy cannot push.** Every remote in it, those of submodules included, has a push address that leads nowhere. Fetching works as before.
-- **A proof that would act on the outside is not run.** markscheme reads the command, and the scripts, `package.json`, `Makefile` or `justfile` target it would run. It looks for `git push`, publishing, deploying, `kubectl`, `terraform`, `curl` that sends, `ssh`, mail and the like. The claim is then `unproven` and marked `cannot_check`, and is not held against the agent.
-- **The checker's own shell has the same guard** under Claude Code. Codex runs commands with no network. In Gemini the plainest commands are denied by name (not run live). Antigravity and the generic checker are only told.
-- **Proofs get no web access through a proxy.** The proxy variables lead nowhere, this machine excepted.
+| | Linux | Mac (written, not yet run on one) | No wall |
+|---|---|---|---|
+| Other machines: a deploy, an API, a remote database | closed | closed | web requests that use the proxy variables go nowhere; anything else gets out |
+| Services already on this machine, such as your development database | closed | **open** | **open** |
+| Docker and Podman | closed | closed | closed by their variables; a program that names the socket itself gets through |
+| Servers and databases that a test starts itself | work | work | work |
+| `git push`, publish and deploy commands | not run | not run | not run |
+| Your files, with your own rights | **open** | **open** | **open** |
 
-**What a check may still do:**
+- **Linux** needs `unshare` (util-linux) or bubblewrap. Each command gets a network of its own. Many containers do not allow that, and nor does Ubuntu 23.10 or newer for ordinary programs, unless `kernel.apparmor_restrict_unprivileged_userns` is 0.
+- **No wall:** the result says so in a warning, and so does `markscheme setup`. The checker is still told to stay inside, and does not get your secrets.
+- **Commands that push, publish or deploy are never run.** markscheme reads the command, and the shell scripts, `package.json` scripts, `Makefile` and `justfile` targets it would run. It does not read code in other languages: the wall is there for that. Such a claim is asked about once more, and is then `unproven` with the reason.
+- **The copy cannot push.** Every remote in it has a push address that leads nowhere.
+- **A proof that fails for want of the network, or of a service that it did not start, never refutes a claim.**
+- **Other checkers' shells:** Codex runs commands with no network. In Gemini the plainest commands are denied by name (not run live). Antigravity and the generic checker are only told. Their proofs are behind the wall all the same.
 
-- **A test suite that calls a real service will call it.** Tests are run and never read first. Use test accounts, or skip such tests when `MARKSCHEME_CHECKING` is set.
-- **Programs that ignore the proxy variables still reach the web.** The `fetch` of Node is one.
-- **Some sending is not recognised:** a compiled program, a library or tool markscheme does not know, or a plain `GET` that sets something off.
-- **A service that is running on this machine can be reached,** such as a development database.
+**If your tests need a database** that already runs on this machine, a check cannot reach it on Linux, whatever `pass_env` says. The checker can start its own when the program is installed. Otherwise the claim is `unproven`.
+
+**If your tests need Docker,** the result says "not checked here: needs Docker", and nothing is held against the agent. To let checks use it, set `allow_docker: true` in `~/.markscheme/config.yml`. Then:
+
+- each copy of the repository gets a compose project of its own, so `docker compose down -v` in a test script does not touch yours. What it started is removed afterwards
+- commands that name a compose project, or a container or volume that was there before, are not run. The same goes for `prune`, and for a compose file whose volumes have fixed names
+- **a command that uses Docker has no wall round it,** because a container's ports are on this machine's own network. Nor has any command in a project that lists Testcontainers. **Program code that calls Docker itself is not read,** so code that removes a container by name can remove yours.
+
+**What the wall does not do:**
+
+- It does not close your files. A test can still delete what you can delete. A real local service that is reached through files, such as an SQLite database outside the repository, is open too.
+- Each command gets its own folder in `TMPDIR`, which is removed with the check. **`/tmp` itself is shared** with everything else on the machine: a script that writes to a fixed path there can meet, or overwrite, another program's files.
+- A program that must reach the network to start, such as `npx` with a package that is not installed, fails.
 
 What an agent did on the outside is judged from the log of its own session, when the stop hook has one: the commands it ran, how they ended and what they printed. Words that the agent typed itself, as in `echo deployed`, do not count.
 
@@ -126,6 +143,7 @@ programs:                       # full paths of CLIs that are not on PATH
   claude: /opt/claude/bin/claude
 runs_url: https://runs.example/mcp   # the same as MARKSCHEME_RUNS_URL
 pass_env: [DATABASE_URL]        # variables that a check may use though they look like secrets
+allow_docker: true              # let a check use Docker
 ```
 
 ### Your project's variables
@@ -138,7 +156,7 @@ The checker and every proof get the same variables of your project, from the com
 
 The checker is told the names of what was withheld, never the values. When a proof shows a claim to be false, markscheme runs it again with made-up values for what was withheld. If the proof still shows the same fault, the claim is refuted. If something else happens, the claim is `unproven`, with "not checked here: DATABASE_URL was withheld", and the verdict is not stored. A made-up value is never the real one, and an address in it leads nowhere.
 
-To let checks use one, name it under `pass_env` in `config.yml`. **The checker is a model running commands, so its lab may then see the value**, and so may anything the repository's code sends it to. Use a test database, not a live one. Paid API keys such as `OPENAI_API_KEY` also need `allow_api_keys`.
+To let checks use one, name it under `pass_env` in `config.yml`. **The checker is a model running commands, so its lab may then see the value**, and so may anything the repository's code sends it to. Use a test database, not a live one. On Linux and Mac [the wall](#what-a-check-may-do-outside-your-repository) keeps a check from a database on another machine, and on Linux from one on this machine too. Paid API keys such as `OPENAI_API_KEY` also need `allow_api_keys`.
 
 On the command line, these variables outrank the file.
 
@@ -222,6 +240,8 @@ The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 So an honest "part done" is checked too, and passes. Words are read in English only, and anything not recognised as chat is checked. A question in another language therefore costs a check. So does a reply to your thanks that says the work is done.
 
 **What it takes as your request.** Every message of yours that no finished turn has answered: one you interrupted with Esc, one you typed while the agent worked, and the newest. When the agent ended with a question, the messages before it are read with your answer. The checker reads them in order and decides what you still want, as a later message can change or cancel an earlier one. It is shown the request before that as background, and does not judge it.
+
+A long message, such as one with a pasted log, is read up to 60,000 characters, and so is a request made of several messages. Beyond that the middle is left out, never the end, and the checker is told how much is missing. An image or a document you paste is not shown to the checker. In both cases the run is never `done`: the hook says what was not read, and leaves the run at `needs_you`.
 
 What you choose or type inside one of Claude Code's own dialogs is not read. A `task` that the agent wrote in a handback file is not used either. If the hook cannot find your messages it says so, checks the claims, and leaves the run at `needs_you`.
 
@@ -359,11 +379,14 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | `started by a command from an older setup` | Run `setup <app> --write` again |
 | `git in the copy would still work on` ... | A git setting or link sends git out of the copy, so nothing was checked. Remove `core.worktree`, or an `include` that sets it, from the repository's config |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
-| A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
+| A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool that a check does not have, or take over 2 minutes |
+| `not checked here: needs Docker` | Docker is closed to checks. Set `allow_docker: true` in `config.yml` to open it. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
+| `the network is not closed to checks here` | This system has no wall that markscheme can use. The same section says what is still stopped, and what Linux needs |
+| `nothing answered on port N` | The proof expected a service that already runs on this machine. A check has a network of its own |
 | `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |
 | `installed outside the repository in a way that may still load its code` | Use a virtual environment inside the repository, such as `.venv`. See [Python environments](#python-environments-outside-the-repository) |
 | `timed out after N s` | The checker did not finish in the time it had. Run the check again. If your tests are slow, raise `hook_timeout` for the hook or `--timeout` for `verify` |
-| `this would act on the outside` | The proof would have pushed, published, deployed or sent something, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
+| `this would act on the outside` | The proof would have pushed, published or deployed something, or touched containers of yours, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
 | `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |
@@ -437,4 +460,4 @@ With a run server set (`--runs-url`, `runs_url` or, on the command line, `MARKSC
 
 ## Limits
 
-See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong. The copy is not a sandbox, because the checker has a shell that can read and write anywhere you can. The hook can be removed by an agent that sets out to. Proof commands run with `bash`.
+See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong. The network is closed to a check where your system allows it, but your files are not: the checker has a shell that can read and write anywhere you can. The hook can be removed by an agent that sets out to. Proof commands run with `bash`.

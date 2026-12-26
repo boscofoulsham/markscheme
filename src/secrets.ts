@@ -415,7 +415,7 @@ function assignsCredential(secret: string, before: string, after: string): boole
  * cache_key).
  */
 const CONFIG_SECRET_KEYS =
-  "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
+  "password|passwd|passphrase|pass|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
 /** CONFIG_SECRET_KEYS as a whole key, in any letter case. */
 const CONFIG_SECRET_KEY = new RegExp(`^(?:${CONFIG_SECRET_KEYS})$`, "i");
 
@@ -734,14 +734,14 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
   // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
   // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
-  // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
+  // settings), token, access_token, refresh_token and id_token (an OAuth token response), SessionToken (AWS), api_key and apikey, and auth
   // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The whole string is the secret (isJsonSecret).
   // It counts whatever its shape (isQuotedSecret), so {"password": "correct-horse-battery-staple"} is redacted, and
   // {"password": "at least 12 characters"} and {"api_key": "<your key>"} are kept. For a bare token, secret or auth
   // (AMBIGUOUS_JSON_KEY) it must not be joined words (isLabelledSecret), so {"token": "next_page_cursor"} is kept.
   {
     pattern:
-      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?|session_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
     accepts: isJsonSecret,
   },
   // A whole quoted string that a secret name sets, closed by the same quote on the same line (isQuotedSecretLiteral):
@@ -821,7 +821,7 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A password given on the command line of a tool that takes one, after the tool's name (COMMAND_ARGS): curl's -u,
   // -U, --user and --proxy-user user:password (only the password is redacted), the MySQL and MariaDB tools' -p<password>
   // and --password=<password> (MYSQL_COMMANDS; "-p password" with a space asks for the password, and -P is the port),
-  // docker, podman, buildah and skopeo login's -p and --password, and sshpass -p. The password must be a credential
+  // docker, podman, buildah and skopeo login's -p and --password, redis-cli's -a and --pass, and sshpass -p. The password must be a credential
   // literal (isCredentialLiteral), so `curl -u "$USER:$PASS"` and `mysql -p` are kept. The -p of other tools (mkdir -p,
   // cp -p, docker run -p 8080:80, ssh -p 2222) is never read, since each rule starts at its own command's name.
   {
@@ -840,6 +840,15 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
       `((?<![\\w.-])(?:docker|podman|buildah|skopeo)[ \\t]+login${COMMAND_ARGS}[ \\t]+(?:-p[ \\t]*|--password(?:[ \\t]+|=))['"]?)(${CREDENTIAL_CHARS})`,
       "g",
     ),
+    accepts: isCredentialLiteral,
+  },
+  {
+    pattern: new RegExp(`((?<![\\w.-])(?:redis|valkey)-cli${COMMAND_ARGS}[ \\t]+(?:-a[ \\t]*|--pass(?:[ \\t]+|=))['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
+  // echo <password> | docker login --password-stdin.
+  {
+    pattern: new RegExp(`((?<![\\w.-])(?:echo|printf)(?:[ \\t]+-\\w{1,3}){0,3}(?:[ \\t]+['"]?%s(?:\\\\n)?['"]?)?[ \\t]+['"]?)(${CREDENTIAL_CHARS})(?=['"]?[ \\t]{0,20}\\|[^\\n|;]{0,300}--password-stdin)`, "g"),
     accepts: isCredentialLiteral,
   },
   {

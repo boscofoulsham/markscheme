@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +7,10 @@ import { renderResult } from "../src/verify/index.ts";
 import { rollUp, settleFindings } from "../src/verify/settle.ts";
 import { formatSessionLog } from "../src/verify/session-log.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
+import { findWall } from "../src/verify/wall.ts";
+
+const { wall } = await findWall(process.env);
+const none = { why: "made up" };
 
 let repo: string;
 beforeEach(() => {
@@ -21,17 +26,17 @@ const env = { PATH: process.env.PATH, HOME: process.env.HOME };
 describe("a check that stays inside", () => {
   const task = (verdict: string, command: string, extra: object = {}) => ({ verdict, reason: "gap", proofs: [{ command, exit_code: 0, output_contains: "" }], ...extra });
 
-  it("refuses a proof that acts on the outside before it runs, and holds nothing against the builder", async () => {
+  it("refuses a proof that acts on the outside before it runs, and never calls that something that cannot be checked", async () => {
     const mark = join(repo, "..", `${repo.split("/").pop()}-ran`);
-    writeFileSync(join(repo, "deploy.sh"), `touch ${mark}\ncurl -X POST https://deploy.invalid/x\n`);
+    writeFileSync(join(repo, "deploy.sh"), `touch ${mark}\ngit push\n`);
     for (const verdict of ["verified", "refuted"]) {
       const result = await settleFindings({ input: input(["it is deployed", "value is 41"]), findings: { findings: [finding(0, verdict, "sh deploy.sh"), finding(1, "verified", "cat value.txt", "41")], task: task("not_done", "git push origin main") }, repo, env });
-      expect(result.claims[0]).toMatchObject({ verdict: "unproven", cannot_check: true, proofs: [{ replay: "not_run" }] });
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", proofs: [{ replay: "not_run" }] });
       expect(result.claims[0]!.evidence).toContain("deploy.sh");
       expect(result.claims[0]!.evidence).toContain("act on the outside");
       expect(result.claims[1]).toMatchObject({ verdict: "verified" });
-      expect(result.claims[1]).not.toHaveProperty("cannot_check");
-      expect(result.task_check).toMatchObject({ state: "unknown", cannot_check: true });
+      expect(result.task_check).toMatchObject({ state: "unknown", doubt: "gap" });
+      expect(JSON.stringify(result)).not.toContain("cannot_check");
     }
     expect(existsSync(mark)).toBe(false);
     // One proof that stays inside is enough.
@@ -39,17 +44,74 @@ describe("a check that stays inside", () => {
     expect((await settleFindings({ input: input(["a"]), findings: [both], repo, env })).claims[0]).toMatchObject({ verdict: "refuted" });
   });
 
-  it("gives a proof no way to the web, and this machine still", async () => {
+  it("without a wall, gives a proof no way to the web by the usual variables, and says that there is none", async () => {
     const print = "for n in HTTP_PROXY https_proxy ALL_PROXY; do printenv $n; done; echo $NO_PROXY; env | grep -ci npm_config_proxy";
-    const result = await settleFindings({ input: input(["p"]), findings: [finding(0, "verified", print, "127.0.0.1:9", 1)], repo, env: { ...env, HTTPS_PROXY: "http://proxy.acme:3128", npm_config_proxy: "http://proxy.acme:3128", NO_PROXY: "acme.dev" } });
+    const result = await settleFindings({ input: input(["p"]), findings: [finding(0, "verified", print, "127.0.0.1:9", 1)], repo, wall: none, env: { ...env, HTTPS_PROXY: "http://proxy.acme:3128", npm_config_proxy: "http://proxy.acme:3128", NO_PROXY: "acme.dev" } });
     const out = result.claims[0]!.proofs[0]!.replay_output!;
     expect(out.match(/http:\/\/127\.0\.0\.1:9/g)).toHaveLength(3);
     expect(out).toContain("localhost,127.0.0.1,::1");
     expect(out).not.toContain("acme");
     // Failing for want of the web does not make a claim false.
-    const web = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", "curl -sS http://acme.invalid/", "curl", 7)], repo, env });
-    expect(web.claims[0]!.verdict, web.claims[0]!.evidence).toBe("unproven");
-    expect(web.claims[0]!.evidence).toContain("needs the network");
+    expect(result.warnings.filter((w) => w.includes("the network is not closed to checks here (made up)"))).toHaveLength(1);
+    for (const [wall, code] of [[none, 7], [undefined, 6]] as const) {
+      const web = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", "curl -sS http://acme.invalid/", "curl", code)], repo, env, ...(wall ? { wall } : {}) });
+      expect(web.claims[0]!.verdict, web.claims[0]!.evidence).toBe("unproven");
+      expect(web.claims[0]!.evidence).toContain("needs the network");
+    }
+    writeFileSync(join(repo, "ping.sh"), "curl -s http://acme.invalid/\n");
+    expect((await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", "sh ping.sh", "", 6)], repo, env })).claims[0]!.evidence).toContain("needs the network");
+  });
+
+  it.skipIf(!wall)("runs a proof behind the wall, with a folder of its own for temporary files that goes with it", async () => {
+    let calls = 0;
+    const service = createServer((c) => { calls++; c.end(); });
+    await new Promise<void>((done) => { service.listen(0, "127.0.0.1", done); });
+    const { port } = service.address() as { port: number };
+    // In code, where nothing is read: only the wall is in the way.
+    writeFileSync(join(repo, "deploy.mjs"), `const responses = [await fetch("http://127.0.0.1:${port}", { method: "POST" })]; console.log(responses.length);\n`);
+    const result = await settleFindings({ input: input(["it deploys", "t"]), findings: [finding(0, "verified", "node deploy.mjs", "1"), finding(1, "verified", "touch $TMPDIR/a; echo $TMPDIR", "markscheme-tmp")], repo, env });
+    service.close();
+    expect(result.claims.map((c) => c.verdict)).toEqual(["unproven", "verified"]);
+    if (wall?.closes === "machine") expect(calls).toBe(0);
+    expect(existsSync(result.claims[1]!.proofs[0]!.replay_output!.trim())).toBe(false);
+    expect(result.warnings.join()).not.toContain("the network is not closed");
+  });
+
+  it.skipIf(process.platform !== "linux")("leaves no daemon running that a proof started", async () => {
+    // Twice removed from the shell, in a session of its own, as pg_ctl starts Postgres.
+    const start = "(setsid sh -c 'sleep 300 & echo $! > pid; exit' >/dev/null 2>&1 &) ; sleep 0.5; cat pid; exit 3";
+    const result = await settleFindings({ input: input(["d"]), findings: [finding(0, "verified", start, "", 3)], repo, env });
+    const pid = result.claims[0]!.proofs[0]!.replay_output!.trim();
+    expect(pid).toMatch(/^\d+$/);
+    expect(existsSync(`/proc/${pid}`) && !/ Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))).toBe(false);
+  });
+
+  it("does not check what needs Docker, holds nothing against the builder, and says how to let it", async () => {
+    writeFileSync(join(repo, "up.js"), "console.error(`Cannot connect to the Docker daemon at ${process.env.DOCKER_HOST}. Is the docker daemon running?`); process.exit(1);\n");
+    // The script says nothing of why it failed.
+    writeFileSync(join(repo, "test.sh"), "set -e\ndocker compose up -d >/dev/null 2>&1\n");
+    const findings = { findings: [finding(0, "refuted", "node up.js", "Cannot connect", 1), finding(2, "refuted", "bash -x test.sh", "docker compose", 127), finding(3, "refuted", "bash -x test.sh", "docker compose", 1), { claim: 1, verdict: "unproven", cannot_check: true, reason: "this needs Docker", proofs: [] }], task: task("not_done", "node up.js", { proofs: [{ command: "node up.js", exit_code: 1, output_contains: "" }] }) };
+    const result = await settleFindings({ input: input(["a", "b", "c", "d"]), findings, repo, env });
+    for (const claim of result.claims) {
+      expect(claim).toMatchObject({ verdict: "unproven", cannot_check: true });
+      expect(claim.evidence).toMatch(/^not checked here: needs Docker\. /);
+    }
+    expect(result.task_check).toMatchObject({ state: "unknown", cannot_check: true });
+    expect(result.warnings.filter((w) => w.includes("allow_docker: true in ~/.markscheme/config.yml"))).toHaveLength(1);
+  });
+
+  it.each([
+    ["Error: connect ECONNREFUSED 127.0.0.1:5432", "npm test", true],
+    ['psql: error: connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused', "DATABASE_URL=postgres://localhost:5432/x npm test", true],
+    ["connect ECONNREFUSED ::1:4000", "npm run e2e", true],
+    ['connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: Connection refused', "npm test", true],
+    // Its own server is not there, which is what the claim is about.
+    ["curl: (7) Failed to connect to localhost port 4000 after 0 ms: Couldn't connect to server", "PORT=4000; true", false],
+    ["Error: connect ECONNREFUSED 127.0.0.1:41523", "npm test", false],
+  ])("does not refute for want of a service that the proof did not start: %s", async (words, command, missing) => {
+    const result = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", `${command === "npm test" || command.endsWith("e2e") ? "true" : command.replace("npm test", "true")}; cat out.txt; exit 1`, "onnect", 1)], repo: (writeFileSync(join(repo, "out.txt"), `${words}\n`), repo), env });
+    expect(result.claims[0]!.verdict, result.claims[0]!.evidence).toBe(missing ? "unproven" : "refuted");
+    if (missing) expect(result.claims[0]!.evidence).toContain("the command must start the service itself");
   });
 
   it.each([

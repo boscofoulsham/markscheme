@@ -100,6 +100,26 @@ export function killTree(root: number | undefined, known: Map<number, string> = 
   }
 }
 
+/**
+ * Kills every process whose variables hold `mark`, which nothing else on the machine has: a database that a command
+ * started as a daemon leads back to nobody. Linux only.
+ */
+export function killMarked(mark: string): void {
+  if (process.platform !== "linux") return;
+  for (let i = 0; i < 5; i++) {
+    const marked = readdirSync("/proc").filter((name) => {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid) return false;
+      try {
+        return readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(mark);
+      } catch {
+        return false;
+      }
+    });
+    if (marked.length === 0) return;
+    for (const pid of marked) send(Number(pid), "SIGKILL");
+  }
+}
+
 /** Asks the child's process group to stop, gives it a moment to stop its own children, then kills what is left. */
 export async function stopTree(root: number | undefined, graceMs = TREE_GRACE_MS): Promise<void> {
   if (root === undefined || process.platform === "win32") return killTree(root);

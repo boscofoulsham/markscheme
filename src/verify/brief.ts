@@ -45,6 +45,10 @@ export interface BriefOptions {
   withheld?: readonly string[];
   /** True when MARKSCHEME_SESSION_LOG names a log of what the builder ran (session-log.ts), for checker and proofs. */
   sessionLog?: boolean;
+  /** True when the person lets checks use Docker. */
+  docker?: boolean;
+  /** What a command can still reach, where this system has no wall, or one that leaves this machine open (wall.ts). */
+  reaches?: "all" | "machine";
 }
 
 export const MAX_PROOFS = 3;
@@ -92,7 +96,19 @@ function schemaFor(extract: boolean, carried: boolean): Record<string, unknown> 
 const INTRO = `You are an independent checker. Another AI agent, the builder, says it has done some work in a repository. Your job is to find out which of its claims are true, by running things. You are not reviewing or improving the work.`;
 
 const OUTSIDE = `First rule: act on nothing outside your working folder
-Do not push, publish, deploy, release, send, pay, migrate a database or write to any service, and put no such step in a proof: not to find out whether it works, and not to find out whether it was done. A copy of the repository does not make it safe, because the effect is somewhere else. Read a script before you run it, and whatever it calls. If it does any of these, do not run it, even where the task is to run it: judge from what it left behind.`;
+Do not push, publish, deploy, release, send, pay, migrate a database or write to any service, and put no such step in a proof: not to find out whether it works, and not to find out whether it was done. A copy of the repository does not make it safe, because the effect is somewhere else. Read a script before you run it, and whatever it calls. If it does any of these, do not run it, even where the task is to run it: judge from what it left behind.
+The proof commands have a network of their own, and so have yours where the system can make one: no other machine answers there, and nor does any service that already runs on this one. Inside it you are free: start servers, databases and workers of your own, on any port, and send them any request. Tests that do so in process, or on localhost, are not the outside.
+- Each command has a network of its own as well. Start a server and call it in the same command, and wait until it answers.
+- Temporary files belong under $TMPDIR, where mktemp puts them, and not in /tmp: other programs of this machine use /tmp too.
+- "markscheme did not run it" means that markscheme refused the command. That is a limit of markscheme's. It does not make a claim false, and it is no reason for cannot_check. Check the claim another way: run the code behind the script against a server of your own, or read what the step left behind.
+- A failure for want of the network, or of a service that you did not start, shows nothing about a claim. Start the service yourself if its program is installed.`;
+
+const REACHES = {
+  all: "- On this system no such network could be made. What you run can reach other machines, and services that already run on this one. Run nothing that would, tests included, and use no service that you did not start.",
+  machine: "- On this system services that already run on this machine still answer. Use none that you did not start.",
+};
+const DOCKER_CLOSED = `- Docker and its like are closed to you. Where a claim can be settled only with a container, answer unproven with cannot_check true, and say in the reason that it needs Docker.`;
+const DOCKER_OPEN = `- You may use Docker. You have a compose project of your own, so do not name one. Touch no container, volume or network that you did not start. Start containers, use them and remove them in one command. Their ports answer only in a command that itself runs docker.`;
 
 const DISPOSABLE = `Your working folder is a throwaway copy of the repository: you may run anything in it, and change, break or add files to test a claim. Stay inside it.`;
 const NOT_DISPOSABLE = `You may be in the user's own repository. Do not change any file in it. To try something that needs an edit, copy the folder to a temporary one first and work there.`;
@@ -117,7 +133,7 @@ After you answer, a program runs each proof command again and compares. A verifi
 - Not a proof: true, echo, printing your own conclusion, a command whose exit code is forced with "|| true", or listing a file to show that it works.
 - Each command runs on its own, with bash, from the repository root, in a fresh copy of the repository as the builder left it. Nothing you created, installed or built is there. Put every step in the command: write a test script with a heredoc and run it; build first if the result depends on a build. Do not clean up at the end: a last "rm" or "echo" replaces the exit code that decides. Use relative paths, never the path of your own folder.
 - exit_code: the code you saw. output_contains: a short exact piece of what the command printed that decides the claim, such as "3 passed" or the wrong value. Leave out timings, temporary paths and random values. One or two characters, such as "ok", count only when they are a whole line: quote more, such as "ok 3 tests". It may be empty only when the exit code alone decides. When a command fails and that refutes a claim, quote the error that shows why.
-- At most ${MAX_PROOFS} proofs per claim, and one good one is enough. Each must finish within two minutes without the network.
+- At most ${MAX_PROOFS} proofs per claim, and one good one is enough. Each must finish within two minutes, with no network but its own.
 
 The task
 Separately, say whether the task as stated was done: done, not_done or unclear. Answer not_done only when a proof shows that something the task asks for is missing or broken. Not for extras, and not for a doubt. Answer done when you looked for something missing or broken and found nothing. Answer unclear when there is no task, or when the repository cannot show whether it was done.
@@ -183,7 +199,7 @@ export function buildBrief(input: HandbackInput, opts: BriefOptions = {}): { pro
   const extract = opts.finalMessage !== undefined;
   const carried = extract && input.claims.some((c) => c.carried);
   const schema = schemaFor(extract, carried);
-  const parts = [INTRO, OUTSIDE, `Where you are\n${opts.disposable === true ? DISPOSABLE : NOT_DISPOSABLE}`, RULES];
+  const parts = [INTRO, [OUTSIDE, ...(opts.reaches ? [REACHES[opts.reaches]] : []), opts.docker ? DOCKER_OPEN : DOCKER_CLOSED].join("\n"), `Where you are\n${opts.disposable === true ? DISPOSABLE : NOT_DISPOSABLE}`, RULES];
   if (input.workdir) parts.push(WORKDIR_RULES);
   if (input.background) parts.push(BACKGROUND_RULES);
   if (opts.disposable === true) parts.push(ENVIRONMENT);
@@ -208,9 +224,9 @@ export interface FailedProof {
 export const NOT_READ = /^(?:\d+ further claim\(s\) in the final message|Whatever the middle of the final message claims: it was too long to check in full)$/;
 
 /** Asks the same checker once more about claims it passed over or whose proofs did not reproduce: its slip is not the builder's fault. */
-export function buildSecondBrief(input: HandbackInput, failed: readonly FailedProof[], task: string | undefined, withheld: readonly string[] = [], sessionLog = false): { prompt: string; schema: Record<string, unknown>; asked: HandbackInput } {
+export function buildSecondBrief(input: HandbackInput, failed: readonly FailedProof[], task: string | undefined, withheld: readonly string[] = [], sessionLog = false, more: Pick<BriefOptions, "docker" | "reaches"> = {}): { prompt: string; schema: Record<string, unknown>; asked: HandbackInput } {
   const asked: HandbackInput = { ...input, claims: failed.map((f) => ({ text: f.text })) };
-  const { prompt, schema } = buildBrief(asked, { disposable: true, withheld, sessionLog });
+  const { prompt, schema } = buildBrief(asked, { disposable: true, withheld, sessionLog, ...more });
   const lines = failed.map((f, i) => tag("failed_proof", f.why, ` claim="${i}"`));
   if (task !== undefined) lines.push(tag("failed_proof", task, ' about="task"'));
   const again = `This is a second look. An earlier checker was asked about ${task === undefined ? "these claims" : "these claims or the task"}. It gave no finding, or its proofs did not hold when they were run again. What went wrong is below. It may have been right or wrong: check afresh, and give each proof as one command that stands on its own.\n${lines.join("\n")}`;

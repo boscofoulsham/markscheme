@@ -11,6 +11,7 @@
 //     claude: /opt/claude/bin/claude
 //   runs_url: https://runs.example/mcp # send run state to this server, with MARKSCHEME_RUNS_TOKEN
 //   hook_timeout: 600                 # seconds the stop hook may take; 300 when not set, 840 at most
+//   allow_docker: true                # let a check use Docker; off by default, as a check could then change what is in it
 //   allow_api_keys: true              # let a check use a paid API key or gateway; off by default
 //
 // On the command line MARKSCHEME_GENERIC_COMMAND, MARKSCHEME_CLAUDE_BIN (_CODEX_, _GEMINI_, _ANTIGRAVITY_),
@@ -49,6 +50,7 @@ export interface UserConfig {
   checker?: string;
   generic?: GenericConfig;
   allowApiKeys?: boolean;
+  allowDocker?: boolean;
   /** Seconds. */
   hookTimeout?: number;
   /** Why `hook_timeout` was not used as it stands. */
@@ -132,6 +134,8 @@ export function loadUserConfig(env: Env): UserConfig {
   if (typeof data.checker === "string" && data.checker.trim()) config.checker = data.checker.trim();
   if (typeof data.allow_api_keys === "boolean") config.allowApiKeys = data.allow_api_keys;
   else if (data.allow_api_keys !== undefined) config.error = "allow_api_keys must be true or false";
+  if (typeof data.allow_docker === "boolean") config.allowDocker = data.allow_docker;
+  else if (data.allow_docker !== undefined) config.error = "allow_docker must be true or false";
   if (data.hook_timeout !== undefined && data.hook_timeout !== null) {
     const seconds = data.hook_timeout;
     if (typeof seconds !== "number" || !(seconds > 0)) config.hookTimeoutError = `hook_timeout in config.yml must be a number of seconds, so the usual ${DEFAULT_HOOK_TIMEOUT_S} are used`;

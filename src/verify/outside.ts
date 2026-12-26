@@ -1,19 +1,28 @@
-// Says whether a command would act on something outside the copy: push, publish, deploy, send. A check may not, since a
-// copy of the repository does not help there. The command is read, and so are the scripts of the repository it would
-// run: shell, Python, JavaScript, package.json, Makefile and justfile. Nothing is run to find out.
+// Says whether a command would push, publish, deploy or send, or touch the person's own containers. Only commands are
+// read: the one given, and those in the shell scripts, package.json scripts, Makefile and justfile that it would run.
+// Code in other languages is not read. What such code can reach is for the wall (wall.ts).
 //
 // Only what would really be executed counts: a branch of `case "$1"` that is not taken, a function nobody calls, or
-// another target of the Makefile does not. A run of tests is never looked into, as tests mock and start servers.
-//
-// Limits: this catches the ordinary ways and not all of them. A test suite that calls a real service does call it. A
-// compiled program, a library with its own names for sending, a tool not listed here, and an address fetched for its
-// effect (a GET) are not seen. Where a script depends on something unknown, such as a variable, both ways are assumed.
+// another target of the Makefile does not. Where something is unknown, such as a variable, both ways are assumed.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isUnder } from "../agents/program.ts";
+import { parse } from "yaml";
 import { segments, words } from "./shell.ts";
+
+/** "all": there is no wall. "machine": services on this machine only. "none": nothing. */
+export type Reach = "all" | "machine" | "none";
+
+export interface DockerUse {
+  /** The names and ids of the containers, volumes and networks that were there before. Left out when Docker is closed. */
+  existing?: readonly string[] | undefined;
+  /** The compose project that the check was given. */
+  project?: string | undefined;
+  /** Set to true when a command that uses Docker is seen. */
+  used?: boolean;
+}
 
 const MAX_BYTES = 256 * 1024;
 const MAX_DEPTH = 12;
@@ -33,11 +42,12 @@ interface World {
   copied: Array<readonly [string, string]>;
   /** Files being read further up: a script that starts itself is not followed again. */
   open: readonly string[];
-  /** Something was started in the background, so a service on this machine can be the proof's own. */
-  serves: { yes: boolean };
   budget: { left: number };
   /** True once PATH was changed, when a program written by the command may stand in for a real one. */
   ownPath: { yes: boolean };
+  /** What a program can reach, by the wall that stands round it: see Reach. */
+  reach: Reach;
+  docker: DockerUse;
 }
 
 const read = (world: World, path: string): string | undefined => {
@@ -77,20 +87,9 @@ const portOf = (address: string): number | undefined => {
   return found?.[1] === "https" ? 443 : 80;
 };
 
-/** Whether something on this machine listens there now, before the command has run. */
-function listening(port: number): boolean {
-  try {
-    const hex = port.toString(16).toUpperCase().padStart(4, "0");
-    return ["/proc/net/tcp", "/proc/net/tcp6"].some((file) => existsSync(file) && new RegExp(`^\\s*\\d+: [0-9A-F]+:${hex} \\S+ 0A `, "m").test(readFileSync(file, "utf8"))) || (process.platform !== "linux" && connects(port));
-  } catch {
-    return connects(port);
-  }
-}
-const connects = (port: number): boolean =>
+/** Whether something on this machine listens there now, before the command has run: somebody's own service. */
+const listening = (port: number): boolean =>
   spawnSync(process.execPath, ["-e", `require("net").connect(${port},"127.0.0.1").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))`], { timeout: 2000 }).status === 0;
-
-/** A server that the command starts can only be the one that answers where nothing listens yet. A port that is not written out is taken to be its own. */
-const isOwnService = (addresses: readonly string[], starts: boolean): boolean => starts && !addresses.some((a) => { const port = portOf(a); return port !== undefined && listening(port); });
 
 /** The first words that are not options, with the options that take a value left out along with their value. */
 function subcommands(args: readonly string[], valued: RegExp = /^$/): string[] {
@@ -111,10 +110,10 @@ const WRITERS: Array<{ programs: RegExp; valued?: RegExp; writes: RegExp; does: 
   { programs: /^(?:twine|gem|nuget|vsce|ovsx)$/, writes: /^(?:upload|push|publish|yank|unpublish)\b/, does: "publishes" },
   { programs: /^(?:poetry|uv|flit|hatch|maturin|pdm|cargo|dart|flutter|changeset|lerna|deno|jsr|conda|anaconda|composer)$/, writes: /^(?:publish|yank|upload|release|pub publish|owner)\b/, does: "publishes" },
   { programs: /^(?:goreleaser|release-it|semantic-release|np|standard-release)$/, writes: /^(?!(?:check|build|init)\b)/, does: "publishes" },
-  { programs: /^(?:mvn|mvnw|gradle|gradlew|sbt)$/, writes: /(?:^|[\s:])(?:deploy|release:perform|publish(?!ToMavenLocal)\w*|uploadArchives|jib|bootBuildImage --publish)\b/, does: "publishes" },
+  { programs: /^(?:mvn|mvnw|gradle|gradlew|sbt)$/, writes: /(?:^|[\s:])(?:deploy|release:perform|publish(?!ToMavenLocal|Local|M2)\w*|uploadArchives|jib|bootBuildImage --publish)\b/, does: "publishes" },
   { programs: /^dotnet$/, writes: /^nuget (?:push|delete)\b/, does: "publishes" },
   { programs: /^mix$/, writes: /^hex\.publish\b/, does: "publishes" },
-  { programs: /^(?:docker|podman|nerdctl|buildah)$/, writes: /^(?:push|login|(?:image|compose|manifest|stack|service) (?:push|deploy|update|create|rm))\b/, does: "writes to a registry or a cluster" },
+  { programs: /^(?:docker|docker-compose|podman|nerdctl|buildah)$/, writes: /^(?:push|login|(?:image|compose|manifest|stack|service) (?:push|deploy|update|create|rm))\b/, does: "writes to a registry or a cluster" },
   { programs: /^(?:skopeo|crane|oras|cosign)$/, writes: /^(?:copy|sync|delete|push|cp|append|mutate|tag|sign|attach)\b/, does: "writes to a registry" },
   { programs: /^(?:kubectl|oc|k)$/, valued: /^(?:-n|--namespace|--context|--kubeconfig|--cluster|-f|--filename|-l|-o)$/, writes: /^(?:apply|create|delete|patch|replace|scale|autoscale|edit|label|annotate|expose|run|exec|cp|drain|cordon|uncordon|taint|set|debug|rollout (?:restart|undo|pause|resume))\b/, does: "changes a cluster" },
   { programs: /^helm$/, writes: /^(?:install|upgrade|uninstall|delete|rollback|push)\b/, does: "changes a cluster" },
@@ -180,28 +179,71 @@ function webRequest(name: string, args: readonly string[]): { sends: boolean; ad
   return { sends, addresses };
 }
 
-function gitWrites(args: readonly string[], whole: string): boolean {
+function gitWrites(args: readonly string[], world: World, whole: string): boolean {
   let at = 0;
   while (at < args.length && args[at]!.startsWith("-")) at += /^(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)$/.test(args[at]!) ? 2 : 1;
   const [what = "", ...rest] = args.slice(at);
   if (rest.some((a) => a === "--dry-run" || a === "--help" || a === "-h" || (a === "-n" && what === "push"))) return false;
   if (what === "push") {
     // To a repository the command makes itself, in a test of a release script for example.
-    const made = [...whole.matchAll(/\bgit\b[^\n;|&]*\b(?:init|clone)\b[^\n;|&]*--(?:bare|mirror)\b[^\n;|&]*/g)].flatMap((m) => words(m[0]).map((w) => w.value));
+    const made = [...whole.matchAll(/\bgit\b[^\n;|&]*\b(?:init|clone)\b[^\n;|&]*--(?:bare|mirror)\b[^\n;|&]*/g)].flatMap((m) => words(m[0]).map((w) => expand(w.value, world)));
     const to = rest.find((a) => !a.startsWith("-"));
-    return to === undefined || !made.includes(to);
+    const remote = [...whole.matchAll(/\bgit\b[^\n;|&]*\bremote\s+(?:add|set-url)\s[^\n;|&]*/g)].map((m) => words(m[0]).map((w) => expand(w.value, world))).find((list) => to !== undefined && list.includes(to));
+    return to === undefined || !(made.includes(to) || remote?.some((word) => made.includes(word)));
   }
   return what === "send-email" || (what === "svn" && rest[0] === "dcommit") || (/^(?:lfs|subtree|p4)$/.test(what) && /^(?:push|submit)$/.test(rest[0] ?? ""));
 }
 
+const CONTAINERS = /^(?:docker|docker-compose|podman|podman-compose|nerdctl)$/;
+const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml", "compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml"];
+
+/** Volumes that a compose file gives one name for every project, so that they are the person's own as well. */
+function sharedVolumes(files: readonly string[], world: World): string[] {
+  return files.flatMap((file) => {
+    try {
+      const { volumes } = parse(read(world, file) ?? "") as { volumes?: Record<string, { name?: unknown; external?: unknown } | null> };
+      return Object.entries(volumes ?? {}).flatMap(([key, v]) => (v?.external || (typeof v?.name === "string" && !v.name.includes("COMPOSE_PROJECT_NAME")) ? [String(v.name ?? key)] : []));
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** What a command would do to containers and volumes that were there before, or undefined. A project of its own is what it gets. */
+function touchesContainers(name: string, args: readonly string[], world: World, whole: string): string | undefined {
+  const text = args.join(" ");
+  const compose = name.endsWith("-compose") ? args : args[0] === "compose" ? args.slice(1) : undefined;
+  if (compose) {
+    if (compose.some((a) => /^(?:-p|--project-name(?:=.*)?)$/.test(a)) || /\bCOMPOSE_PROJECT_NAME=/.test(whole) || world.vars.get("COMPOSE_PROJECT_NAME") !== world.docker.project) return "names a compose project, which can be the person's own";
+    const given = compose.flatMap((a, i) => (/^(?:-f|--file)$/.test(a) ? [compose[i + 1] ?? ""] : /^--file=/.test(a) ? [a.slice(7)] : []));
+    const shared = sharedVolumes((given.length > 0 ? given : COMPOSE_FILES).map((file) => resolve(world.cwd, file)), world);
+    return shared.length > 0 ? `uses the volume ${shared[0]}, which the person's own project uses too` : undefined;
+  }
+  if (/^(?:-H|--host|-c|--context)\b/.test(text) || /^context (?:use|rm|update)\b|^swarm\b/.test(text)) return "chooses another Docker";
+  if (/\bprune\b/.test(text)) return "removes containers or volumes that are not the check's own";
+  const verb = /^(?:container |volume |network |image )?(rm|rmi|remove|stop|kill|restart|start|exec|cp|pause|unpause|rename|update|disconnect|commit)$/.exec(args.slice(0, /^(?:container|volume|network|image)$/.test(args[0] ?? "") ? 2 : 1).join(" "))?.[1];
+  if (verb === undefined) return undefined;
+  const targets = args.slice(1).flatMap((a) => a.split(/\s+/)).filter((a) => !a.startsWith("-"));
+  const existing = world.docker.existing ?? [];
+  const theirs = targets.find((t) => existing.some((e) => e === t.replace(/:.*$/s, "") || (/^[0-9a-f]{4,}$/.test(t) && (e.startsWith(t) || t.startsWith(e)))));
+  if (theirs !== undefined) return `acts on ${theirs}, which was there before the check`;
+  return /\b(?:ps|ls|list)\b/.test(text) || (/\bxargs\b/.test(whole) && /^(?:rm|rmi|stop|kill|remove)$/.test(verb)) ? "acts on whatever containers it finds" : undefined;
+}
+
 /** What a program that is not a script of the repository does to the outside, or undefined. */
 function programWrites(name: string, args: readonly string[], world: World, whole: string): string | undefined {
-  if (name === "git") return gitWrites(args, whole) ? "writes to a remote repository" : undefined;
+  if (name === "git") return gitWrites(args, world, whole) ? "writes to a remote repository" : undefined;
   if (/^(?:curl|wget|http|https|xh|xhs)$/.test(name)) {
+    if (world.reach === "none") return undefined;
     const { sends, addresses } = webRequest(name, args);
     if (!sends) return undefined;
-    if (addresses.length > 0 && addresses.every((a) => LOCAL.test(hostOf(a)))) return isOwnService(addresses, world.serves.yes) ? undefined : "sends data to a service on this machine that the command did not start";
-    return "sends data";
+    if (addresses.length === 0 || !addresses.every((a) => LOCAL.test(hostOf(a)))) return world.reach === "all" ? "sends data" : undefined;
+    return addresses.some((a) => { const port = portOf(a); return port !== undefined && listening(port); }) ? "sends data to a service that was already running on this machine" : undefined;
+  }
+  if (CONTAINERS.test(name)) {
+    world.docker.used = true;
+    const why = world.docker.existing && touchesContainers(name, args, world, whole);
+    if (why) return why;
   }
   if (SENDS_MAIL.test(name)) return args.some((a) => DRY.test(a)) || (/^(?:mail|mailx)$/.test(name) && args.length === 0) ? undefined : "sends mail";
   if (REMOTE_SHELL.test(name)) return args.length === 0 || /^-[VGQh]$/.test(args[0]!) ? undefined : "connects to another machine";
@@ -231,174 +273,6 @@ function programWrites(name: string, args: readonly string[], world: World, whol
 }
 
 // ---------------------------------------------------------------------------
-// Code in other languages
-// ---------------------------------------------------------------------------
-
-const NETWORK_SENDS: Array<[RegExp, string]> = [
-  [/\b(?:requests|httpx|axios|got|ky|superagent|needle)\s*\.\s*(?:post|put|patch|delete)\s*\(/i, "sends data"],
-  [/\.\s*(?:post|put|patch|delete)\s*\(\s*(?:[rf]?["'`]https?:|\w*(?:url|URL|endpoint|webhook)\b)/, "sends data"],
-  [/\bmethod\s*[:=]\s*["'`](?:POST|PUT|PATCH|DELETE)["'`]/i, "sends data"],
-  [/\b(?:urlopen|Request)\s*\([^\n]*\bdata\s*=/, "sends data"],
-  [/\bhttp\.Post(?:Form)?\s*\(|\bNewRequest\w*\([^)\n]*(?:"(?:POST|PUT|PATCH|DELETE)"|Method(?:Post|Put|Patch|Delete))/, "sends data"],
-  [/\bNet::HTTP(?:\.post|::Post)|\bsendBeacon\s*\(/, "sends data"],
-  [/\bsmtplib\.SMTP|\bsmtp\.SendMail\b|\.sendMail\s*\(|\bsgMail\b.*\.send\b|\.emails\.send\s*\(|\bsend_mail\s*\(/, "sends mail"],
-  [/\bchat_?[pP]ostMessage\b|\bchat\.postMessage\b|\.messages\.create\s*\(/, "sends a message"],
-  [/\.(?:put_object|upload_file|upload_fileobj|delete_object|send_email|send_message|publish_batch)\s*\(|\bnew\s+(?:Put|Delete|Send|Publish|Update|Create|Invoke)\w*Command\s*\(/, "changes a cloud account"],
-  [/\bstripe\.\w+(?:\.\w+)*\.(?:create|update|del|cancel|capture|confirm)\s*\(/i, "acts on a payment service"],
-  [/\bparamiko\b|\bftplib\b|\bfabric\b.*Connection\s*\(/, "connects to another machine"],
-];
-/** A stand-in for the network, so that nothing leaves. */
-const STANDS_IN = /\b(?:mock|MagicMock|monkeypatch|nock|msw|responses|requests_mock|respx|sinon|fetchMock|TestClient|test_client|supertest|httptest|MockTransport|MockAgent|vi|jest)\b|\b(?:urlopen|build_opener|post|fetch|sendMail|SMTP|request|send)\s*=\s*(?:lambda|fake|async|function|\(|\w+\s*=>)/i;
-const STARTS_SERVER = /\bcreateServer\s*\(|\.listen\s*\(|\bserve_forever\b|\bHTTPServer\s*\(|\buvicorn\.run|\bapp\.run\s*\(|\bListenAndServe\b|\bBun\.serve|\bDeno\.serve/;
-const RUNS_COMMANDS = /\b(?:system|popen|run|call|check_call|check_output|Popen|exec|execSync|execFile|execFileSync|execa|execaSync|spawn|spawnSync|Command|shell_exec|passthru)\s*\(|\$\s*`/g;
-
-type Language = "python" | "js" | "go" | "other";
-
-/** The place just after the bracket that closes the one at `open`, with strings and comments passed over. */
-function closing(text: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === "\\") i++;
-    else if (c === '"' || c === "'" || c === "`") {
-      for (i++; i < text.length && text[i] !== c && !(c !== "`" && text[i] === "\n"); i++) if (text[i] === "\\") i++;
-    } else if (c === "/" && text[i + 1] === "/") while (i < text.length && text[i] !== "\n") i++;
-    else if (c === "/" && text[i + 1] === "*") i = Math.max(i, text.indexOf("*/", i));
-    else if (c === "(" || c === "{" || c === "[") depth++;
-    else if (c === ")" || c === "}" || c === "]") {
-      if (--depth === 0) return i + 1;
-    }
-  }
-  return text.length;
-}
-
-/** A file as what runs when it is loaded, and what runs only when somebody calls it. */
-function parts(text: string, language: Language, main: boolean): { runs: string; defined: Map<string, string> } {
-  const defined = new Map<string, string>();
-  const define = (name: string, body: string): void => void defined.set(name, `${defined.get(name) ?? ""}\n${body}`);
-  if (language === "python") {
-    const runs: string[] = [];
-    let name: string | undefined;
-    let held: string[] = [];
-    const flush = (): void => {
-      if (name === undefined) runs.push(...held);
-      else if (name !== "") define(name, held.join("\n"));
-      held = [];
-    };
-    for (const line of text.replace(/^\s*#.*$/gm, "").split("\n")) {
-      if (/^\S/.test(line) && !/^[)\]}]/.test(line)) {
-        flush();
-        name = /^(?:async\s+)?(?:def|class)\s+(\w+)/.exec(line)?.[1] ?? (/^if\s+__name__\b/.test(line) && !main ? "" : undefined);
-      }
-      held.push(line);
-    }
-    flush();
-    return { runs: runs.join("\n"), defined };
-  }
-  if (language === "other") return { runs: text, defined };
-  let runs = "";
-  let at = 0;
-  const pattern = language === "go" ? /^func\s+(?:\([^)]*\)\s*)?(\w+)\s*(?=\()/gm : /(?:\bfunction\s*\*?\s*(\w+)\s*(?=\()|\b(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?=(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|\w+)\s*(?::[^=\n]+)?=>|function\b)|\bclass\s+(\w+)[^{]*(?=\{))/g;
-  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-    const start = match.index;
-    let brace = pattern.lastIndex;
-    if (text[brace] === "(") brace = closing(text, brace);
-    const arrow = match[2] === undefined ? -1 : text.indexOf("=>", pattern.lastIndex);
-    if (arrow >= 0) brace = arrow + 2;
-    // A body with no braces ends with its line; one with a type before the brace is on the same line.
-    const line = text.indexOf("\n", brace) < 0 ? text.length : text.indexOf("\n", brace);
-    const open = text.indexOf("{", brace);
-    const end = open >= 0 && open < line ? closing(text, open) : line;
-    runs += text.slice(at, start);
-    define(match[1] ?? match[2] ?? match[3]!, text.slice(brace, end));
-    at = pattern.lastIndex = Math.max(end, pattern.lastIndex);
-  }
-  runs += text.slice(at);
-  return { runs: language === "go" ? `${runs}\nmain()` : runs, defined };
-}
-
-const SCRIPT_EXTENSIONS = ["", ".js", ".mjs", ".cjs", ".ts", ".mts", ".tsx", "/index.js", "/index.ts", "/index.mjs"];
-
-/** Files of the repository that code loads. */
-function loads(code: string, language: Language, dir: string, world: World): string[] {
-  const at = (paths: string[]): string[] => paths.filter((p) => read(world, p) !== undefined).slice(0, 1);
-  const found: string[] = [];
-  if (language === "python") {
-    const names = [...code.matchAll(/^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)|(?:^|[;\n])\s*import\s+([\w., \t]+)/g), ...code.matchAll(/^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)/gm)].flatMap((m) =>
-      m[1] ? [m[1], ...(m[2] ?? "").split(",").map((n) => `${m[1]}.${n.trim().split(/\s/)[0]}`)] : (m[3] ?? "").split(",").map((n) => n.trim().split(/\s/)[0]!));
-    for (const name of new Set(names)) {
-      const path = name.replace(/^\.+/, "").replaceAll(".", "/");
-      if (path) found.push(...at([dir, world.cwd, world.repo, join(world.repo, "src")].flatMap((root) => [join(root, `${path}.py`), join(root, path, "__init__.py")])));
-    }
-  } else if (language === "js") {
-    for (const m of code.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'`](\.[^"'`]+)["'`]/g)) found.push(...at(SCRIPT_EXTENSIONS.map((end) => join(dir, m[1]!.replace(/\.js$/, "")) + end).concat(join(dir, m[1]!))));
-  }
-  // Loaded by its path: exec(open("x.py").read()), runpy, importlib.
-  if (/\bexec\s*\(|run_path|importlib|__import__|\beval\s*\(/.test(code)) {
-    for (const m of code.matchAll(/["'`]([\w./-]+)["'`]/g)) found.push(...at([resolve(world.cwd, m[1]!), resolve(world.cwd, `${m[1]}.py`)]));
-  }
-  return found;
-}
-
-const languageOf = (path: string): Language => (path.endsWith(".py") ? "python" : /\.[cm]?[jt]sx?$/.test(path) ? "js" : path.endsWith(".go") ? "go" : "other");
-const IS_TEST = /(?:^|[/._-])(?:tests?|specs?|__tests__)(?=[/._-]|$)/i;
-
-/** What code would do to the outside when it is run: what it does as it loads, and the functions that leads to. */
-function codeWrites(code: string, language: Language, dir: string, world: World, asked: readonly string[], main = true): string | undefined {
-  const first = parts(code, language, main);
-  const defined = first.defined;
-  let runs = first.runs;
-  const seen = new Set<string>();
-  const queue = loads(code, language, dir, world);
-  while (queue.length > 0 && seen.size < 60) {
-    const path = queue.shift()!;
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const text = read(world, path)!;
-    const part = parts(text, languageOf(path), false);
-    runs += `\n${part.runs}`;
-    for (const [name, body] of part.defined) defined.set(name, `${defined.get(name) ?? ""}\n${body}`);
-    queue.push(...loads(text, languageOf(path), dirname(path), world));
-  }
-  // Names in an import or an export are not calls.
-  const plain = (text: string): string => text.replace(/^\s*(?:from\s+\S+\s+)?import\b.*$|\bimport\s*\{[^}]*\}|\bexport\s*\{[^}]*\}|\brequire\s*\(/gm, "");
-  let calls = plain(runs);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [name, body] of defined) {
-      if (!new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(calls)) continue;
-      runs += `\n${body}`;
-      calls += `\n${body}`;
-      defined.delete(name);
-      grew = true;
-    }
-  }
-  if (STANDS_IN.test(runs)) return undefined;
-  // A rehearsal that the script knows about.
-  if (asked.some((a) => DRY.test(a) && (a === "-h" || a === "--help" ? /argparse|click|typer|commander|yargs|--help/ : new RegExp(a.replace(/^--/, "").replaceAll("-", "[-_]?"), "i")).test(`${code}\n${runs}`))) return undefined;
-
-  for (const m of runs.matchAll(RUNS_COMMANDS)) {
-    const from = m.index + m[0].length;
-    const inside = m[0].endsWith("`") ? runs.slice(from, runs.indexOf("`", from)) : runs.slice(from, closing(runs, from - 1) - 1);
-    const strings = [...inside.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g)].map((s) => s[2]!);
-    // One string is a line for the shell, and several are the words of one command.
-    const itself = /\bsys\.executable\b/.test(inside) ? ["python3"] : /\bprocess\.(?:execPath|argv0|argv\[0\])/.test(inside) ? ["node"] : [];
-    const line = itself.length > 0 ? [...itself, ...strings].map((s) => `'${s}'`).join(" ") : m[0].endsWith("`") ? inside : /^\s*["'`]/.test(inside) && strings.length > 0 && /\s/.test(strings[0]!) ? strings[0]! : strings.map((s) => `'${s}'`).join(" ");
-    const why = line && shell(line, { ...world, args: [], functions: new Map() });
-    if (why) return why;
-  }
-  const what = NETWORK_SENDS.find(([pattern]) => pattern.test(runs));
-  if (!what) return undefined;
-  const addresses = [...runs.matchAll(/["'`](https?:\/\/[^/"'`\s?#]+)/g)].map((m) => m[1]!);
-  const hosts = addresses.map(hostOf).filter((host) => !/(?:^|\.)(?:w3\.org|json-schema\.org|schema\.org)$/.test(host));
-  if (hosts.every((host) => LOCAL.test(host))) {
-    if (isOwnService(addresses, world.serves.yes || STARTS_SERVER.test(runs))) return undefined;
-    if (hosts.length > 0) return `${what[1]} to a service on this machine that the command did not start`;
-  }
-  return what[1];
-}
-
-// ---------------------------------------------------------------------------
 // Following a command
 // ---------------------------------------------------------------------------
 
@@ -406,17 +280,14 @@ const inFile = (world: World, path: string): World => ({ ...world, open: [...wor
 const shownPath = (world: World, path: string): string => (path.startsWith(`${world.repo}/`) ? path.slice(world.repo.length + 1) : basename(path));
 const within = (where: string, why: string | undefined): string | undefined => (why === undefined ? undefined : /^[^"]*: "|^\S+(?: script "[^"]*"| target "[^"]*")? > /.test(why) ? `${where} > ${why}` : why.startsWith('"') ? `${where}: ${why}` : `${where} ${why}`);
 
-/** Runs a file of the repository, by its first line or its name. */
-function script(path: string, args: readonly string[], world: World, as?: "shell" | Language): string | undefined {
+/** Follows a shell script of the repository, by its first line or its name. */
+function script(path: string, args: readonly string[], world: World, isShell = false): string | undefined {
   if (world.open.includes(path) || world.open.length > MAX_DEPTH) return undefined;
   const text = read(world, path);
   if (text === undefined || text.includes("\0")) return undefined;
-  const first = /^#!.*/.exec(text)?.[0] ?? "";
-  const kind = as ?? (/\b(?:ba|da|z|k)?sh\b/.test(first) || /\.(?:ba|z)?sh$/.test(path) ? "shell" : /python/.test(first) ? "python" : /node|deno|bun|tsx/.test(first) ? "js" : first || /\.\w+$/.test(path) ? languageOf(path) : "shell");
-  const next = inFile(world, path);
-  if (kind === "shell") return within(shownPath(world, path), shell(text, { ...next, args: [path, ...args], functions: new Map(world.functions), vars: new Map(world.vars) }));
-  if (IS_TEST.test(shownPath(world, path))) return undefined;
-  return within(shownPath(world, path), codeWrites(text, kind, dirname(path), next, args));
+  const first = /^#!.*/.exec(text)?.[0];
+  if (!isShell && !(first === undefined ? /\.(?:ba|z)?sh$|(?:^|\/)[^./]+$/.test(path) : /\b(?:ba|da|z|k)?sh\b/.test(first))) return undefined;
+  return within(shownPath(world, path), shell(text, { ...inFile(world, path), args: [path, ...args], functions: new Map(world.functions), vars: new Map(world.vars) }));
 }
 
 function packageScript(name: string, args: readonly string[], dir: string, world: World): string | undefined {
@@ -524,6 +395,7 @@ function command(argv: readonly string[], world: World, whole: string, stdin: st
   }
   if (name === "find") return args.flatMap((a, i) => (/^-(?:exec|execdir|ok)$/.test(a) ? [follow(args.slice(i + 1))] : [])).find(Boolean);
   if (name === "eval") return shell(args.join(" "), world);
+  if (name === "trap") return shell(args.find((a) => !a.startsWith("-")) ?? "", { ...world, vars: new Map(world.vars) });
   if (/^(?:poetry|uv|pipenv|pdm|hatch|rye|bundle|dotenvx|doppler|op)$/.test(name) && /^(?:run|exec)$/.test(args[0] ?? "")) {
     const rest = args.slice(1);
     while (rest[0]?.startsWith("-")) rest.shift();
@@ -541,7 +413,7 @@ function command(argv: readonly string[], world: World, whole: string, stdin: st
     if (/-[a-z]*n/.test(options.replace(/--\w+/g, ""))) return undefined;
     const own: World = { ...world, functions: new Map(world.functions), vars: new Map(world.vars) };
     if (/-[a-z]*c/.test(options.replace(/--\w+/g, ""))) return shell(args[at] ?? "", { ...own, args: args.slice(at + 1) });
-    if (args[at] !== undefined && args[at] !== "-") return script(resolve(world.cwd, args[at]!), args.slice(at + 1), world, "shell");
+    if (args[at] !== undefined && args[at] !== "-") return script(resolve(world.cwd, args[at]!), args.slice(at + 1), world, true);
     return stdin === undefined ? undefined : shell(stdin, { ...own, args: [] });
   }
   if (name === "source" || name === ".") {
@@ -550,49 +422,12 @@ function command(argv: readonly string[], world: World, whole: string, stdin: st
     if (text === undefined || world.open.includes(path) || world.open.length > MAX_DEPTH) return undefined;
     return within(shownPath(world, path), shell(text, { ...inFile(world, path), args: args.length > 1 ? [world.args[0] ?? "", ...args.slice(1)] : world.args }));
   }
-  if (called.includes("/") && read(world, resolve(world.cwd, called)) !== undefined && !/(?:^|\/)(?:node_modules|\.?venv|bin)\//.test(called)) return script(resolve(world.cwd, called), args, world);
+  if (called.includes("/") && read(world, resolve(world.cwd, called)) !== undefined && !/(?:^|\/)(?:node_modules|\.?venv)\//.test(called)) return script(resolve(world.cwd, called), args, world) ?? programWritesHere(name, args, world, whole, argv);
 
   if (/^(?:python|pypy)[\d.]*$/.test(name)) {
     const at = args.findIndex((a) => !/^-(?!c$|m$)./.test(a));
-    const what = args[at];
-    if (at < 0 || what === "-") return stdin === undefined ? undefined : codeWrites(stdin, "python", world.cwd, world, args);
-    if (what === "-c") return codeWrites(args[at + 1] ?? "", "python", world.cwd, world, args.slice(at + 2));
-    if (what === "-m") {
-      const path = resolve(world.cwd, (args[at + 1] ?? "").replaceAll(".", "/"));
-      const file = [`${path}.py`, `${path}/__main__.py`].find((p) => read(world, p) !== undefined);
-      return file ? script(file, args.slice(at + 2), world, "python") : follow(args.slice(at + 1));
-    }
-    if (basename(what!) === "setup.py" && args.includes("upload")) return `"${argv.join(" ")}" publishes`;
-    return script(resolve(world.cwd, what!), args.slice(at + 1), world, "python");
-  }
-  if (/^(?:node|nodejs|tsx|ts-node|bun|deno|esno|jiti)$/.test(name)) {
-    if (args.some((a) => /^(?:--test|--check|-c|-v|--version)$/.test(a)) || (/^(?:bun|deno)$/.test(name) && args[0] === "test")) return undefined;
-    const rest = /^(?:bun|deno)$/.test(name) && args[0] === "run" ? args.slice(1) : args;
-    const code = rest.findIndex((a) => /^(?:-[pe]{1,2}|--eval|--print)$/.test(a));
-    if (code >= 0) return codeWrites(rest[code + 1] ?? "", "js", world.cwd, world, rest.slice(code + 2));
-    let at = 0;
-    while (at < rest.length && rest[at]!.startsWith("-") && rest[at] !== "-") at += /^(?:-r|--require|--import|--loader|--conditions|-C)$/.test(rest[at]!) ? 2 : 1;
-    const file = rest[at] === undefined ? undefined : SCRIPT_EXTENSIONS.map((end) => resolve(world.cwd, rest[at]!) + end).find((p) => read(world, p) !== undefined);
-    if (file) return script(file, rest.slice(at + 1), world, "js");
-    if (stdin !== undefined && (rest[at] === undefined || rest[at] === "-")) return codeWrites(stdin, "js", world.cwd, world, []);
-    if (name !== "bun") return programWritesHere(name, args, world, whole, argv);
-  }
-  if (/^(?:ruby|perl|php|Rscript|lua)$/.test(name)) {
-    const code = args.findIndex((a) => /^-[a-z]*[er]$/.test(a));
-    if (code >= 0) return codeWrites(args[code + 1] ?? "", "other", world.cwd, world, args);
-    const file = args.find((a) => !a.startsWith("-"));
-    return file === undefined ? undefined : script(resolve(world.cwd, file), args, world);
-  }
-  if (name === "go" && args[0] === "run") {
-    const target = args.slice(1).find((a) => !a.startsWith("-")) ?? ".";
-    const path = resolve(world.cwd, target);
-    let sources = [path];
-    try {
-      if (statSync(path).isDirectory()) sources = readdirSync(path).filter((f) => f.endsWith(".go") && !f.endsWith("_test.go")).map((f) => join(path, f));
-    } catch {
-      return undefined;
-    }
-    return within(target, codeWrites(sources.map((f) => read(world, f) ?? "").join("\n"), "go", path, world, args));
+    if (args[at] === "-m") return follow(args.slice(at + 1));
+    return basename(args[at] ?? "") === "setup.py" && args.includes("upload") ? `"${argv.join(" ")}" publishes` : undefined;
   }
 
   if (name === "make" || name === "gmake" || name === "just") {
@@ -726,27 +561,12 @@ const isDirectory = (path: string): boolean => {
   }
 };
 
-/** What `s/a/b/` in a sed command makes of a text. Anything else leaves it as it is. */
-function substituted(text: string, expression: string): string {
-  for (const m of expression.matchAll(/(?:^|[;\n]\s*)s([/|#,@!:])((?:\\.|(?!\1).)*)\1((?:\\.|(?!\1).)*)\1(\w*)/g)) {
-    try {
-      const to = m[3]!.replace(/\\(.)/g, "$1");
-      text = text.replace(new RegExp(m[2]!, m[4]!.includes("g") ? "gm" : "m"), () => to);
-    } catch {
-      // Not a pattern that JavaScript reads.
-    }
-  }
-  return text;
-}
-
 const OPENERS = /^(?:\{|\(|if|elif|then|else|while|until|do|!|time)$/;
 
 /** Follows a script line by line. `world` changes as it goes, as a shell's own state does. */
 function shell(source: string, world: World): string | undefined {
   if (world.open.length > MAX_DEPTH || world.budget.left <= 0) return undefined;
   const text = prepare(source, world);
-  if (/[^&>|\s]\s*&\s*(?:$|[\n)}])|[^&>|]&\s+[^&>\s]/.test(text.replace(/'[^']*'|"[^"]*"/g, "''"))) world.serves.yes = true;
-
   /** One for each open if, loop or { }: whether its body runs, where that is known. */
   const frames: Array<{ kind: "if" | "loop" | "group"; runs: boolean | undefined; taken: boolean | undefined }> = [];
   let last: boolean | undefined;
@@ -849,15 +669,6 @@ function shell(source: string, world: World): string | undefined {
     // What the command leaves in a file or a pipe, as far as another part of it may run that.
     const files = args.filter((a) => !a.startsWith("-")).map((a) => read(world, resolve(world.cwd, a)) ?? "").join("\n");
     piped = name === "echo" || name === "printf" ? args.join(" ").replaceAll("\\n", "\n") : /^(?:cat|sed|head|tail|grep|tr|awk|envsubst)$/.test(name) ? (from ?? (files || input)) : undefined;
-    if (name === "sed") {
-      const changed = (text: string): string => args.reduce(substituted, text);
-      if (piped !== undefined) piped = changed(piped);
-      if (args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a))) for (const a of args) {
-        const file = resolve(world.cwd, a);
-        const text = a.startsWith("-") ? undefined : read(world, file);
-        if (text !== undefined) world.written.set(file, changed(text));
-      }
-    }
     if (into !== undefined && !into.startsWith("/dev/")) world.written.set(into, piped ?? "");
     if (name === "tee") for (const arg of args) if (!arg.startsWith("-")) world.written.set(resolve(world.cwd, arg), input ?? from ?? "");
     // A copy of a whole folder has the same scripts in it.
@@ -887,7 +698,7 @@ function shell(source: string, world: World): string | undefined {
 }
 
 /** What `text`, run with bash at the top of the repository, would do to the outside. Undefined when nothing of the kind is seen. */
-export function actsOutside(text: string, repository: string, opts: { env?: Record<string, string | undefined>; also?: string[] } = {}): string | undefined {
+export function actsOutside(text: string, repository: string, opts: { env?: Record<string, string | undefined>; also?: string[]; reach?: Reach; docker?: DockerUse } = {}): string | undefined {
   let repo = resolve(repository);
   try {
     repo = realpathSync(repo);
@@ -895,5 +706,6 @@ export function actsOutside(text: string, repository: string, opts: { env?: Reco
     // Read as it is given.
   }
   const vars = new Map(Object.entries(opts.env ?? {}).flatMap(([name, value]) => (value === undefined || name === "PATH" ? [] : [[name, value] as const])));
-  return shell(text, { repo, roots: [repo, ...(opts.also ?? [])], cwd: repo, vars, args: [], functions: new Map(), written: new Map(), copied: [], open: [], serves: { yes: false }, budget: { left: 5000 }, ownPath: { yes: false } });
+  if (opts.docker?.project) vars.set("COMPOSE_PROJECT_NAME", opts.docker.project);
+  return shell(text, { repo, roots: [repo, ...(opts.also ?? [])], cwd: repo, vars, args: [], functions: new Map(), written: new Map(), copied: [], open: [], budget: { left: 5000 }, ownPath: { yes: false }, reach: opts.reach ?? "all", docker: opts.docker ?? {} });
 }

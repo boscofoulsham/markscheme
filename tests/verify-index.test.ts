@@ -332,7 +332,8 @@ describe("runDoneCheck", () => {
       const push = { verdict: "refuted", proofs: [{ command: "git push", exit_code: 0, output_contains: "" }] };
       const stubborn = saying(push);
       const result = await runDoneCheck(input, options([stubborn]));
-      expect(result.claims[0]).toMatchObject({ verdict: "unproven", cannot_check: true });
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", evidence: expect.stringContaining("act on the outside") });
+      expect(result.claims[0]).not.toHaveProperty("cannot_check");
       expect(stubborn.requests).toHaveLength(2);
       expect(stubborn.requests[1]!.prompt).toContain("act on the outside");
       const better = saying(push, { proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "41" }] });
@@ -344,20 +345,53 @@ describe("runDoneCheck", () => {
       expect(cannot.requests).toHaveLength(1);
     });
 
+    it("tells the checker what it can still reach, and lets it use Docker only when the person does", async () => {
+      const prompt = async (more: object): Promise<string> => { const adapter = saying({}); await runDoneCheck(input, options([adapter], { fresh: true, ...more })); return adapter.requests[0]!.prompt; };
+      const open = await prompt({ wall: { why: "made up" } });
+      expect(open).toContain("On this system no such network could be made");
+      expect(open).toContain("Docker and its like are closed to you");
+      const home = join(base, "docker-home");
+      mkdirSync(home);
+      writeFileSync(join(home, "config.yml"), "allow_docker: true\n");
+      const walled = await prompt({ wall: { wall: { kind: "sandbox-exec", program: "/none", closes: "outside" } }, env: { ...options([]).env, MARKSCHEME_HOME: home } });
+      expect(walled).toContain("services that already run on this machine still answer");
+      expect(walled).toContain("You may use Docker");
+    });
+
+    it("does not take its own refusal for the checker's word that a claim cannot be checked", async () => {
+      const refused = (adapter: ReturnType<typeof saying>, times: number) => {
+        const run = adapter.run;
+        adapter.run = async (req) => {
+          if (adapter.requests.length < times) spawnSync(req.shellGuard!, ["npm publish"], { cwd: req.cwd });
+          return run(req);
+        };
+        return adapter;
+      };
+      const cannot = { verdict: "unproven", cannot_check: true, reason: "it could only be settled by publishing", proofs: [] };
+      const always = refused(saying(cannot), 9);
+      const result = await runDoneCheck(input, options([always]));
+      expect(always.requests).toHaveLength(2);
+      expect(result.claims[0]).toMatchObject({ verdict: "unproven", evidence: expect.stringMatching(/^markscheme did not run a command that the checker wanted: .*npm publish/) });
+      expect(result.claims[0]).not.toHaveProperty("cannot_check");
+      // The second look found another way.
+      const once = refused(saying(cannot, { proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "41" }] }), 1);
+      expect((await runDoneCheck(input, options([once], { fresh: true }))).claims[0]).toMatchObject({ verdict: "verified" });
+    });
+
     it("gives the checker's shell a guard that does not run such a command", async () => {
-      writeFileSync(join(repo, "deploy.sh"), `touch ${base}/deployed\ncurl -d x https://deploy.invalid\n`);
+      writeFileSync(join(repo, "deploy.sh"), `touch ${base}/deployed\nnpm publish\n`);
       const adapter = saying({});
       const ran: string[] = [];
       const run = adapter.run;
       adapter.run = async (req) => {
         const shell = (command: string): string => { const r = spawnSync(req.shellGuard!, [command], { cwd: req.cwd, encoding: "utf8" }); return `${r.status} ${r.stdout}${r.stderr}`; };
-        ran.push(shell("sh deploy.sh"), shell("source /x 2>/dev/null || true && eval 'git push origin '\"'\"'main'\"'\"'' < /dev/null && pwd -P >| /dev/null"), shell("echo a b | tr a c; echo $HTTPS_PROXY; exit 3"));
+        ran.push(shell("sh deploy.sh"), shell("source /x 2>/dev/null || true && eval 'git push origin '\"'\"'main'\"'\"'' < /dev/null && pwd -P >| /dev/null"), shell("echo a b | tr a c; touch $TMPDIR/x; dirname $(dirname $TMPDIR); echo $COMPOSE_PROJECT_NAME $DOCKER_HOST; exit 3"));
         return run(req);
       };
       await runDoneCheck(input, options([adapter]));
       expect(ran[0]).toMatch(/^126 .*act on the outside.*deploy\.sh/s);
       expect(ran[1]).toMatch(/^126 .*git push origin main/s);
-      expect(ran[2]).toBe("3 c b\nhttp://127.0.0.1:9\n");
+      expect(ran[2]).toMatch(/^3 c b\n\S+\nmarkscheme-[0-9a-f]{8} unix:\S*closed\S*\n$/);
       expect(existsSync(join(base, "deployed"))).toBe(false);
     });
   });

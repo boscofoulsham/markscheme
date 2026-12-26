@@ -253,7 +253,9 @@ export function environmentFailure(output: string, exitCode: number | null, repo
   if (/could not determine executable to run/.test(output)) return "a program the command needs is not installed";
   // curl names its proxy in one of two ways, by version.
   if (/127\.0\.0\.1(?: port |:)9\b(?!\d)|\bvia 127\.0\.0\.1 after \d+ ms|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/.test(output)) return "the command needs the network";
-  if (/\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution|Network is unreachable/.test(output)) return "the command needs the network";
+  if (/\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|\bconnect E(?:PERM|ACCES)\b|UnknownHostException|Could not resolve host|Temporary failure in name resolution|Name or service not known|nodename nor servname|\bno such host\b|Network is unreachable|No route to host|\blookup \S+ on \S+:53: /i.test(output)) return "the command needs the network";
+  if (/container name \S+ is already in use|port is already allocated/.test(output)) return "a container of that name or on that port was already there";
+  if (/sandbox_apply: Operation not permitted/.test(output)) return "the command makes a sandbox of its own, which cannot be done inside markscheme's";
   if (/\bENOSPC\b|No space left on device|heap out of memory|Cannot allocate memory/.test(output)) return "the machine ran out of disk or memory";
   const node = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(output)?.[1];
   if (node && !/^(\.|\/|file:|#)/.test(node)) {
@@ -263,6 +265,24 @@ export function environmentFailure(output: string, exitCode: number | null, repo
   const python = /No module named ['"]?([A-Za-z_]\w*)/.exec(output)?.[1];
   const local = python !== undefined && ["", "src"].some((d) => existsSync(join(repo, d, python)) || existsSync(join(repo, d, `${python}.py`)));
   if (python !== undefined && !local && (KNOWN_TOOLS.has(python) || declaredInPython(repo, python))) return `the Python package "${python}" is not installed where the proof was replayed`;
+  return undefined;
+}
+
+/** Ports where a service of the machine is expected, and not a server that a test starts. */
+const SERVICE_PORTS = new Set([1433, 1521, 2181, 2375, 2379, 3306, 4222, 4566, 5432, 5433, 5672, 5984, 6379, 6380, 7687, 8086, 8123, 8529, 9042, 9092, 9200, 11211, 15672, 26257, 27017]);
+const STARTS_SERVICE = /\b(?:pg_ctl|pg_ctlcluster|initdb|redis-server|valkey-server|mysqld\w*|mariadbd\w*|mongod|memcached|rabbitmq-server|nats-server|minio|service \S+ start)\b/;
+
+/** The port of a service that was not there, and that nothing in the command was to start. It then says nothing about the claim. */
+function missingService(output: string, command: string): number | undefined {
+  for (const line of output.split("\n")) {
+    if (line.length > 2000 || !/refused|couldn't connect|can't connect/i.test(line)) continue;
+    for (const m of line.matchAll(/(?::|\bport[ =]|\.PGSQL\.)(\d{2,5})\b/g)) {
+      const port = Number(m[1]);
+      // Above are the ports that a system gives out: a test's own server had one of those.
+      if (port >= 32_768) continue;
+      if (SERVICE_PORTS.has(port) ? !STARTS_SERVICE.test(command) : !new RegExp(`\\b${port}\\b`).test(command)) return port;
+    }
+  }
   return undefined;
 }
 
@@ -283,6 +303,10 @@ export function judgeReplay(proof: Proof, ran: CommandOutcome, supports: "verifi
   if (supports === "refuted" || ran.exitCode !== 0) {
     const lacking = environmentFailure(ran.output, ran.exitCode, repo);
     if (lacking) return { replay: "different", note: lacking };
+    // curl -s says nothing of a name it cannot find (6) or a connection it cannot make (7).
+    if ((ran.exitCode === 6 || ran.exitCode === 7) && ran.output.trim() === "" && !/localhost|127\.0\.0\.1/.test(proof.command)) return { replay: "different", note: "the command needs the network" };
+    const port = missingService(ran.output, proof.command);
+    if (port !== undefined) return { replay: "different", note: `nothing answered on port ${port}: a check has a network of its own, so the command must start the service itself` };
   }
   if (supports === "refuted" && ran.exitCode !== 0 && normalise(proof.output_contains) === "" && normalise(ran.output) !== "") {
     return { replay: "different", note: "the command failed and printed why, but none of that was quoted, so it may not have failed for the checker's reason" };
@@ -361,8 +385,8 @@ function proofPath(env: Env, cwd: string): { path: string | undefined; bash: str
   return { path: [folder, ...entries].join(delimiter), bash, remove: () => rmSync(folder, { recursive: true, force: true }) };
 }
 
-/** Runs one shell command with stderr merged into stdout, and stops everything it started. */
-export function runCommand(command: string, opts: { cwd: string; env: Env; timeoutMs: number; signal?: AbortSignal }): Promise<CommandOutcome> {
+/** Runs one shell command with stderr merged into stdout, and stops everything it started. `behind` says what to start instead of bash, so that a wall stands round it. */
+export function runCommand(command: string, opts: { cwd: string; env: Env; timeoutMs: number; signal?: AbortSignal; behind?: (argv: string[]) => string[] }): Promise<CommandOutcome> {
   const started = performance.now();
   return new Promise((resolve) => {
     const output = new Output();
@@ -379,7 +403,9 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
     let child: ReturnType<typeof spawn>;
     try {
       // The command is the checker's own text: it is the proof, and running it is the point.
-      child = spawn(bash, ["--noprofile", "--norc", "-c", `exec 2>&1; ${command}`], { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+      const argv = [bash, "--noprofile", "--norc", "-c", `exec 2>&1; ${command}`];
+      const [program, ...args] = opts.behind?.(argv) ?? argv;
+      child = spawn(program!, args, { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (err) {
       return failed(`could not start bash (${(err as NodeJS.ErrnoException).code ?? "unknown error"})`);
     }

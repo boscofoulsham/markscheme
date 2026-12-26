@@ -42,6 +42,16 @@ const shellWords = (command: string) => execFileSync("sh", ["-c", `printf '%s\\n
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 
 describe("setup", () => {
+  it("says once when this system has no wall for checks, and nothing when it has one", () => {
+    let out = "";
+    const io = { stdout: (t: string) => (out += t), stderr: () => {}, env: { HOME: home }, cwd: repo };
+    runSetup(["claude"], io, launcher, { why: "made up" });
+    expect(out.match(/the network is not closed to checks here \(made up\)/g)).toHaveLength(1);
+    out = "";
+    runSetup(["claude"], io, launcher, { wall: { kind: "bwrap", program: "/usr/bin/bwrap", closes: "machine" } });
+    expect(out).not.toContain("the network is not closed");
+  });
+
   it("only prints without --write", () => {
     const { code, out } = setup("claude");
     expect(code).toBe(0);

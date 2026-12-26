@@ -1,38 +1,47 @@
-// Stands in front of the checker's shell. A command that would act on the outside is not run, and the rest get no way to
-// the web but the ones that ignore proxy settings, no input to wait for, and a time limit. `shellGuard` writes the program that a CLI is told to start its
-// commands with (Claude Code's CLAUDE_CODE_SHELL_PREFIX); the rest of this file is what that program asks.
+// Stands in front of the checker's shell. A command that would push, publish, deploy or send is not run. The rest run
+// behind the wall (wall.ts), with no input to wait for, a folder of their own for temporary files, and a time limit.
+// `shellGuard` writes the program that a CLI is told to start its commands with (Claude Code's
+// CLAUDE_CODE_SHELL_PREFIX); the rest of this file is what that program asks.
 //
-// Limits: those of outside.ts. The checker's own words cannot switch it off, but a checker that set out to could.
+// The CLI itself is outside the wall, as it has to reach its model.
 
 import { spawn } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
-import { constants, hostname, tmpdir } from "node:os";
+import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { killTree, stopTree } from "../util/process-tree.ts";
-import { actsOutside } from "./outside.ts";
+import { boundsOf, whyRefused, type Bounds } from "./bounds.ts";
 
 /** How long one command of a check may take. */
 export const DEFAULT_PROOF_TIMEOUT_MS = 120_000;
 
-/** Nothing listens there, and the port names itself in the error. */
-export const DEAD_PROXY = "http://127.0.0.1:9";
-const PROXIES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY"];
-
-/** Variables that send web requests nowhere, this machine excepted. */
-export function noWeb(): Record<string, string> {
-  const here = ["localhost", "127.0.0.1", "::1", "0.0.0.0", hostname()].join(",");
-  return Object.fromEntries([...PROXIES.map((name) => [name, DEAD_PROXY]), ["NO_PROXY", here]].flatMap(([name, value]) => [[name!, value!], [name!.toLowerCase(), value!]]));
+export interface GuardSettings extends Bounds {
+  bash: string;
+  limitMs: number;
+  /** For temporary files, and removed with the check. */
+  tmp?: string;
+  /** What was refused is added here, a line for each. */
+  refusals?: string;
 }
-
-export const whyRefused = (why: string): string => `this would act on the outside (${why}), and a check may not push, publish, deploy or send`;
 
 const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** Writes the program to `path`. It takes one argument, the command line, and stops it after `limitMs`. */
-export function shellGuard(path: string, bash: string, limitMs = DEFAULT_PROOF_TIMEOUT_MS): string {
-  writeFileSync(path, `#!${bash}\nexec ${[process.execPath, "--no-warnings", fileURLToPath(import.meta.url), bash, String(limitMs)].map(quoted).join(" ")} "$1"\n`, { mode: 0o700 });
+/** Writes the program to `path`. It takes one argument, the command line. */
+export function shellGuard(path: string, settings: GuardSettings): string {
+  writeFileSync(path, `#!${settings.bash}\nexec ${[process.execPath, "--no-warnings", fileURLToPath(import.meta.url), JSON.stringify(settings)].map(quoted).join(" ")} "$1"\n`, { mode: 0o700 });
   chmodSync(path, 0o700);
   return path;
+}
+
+/** Why commands of the checker were refused since the last time this was asked. */
+export function refusalsIn(path: string): string[] {
+  try {
+    const lines = readFileSync(path, "utf8").split("\n").filter(Boolean);
+    writeFileSync(path, "");
+    return [...new Set(lines)];
+  } catch {
+    return [];
+  }
 }
 
 /** The command itself: Claude Code wraps it as `... && eval '<command>' < /dev/null && pwd ...`. */
@@ -41,26 +50,21 @@ const inner = (line: string): string => {
   return at < 0 ? line : line.slice(at + 3);
 };
 
-function refusal(line: string): string | undefined {
-  try {
-    return actsOutside(inner(line), process.cwd(), { env: process.env, also: [tmpdir()] });
-  } catch {
-    // A command that cannot be read is run, as before there was a guard.
-    return undefined;
-  }
-}
-
-function main(bash: string, limitMs: number, line: string): void {
+function main(settings: GuardSettings, line: string): void {
+  const { bash, limitMs, tmp, refusals } = settings;
   const say = (text: string): void => void process.stderr.write(`markscheme ${text}\n`);
-  const why = refusal(line);
-  if (why !== undefined) {
-    say(`did not run it: ${whyRefused(why)}. Read the script instead${process.env.MARKSCHEME_SESSION_LOG ? ", or the log at $MARKSCHEME_SESSION_LOG" : ""}.`);
+  const bounded = boundsOf(inner(line), process.cwd(), settings, { env: process.env, also: [tmpdir()] });
+  if (bounded.refused !== undefined) {
+    if (refusals) appendFileSync(refusals, `${bounded.refused.replace(/\s+/g, " ")}\n`);
+    say(`did not run it: ${whyRefused(bounded.refused)}. That is a limit of markscheme's, and says nothing about the claim: check it another way, such as running the code behind the command against a server of your own${process.env.MARKSCHEME_SESSION_LOG ? ", or reading $MARKSCHEME_SESSION_LOG for what was done" : ""}.`);
     process.exitCode = 126;
     return;
   }
+  const env = { ...process.env, ...(tmp ? { TMPDIR: tmp, TMP: tmp, TEMP: tmp } : {}) };
+  const [program, ...args] = bounded.enclose(env)([bash, "-c", line]);
   // Claude Code hands on a stdin that never closes when a command holds a heredoc, and a program that reads it waits
   // for good. Nor does its own time limit end such a command in print mode (both seen live, version 2.1.358).
-  const child = spawn(bash, ["-c", line], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, ...noWeb() } });
+  const child = spawn(program!, args, { stdio: ["ignore", "inherit", "inherit"], env });
   let stopped = false;
   const timer = setTimeout(() => {
     stopped = true;
@@ -84,4 +88,4 @@ function main(bash: string, limitMs: number, line: string): void {
   });
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv[2]!, Number(process.argv[3]), process.argv[4] ?? "");
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) main(JSON.parse(process.argv[2]!) as GuardSettings, process.argv[3] ?? "");

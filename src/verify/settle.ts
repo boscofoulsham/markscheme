@@ -2,22 +2,24 @@
 // the repository, and a verdict stands only when a proof reproduces. No model is asked anything here.
 //
 // Limits: a reproduced proof shows the command behaves as the checker said, not that the command tests the claim: that
-// judgement is the checker's. Proof commands run as the user in a copy, not in a sandbox. Services, databases and
-// installed tools are whatever this machine has. Two identical proof commands are run once.
+// judgement is the checker's. Proof commands run as the user in a copy, with the network closed where the system can do
+// that (wall.ts), and they can still read and write the user's files. Installed tools are whatever this machine has.
+// Two identical proof commands are run once.
 
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { configPath } from "../agents/config.ts";
+import { configPath, loadUserConfig } from "../agents/config.ts";
 import { redactTyped, secretValues } from "../secrets.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { parseFindings, type ParsedFindings, type Standing, type TaskFinding } from "./brief.ts";
 import { namesIn, projectEnvironment, standIn, takesAway, withheldNote } from "./environment.ts";
-import { DEFAULT_PROOF_TIMEOUT_MS, noWeb, whyRefused } from "./guard.ts";
-import { actsOutside } from "./outside.ts";
+import { boundsOf, dockerNow, newProject, PROJECT, removeProject, stopLeftovers, whyRefused, type Bounds } from "./bounds.ts";
+import { DEFAULT_PROOF_TIMEOUT_MS } from "./guard.ts";
 import { fakeProofReason, judgeReplay, outputContains, runCommand, type CommandOutcome } from "./replay.ts";
 import { LOG_FILE, SESSION_LOG, withoutTyped } from "./session-log.ts";
 import type { CarriedClaim, CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
+import { findWall, needsClosed, noWallNote, type FoundWall } from "./wall.ts";
 import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
@@ -54,6 +56,8 @@ export interface SettleOptions {
   checkerDirs?: string[];
   /** The commands the builder ran, as its app recorded them (session-log.ts). Proofs can read it, at $MARKSCHEME_SESSION_LOG. */
   sessionLog?: string;
+  /** What closes the network to proofs. Looked for when it is left out. */
+  wall?: FoundWall;
   usage?: VerifyResult["usage"];
   warnings?: string[];
   fingerprint?: string;
@@ -91,6 +95,9 @@ function summaryOf(claims: ClaimResult[], task: TaskCheck | undefined): string {
   if (task?.doubt) rest = ` The checker also thinks the task is not finished, but its proof did not hold: ${task.doubt}`;
   return `${summarise(claims, task?.gap)}${rest}`;
 }
+
+const needsNote = (what: string): string => `not checked here: needs ${what}`;
+const NEEDS_DOCKER = /\b(?:docker|podman|testcontainers|containers?)\b/i;
 
 const NO_FINDING = "The checker gave no finding for this claim.";
 
@@ -150,7 +157,7 @@ function steadyLines(output: string): Set<string> {
 }
 
 /** Runs proofs for one settlement. */
-function replayer(o: SettleOptions, warnings: string[]) {
+function replayer(o: SettleOptions, warnings: string[], wall: Bounds["wall"]) {
   const deadline = Date.now() + (o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const spellings = pathSpellings(o.repo);
   const known = [...spellings, ...(o.checkerDirs ?? [])];
@@ -162,6 +169,9 @@ function replayer(o: SettleOptions, warnings: string[]) {
   for (const warning of project.warnings) if (!warnings.includes(warning)) warnings.push(warning);
   const values = o.proofEnv ?? settings;
   const log = o.sessionLog === undefined ? undefined : redactTyped(o.sessionLog, secretValues({ ...o.proofEnv, ...settings }));
+  const allowed = loadUserConfig(settings).allowDocker === true;
+  let before: string[] | undefined;
+  const bounds = (): Bounds => ({ wall, project: newProject(), ...(allowed ? { docker: (before ??= dockerNow(project.env, spellings)) } : {}) });
   const trouble = (text: string): void => {
     const line = `${REPLAY_TROUBLE}: ${text}`;
     if (!warnings.includes(line)) warnings.push(line);
@@ -183,12 +193,15 @@ function replayer(o: SettleOptions, warnings: string[]) {
     } catch (err) {
       return `the repository could not be copied (${cleanOneLine(err instanceof Error ? err.message : "error").slice(0, 200)})`;
     }
+    const limits = bounds();
+    let usesDocker = false;
     try {
       const left = deadline - Date.now();
       if (left <= 0) return "the check ran out of time";
       const env = repoEnv(project.env, copy.from, copy.dir);
-      for (const name of Object.keys(env)) if (/^npm_config_(https?_?)?proxy$/i.test(name)) delete env[name];
-      Object.assign(env, noWeb(), { MARKSCHEME_CHECKING: "1" });
+      const tmp = join(copy.root, "markscheme-tmp");
+      mkdirSync(tmp, { mode: 0o700 });
+      Object.assign(env, { MARKSCHEME_CHECKING: "1", TMPDIR: tmp, TMP: tmp, TEMP: tmp });
       delete env[SESSION_LOG];
       const logFile = join(copy.root, LOG_FILE);
       if (log !== undefined) {
@@ -197,18 +210,25 @@ function replayer(o: SettleOptions, warnings: string[]) {
         env[SESSION_LOG] = logFile;
       }
       for (const name of withDummies) env[name] = standIn(values[name] ?? "");
-      const ran = await runCommand(replacePaths(replacePaths(command, checkerLogs, logFile), known, copy.dir), {
+      const line = replacePaths(replacePaths(command, checkerLogs, logFile), known, copy.dir).replace(PROJECT, limits.project);
+      const bounded = boundsOf(line, copy.dir, limits, { env });
+      usesDocker = bounded.docker;
+      const behind = bounded.enclose(env);
+      const ran = await runCommand(line, {
         cwd: copy.dir,
         env,
+        behind,
         timeoutMs: Math.min(o.proofTimeoutMs ?? DEFAULT_PROOF_TIMEOUT_MS, left),
         ...(o.signal ? { signal: o.signal } : {}),
       });
       if (o.signal?.aborted) return "the check was interrupted";
       // The same words whichever folder the command ran in.
-      const outcome = { ...ran, output: replacePaths(ran.output, [...known, ...pathSpellings(copy.dir)], PLACE) };
+      const outcome = { ...ran, output: replacePaths(ran.output, [...known, ...pathSpellings(copy.dir)], PLACE).replace(PROJECT, "markscheme") };
       memo.set(key, outcome);
       return outcome;
     } finally {
+      stopLeftovers(limits.project);
+      if (usesDocker && allowed) removeProject(limits.project, project.env, spellings);
       await copy.cleanup();
     }
   }
@@ -250,18 +270,22 @@ function replayer(o: SettleOptions, warnings: string[]) {
     return left;
   }
 
-  /** `standing`: the first proof that holds. `withheld`: for a refutation, the variables kept back that the others turn on. */
-  async function replay(proofs: Proof[], supports: "verified" | "refuted", about: string): Promise<{ replayed: ReplayedProof[]; standing: number; notes: string[]; withheld: string[]; outside: boolean }> {
+  /**
+   * `standing`: the first proof that holds. `withheld`: for a refutation, the variables kept back that the others turn
+   * on. `closed`: what the others lacked that is closed to checks.
+   */
+  async function replay(proofs: Proof[], supports: "verified" | "refuted", about: string): Promise<{ replayed: ReplayedProof[]; standing: number; notes: string[]; withheld: string[]; closed?: "Docker"; outside: boolean }> {
     const replayed: ReplayedProof[] = [];
     const withheld = new Set<string>();
     const notes: string[] = [];
     let standing = -1;
     let refused = 0;
+    let closed: "Docker" | undefined;
     for (const proof of proofs) {
-      const outside = actsOutside(replacePaths(proof.command, known, o.repo), o.repo, { env: project.env });
-      if (outside !== undefined) {
+      const outside = boundsOf(replacePaths(proof.command, known, o.repo), o.repo, bounds(), { env: project.env });
+      if (outside.refused !== undefined) {
         refused++;
-        const why = `not run: ${whyRefused(outside)}`;
+        const why = `not run: ${whyRefused(outside.refused)}`;
         notes.push(why);
         replayed.push({ ...proof, replay: "not_run", replay_output: why });
         continue;
@@ -280,7 +304,7 @@ function replayer(o: SettleOptions, warnings: string[]) {
         replayed.push({ ...proof, replay: "not_run", replay_output: ran });
         continue;
       }
-      const quote = replacePaths(proof.output_contains, known, PLACE);
+      const quote = replacePaths(proof.output_contains, known, PLACE).replace(PROJECT, "markscheme");
       let judged = judgeReplay({ ...proof, output_contains: quote }, ran, supports, o.repo);
       if (judged.replay === "reproduced" && log !== undefined && (proof.command.includes(SESSION_LOG) || checkerLogs.some((path) => proof.command.includes(path)))) {
         const real = await outcomeOf(proof.command, { untyped: true });
@@ -288,13 +312,19 @@ function replayer(o: SettleOptions, warnings: string[]) {
           judged = { replay: "different", note: "what it finds in the session log is words that the builder typed, and not what a program printed" };
         }
       }
+      // A script can throw away what Docker says, so that it uses it at all is enough when it is closed.
+      const lacks = supports === "verified" && judged.replay === "reproduced" ? undefined : (needsClosed(ran.output) ?? (outside.docker && !allowed && ran.exitCode !== 0 ? "Docker" : undefined));
+      if (lacks) {
+        closed = lacks;
+        judged = { replay: "different", note: `it needs ${lacks}, which ${allowed ? "did not answer" : "is closed to checks"}` };
+      }
       if (judged.note) notes.push(judged.note);
       const needs = supports === "refuted" && standing < 0 ? await turnsOn(proof.command, ran, quote) : [];
       for (const name of needs) withheld.add(name);
       if (judged.replay === "reproduced" && needs.length === 0 && standing < 0) standing = replayed.length;
       replayed.push({ ...proof, replay: judged.replay, ...(ran.exitCode === null ? {} : { replay_exit_code: ran.exitCode }), replay_output: excerpt(ran.output, quote) });
     }
-    return { replayed, standing, notes, withheld: standing < 0 ? [...withheld] : [], outside: refused > 0 && refused === proofs.length };
+    return { replayed, standing, notes, withheld: standing < 0 ? [...withheld] : [], ...(closed && standing < 0 ? { closed } : {}), outside: refused > 0 && refused === proofs.length };
   }
   return { replay, withheld: project.withheld };
 }
@@ -310,7 +340,9 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const warnings = [...parsed.warnings];
   const checker: CheckerInfo = o.checker ?? { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
   const by = checker.id === "self-reported" ? checker.id : `${checker.id}:${checker.model ?? "default"}`;
-  const { replay, withheld } = replayer(o, warnings);
+  const found = o.wall ?? (await findWall(o.env ?? process.env, { avoid: pathSpellings(o.repo) }));
+  if (!found.wall && checker.id !== "none") warnings.push(noWallNote(found));
+  const { replay, withheld } = replayer(o, warnings, found.wall);
   const fingerprint = o.fingerprint ?? claimFingerprint(o.input, repoFingerprint(o.repo), o.finalMessage);
 
   // The checker's folder is gone when this is read, so a command names the repository itself.
@@ -319,6 +351,9 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const visible = (proofs: ReplayedProof[]): ReplayedProof[] =>
     proofs.map((p) => ({ ...p, command: here(p.command), output_contains: replacePaths(p.output_contains, o.checkerDirs ?? [], PLACE) }));
 
+  const dockerAllowed = loadUserConfig(o.env ?? process.env).allowDocker === true;
+  /** What claims or the task turned on that is closed to checks. */
+  const closed = new Set<"Docker">();
   const stated: ClaimResult[] = [];
   const carried: CarriedClaim[] = [];
   for (const [i, claim] of parsed.claims.entries()) {
@@ -337,33 +372,41 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
     const reason = here(finding.reason) || "No reason given.";
     if (finding.verdict === "unproven") {
       const kept = namesIn(withheld, reason);
-      into.push({ ...base, verdict: "unproven", evidence: `${kept.length ? `${withheldNote(kept)}. ` : ""}${reason}`.slice(0, MAX_EVIDENCE), ...(kept.length ? { withheld: kept } : {}), ...(finding.cannot_check ? { cannot_check: true } : {}), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
+      const docker = finding.cannot_check === true && !dockerAllowed && NEEDS_DOCKER.test(reason);
+      if (docker) closed.add("Docker");
+      into.push({ ...base, verdict: "unproven", evidence: `${kept.length ? `${withheldNote(kept)}. ` : ""}${docker ? `${needsNote("Docker")}. ` : ""}${reason}`.slice(0, MAX_EVIDENCE), ...(kept.length ? { withheld: kept } : {}), ...(finding.cannot_check ? { cannot_check: true } : {}), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
       continue;
     }
-    const { replayed: ran, standing: at, notes, withheld: without, outside } = await replay(finding.proofs, finding.verdict, claim.text);
+    const { replayed: ran, standing: at, notes, withheld: without, closed: lacks, outside } = await replay(finding.proofs, finding.verdict, claim.text);
     const replayed = visible(ran);
     if (without.length > 0) {
       into.push({ ...base, verdict: "unproven", evidence: `${withheldNote(without)}. The checker's words: ${reason}`.slice(0, MAX_EVIDENCE), proofs: replayed, withheld: without });
       continue;
     }
+    if (lacks) {
+      closed.add(lacks);
+      into.push({ ...base, verdict: "unproven", evidence: `${needsNote(lacks)}. The checker's words: ${reason}`.slice(0, MAX_EVIDENCE), cannot_check: true, proofs: replayed });
+      continue;
+    }
     const proof = replayed[at];
     const why = replayed.length === 0 ? "gave no proof" : `${outside ? "its proof was not run" : "its proof did not reproduce"} (${[...new Set(notes)].join("; ").replace(/^not run: /, "")})`;
     const evidence = proof ? `${reason} ${shown(proof)}` : `The checker said ${finding.verdict}, but ${why}. Its reason: ${reason}`;
-    into.push({ ...base, verdict: proof ? finding.verdict : "unproven", evidence: evidence.slice(0, MAX_EVIDENCE), ...(outside ? { cannot_check: true } : {}), proofs: replayed });
+    into.push({ ...base, verdict: proof ? finding.verdict : "unproven", evidence: evidence.slice(0, MAX_EVIDENCE), proofs: replayed });
   }
 
   // The task counts only as a concrete, reproduced gap: a checker that would merely like more cannot block.
   const task: TaskCheck = { state: o.input.task && parsed.task?.verdict === "done" ? "done" : "unknown", claimed_whole: parsed.claimedWhole, ...(parsed.task?.left && !parsed.claimedWhole ? { left: parsed.task.left } : {}) };
   if (o.input.task && parsed.task?.verdict === "not_done") {
-    const { replayed: ran, standing: at, withheld: without, outside } = await replay(parsed.task.proofs, "refuted", o.input.task);
+    const { replayed: ran, standing: at, withheld: without, closed: lacks } = await replay(parsed.task.proofs, "refuted", o.input.task);
     const replayed = visible(ran);
     const proof = replayed[at];
     const reason = here(parsed.task.reason) || "No reason given.";
     if (without.length > 0) task.withheld = without;
-    else if (!proof) {
-      task.doubt = reason;
-      if (outside) task.cannot_check = true;
-    }
+    else if (lacks) {
+      closed.add(lacks);
+      task.doubt = `${needsNote(lacks)}. ${reason}`;
+      task.cannot_check = true;
+    } else if (!proof) task.doubt = reason;
     else {
       task.state = "not_done";
       task.gap = reason;
@@ -378,6 +421,8 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   }
   const needed = [...new Set([...stated, ...carried, task].flatMap((r) => r.withheld ?? []))];
   if (needed.length > 0) warnings.push(`${withheldNote(needed)}, as a secret or a setting of the checker: to let checks use it, list it under pass_env in ${configPath(o.env ?? process.env)} (the checker's lab may then see its value)`);
+
+  if (closed.size > 0 && !dockerAllowed) warnings.push(`${needsNote("Docker")}: to let checks use it, set allow_docker: true in ${configPath(o.env ?? process.env)} (a check can then start containers and reach the network through them)`);
 
   return {
     schema: "markscheme.verify/v1",
