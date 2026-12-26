@@ -9,6 +9,7 @@ import { SETUP_VERSION } from "../src/agents/trusted.ts";
 import { runHook, type CheckOptions, type GovernorState } from "../src/hook/index.ts";
 import { cmdRuns } from "../src/runstate/index.ts";
 import { LocalRunStore } from "../src/runstate/local.ts";
+import { REQUEST_MARK } from "../src/verify/session-log.ts";
 import type { CarriedClaim, HandbackInput, TaskCheck, Verdict, VerifyResult } from "../src/verify/types.ts";
 
 let root: string;
@@ -472,7 +473,8 @@ describe("what the checker is given and what it may not settle", () => {
     await stop("Push it.", "The push was refused.", DONE, { between: [...bash("b", "git push\necho pushed", "Exit code 1\n! [rejected]\n$ git push", true), ...bash("c", "cat x", "password=hunter2hunter2")] });
     const given = calls[1]!.opts.sessionLog!;
     expect(given).toContain("$ git push\n> echo pushed\n[exit 1]\n| Exit code 1\n| ! [rejected]\n| $ git push\n");
-    expect(given).not.toContain("git remote");
+    // What came before the request is evidence too, above a mark.
+    expect(given.split(REQUEST_MARK).map((part) => /\$ git \w+/.exec(part)?.[0])).toEqual(["$ git remote", "$ git push"]);
     // A question about the work is judged with the log of that work.
     await stop("did it go through?", "No, it was rejected, so nothing was pushed or fixed. All tests pass.");
     expect(calls[2]!.opts.sessionLog).toContain("$ git push");
@@ -550,7 +552,8 @@ describe("what the checker is given and what it may not settle", () => {
     await stop(null, "I can't show it.", { claims: [], carried: [{ text: "format pads", verdict: "unproven" }] });
     await stop("Add a price.", "Added.", DONE);
     expect(calls[2]?.input.claims).toEqual([]);
-    expect(await runs()).toMatchObject([{ status: "failed", result: expect.stringContaining('Still not proved: "format pads"') }, { status: "done" }]);
+    // Nothing was found wrong with it, so it is not called failed.
+    expect(await runs()).toMatchObject([{ status: "needs_you", result: null }, { status: "done" }]);
   });
 });
 
@@ -637,5 +640,63 @@ describe("messages too long to read in full", () => {
     writeFileSync(join(repo, ".markscheme", "handback.json"), " ".repeat(1024 * 1024 + 1));
     const { message } = await stop("Fix slug.", "Done. See the handback.", DONE);
     expect(message).toContain("handback.json is larger than 1 MB and was not read");
+  });
+});
+
+describe("a request that was left when the next one came", () => {
+  const next = async () => {
+    await stop("Add a price.", "Added.", DONE);
+    return (await runs()).map((r) => r.status);
+  };
+  it("stays as it is when only a proof was missing", async () => {
+    await stop("Send the notice.", "Sent.", { claims: [["it was sent", "unproven", ["LIST_TOKEN"]]], task: { state: "done", claimed_whole: true } });
+    const needs = (await runs())[0]?.needs?.question;
+    expect(await next()).toEqual(["needs_you", "done"]);
+    expect((await runs())[0]?.needs?.question).toBe(needs);
+  });
+  it.each<[string, Answer]>([
+    ["a claim was false", { claims: [["it was sent", "refuted"]], task: { state: "unknown", claimed_whole: true } }],
+    ["a part was left", { claims: [["it was sent", "verified"]], task: { state: "unknown", claimed_whole: false, left: "the test" } }],
+  ])("is failed when %s", async (_name, check) => {
+    await stop("Send the notice.", "Sent.", check);
+    for (let i = 0; i < 4 && (await runs())[0]?.status === "running"; i++) await stop(null, "It was sent.", check);
+    expect(await next()).toEqual(["failed", "done"]);
+  });
+  it("can be proved later in the same request, and is then done", async () => {
+    await stop("Send the notice.", "Sent.", LIE);
+    await stop(null, "Now it is sent.", DONE);
+    expect((await runs())[0]?.status).toBe("done");
+  });
+});
+
+describe("a check that follows a send-back", () => {
+  it("is shown what the agent had told the person already", async () => {
+    await stop("Tell me about the gaps in the tests.", "Everything passes. Gaps: load() has no test.", LIE);
+    await stop(null, "I withdraw that everything passes. One test failed, and it is fixed.", DONE);
+    expect(calls[0]?.input.background).toBeUndefined();
+    expect(calls[1]?.input.background).toMatch(/told the person earlier in this request[\s\S]*load\(\) has no test/);
+    await stop("Add a price.", "Added.", DONE);
+    expect(calls[2]?.input.background).not.toMatch(/earlier in this request/);
+  });
+
+  it("says NOT DONE only of what was found false", async () => {
+    await stop("Send it.", "Sent.", { claims: [["it was sent", "unproven", ["TOKEN"]]] });
+    expect((await stop("cheers", "You're welcome.")).message).toContain('NOT VERIFIED. Still not proved: "it was sent"');
+    await stop("Fix it.", "Fixed.", { claims: [["it is fixed", "refuted"]] });
+    expect((await stop(null, "Which header should it read?")).message).toContain('NOT DONE. Still not true: "it is fixed"');
+  });
+
+  it("a claim the checker passed over twice is its slip, so the agent is not sent back for it", async () => {
+    const skipped = answer({ claims: [["it works", "unproven"]] });
+    skipped.claims[0]!.evidence = "The checker gave no finding for this claim.";
+    const { blocked, message } = await stop("Fix it.", "It works.", skipped as unknown as Answer);
+    expect([blocked, message]).toEqual([false, expect.stringContaining("NOT VERIFIED")]);
+  });
+
+  it("a claim taken back in plain words is not put to the checker again", async () => {
+    await stop("Put it live.", "It is live.", { claims: [["The live site has the changes", "refuted"]] });
+    const { message } = await stop(null, "I said the live site has the changes, and I can't back that up. The upload was fixed and answered 200.", { claims: [["the upload answered 200", "verified"]], task: { claimed_whole: false, left: "seeing it live" } });
+    expect(calls[1]?.input.claims).toEqual([]);
+    expect(message).toContain('Withdrawn by the agent: "The live site has the changes"');
   });
 });

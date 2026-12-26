@@ -270,17 +270,23 @@ async function ownGit(state: CopyState, { path, from }: CopyState["gits"][number
     await writeFile(alternates, replacePaths(lines.join("\n"), state.spellings, state.dest));
   }
   staysInside(state.dest, top, existsSync(join(gitDir, "HEAD")));
-  noPush(top, join(gitDir, "config"));
+  noPush(top, join(gitDir, "config"), resolve(state.source, relative(state.dest, top)));
 }
 
 /** Git takes it for a path, finds nothing there and says so. */
 const NOWHERE = "/dev/null/no-push-from-a-check";
 
 /** A push from the copy would arrive like any other. Fetching is left alone: it changes nothing but the copy. */
-function noPush(dir: string, config: string): void {
+function noPush(dir: string, config: string, original?: string): void {
   const outside = dirname(dir);
   const names = (git(dir, ["remote"]) ?? "").split("\n").filter(Boolean);
   for (const name of names) {
+    // "../origin.git" is counted from the original's place.
+    const urls = (git(outside, ["config", "--file", config, "--get-all", `remote.${name}.url`]) ?? "").split("\n").filter(Boolean);
+    if (original !== undefined && urls.some((url) => /^\.\.?(?:\/|$)/.test(url))) {
+      git(outside, ["config", "--file", config, "--unset-all", `remote.${name}.url`]);
+      for (const url of urls) git(outside, ["config", "--file", config, "--add", `remote.${name}.url`, /^\.\.?(?:\/|$)/.test(url) ? resolve(original, url) : url]);
+    }
     // A second push address, from the user's own config for example, would be pushed to as well.
     git(outside, ["config", "--file", config, "--unset-all", `remote.${name}.pushurl`]);
     git(outside, ["config", "--file", config, `remote.${name}.pushurl`, NOWHERE]);

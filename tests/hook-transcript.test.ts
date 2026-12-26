@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readTranscript } from "../src/hook/apps.ts";
+import { readTranscript, sessionLog } from "../src/hook/apps.ts";
 
 let root: string;
 beforeEach(() => {
@@ -69,5 +69,58 @@ describe("the person's messages in a Claude Code transcript", () => {
   it("do not include one the person went back and wrote again", () => {
     const at = (text: string, uuid: string, parentUuid: string | null) => user(text, { uuid, parentUuid });
     expect(texts([at("one", "a", null), at("add low()", "b", "p"), at("and high()", "c", "b"), at("add lower()", "d", "p"), agent("x")])).toEqual(["one", "add lower()"]);
+  });
+});
+
+describe("a transcript that Claude Code also writes its requests to", () => {
+  // As 2.1.358 does: the messages of each request again, in rows of their own.
+  const copy = (role: string, content: unknown) => ({ type: "api-request-blob", hash: "x", message: { role, content } });
+  const run = (id: string, command: string) => ({ type: "tool_use", id, name: "Bash", input: { command } });
+  const result = (id: string, content: string) => ({ type: "tool_result", tool_use_id: id, content });
+  const once = [
+    user("send it once", { uuid: "a" }),
+    copy("user", [{ type: "text", text: "send it once" }]),
+    { type: "assistant", uuid: "b", message: { content: [run("t1", "node send.mjs")] } },
+    { type: "call-started", toolUseId: "t1", name: "Bash", input: { command: "node send.mjs" } },
+    user([result("t1", "200 ok")], { uuid: "c" }),
+    copy("assistant", [run("t1", "cd /x && node send.mjs")]),
+    copy("user", [result("t1", "200 ok")]),
+    { ...agent("Sent once.", "end_turn"), uuid: "d" },
+    copy("assistant", [{ type: "text", text: "Something else." }]),
+  ];
+  const log = (entries: object[], since?: string) => {
+    const path = join(root, "t.jsonl");
+    writeFileSync(path, entries.map((e) => JSON.stringify(e)).join("\n"));
+    return sessionLog(path, since);
+  };
+
+  it("holds each call once, and each message once", () => {
+    expect(log(once).commands).toEqual([{ command: "node send.mjs", exit: 0, output: "200 ok" }]);
+    expect(read(once)).toMatchObject({ messages: [{ id: "a", text: "send it once" }], finalMessage: "Sent once." });
+  });
+
+  it("nor is a row counted twice that was written twice", () => {
+    expect(log([...once.slice(0, 6), ...once.slice(2, 6)]).commands).toHaveLength(1);
+    expect(texts([once[0]!, once[0]!, agent("x")])).toEqual(["send it once"]);
+  });
+
+  it("the log is of the whole session, and says how much came before the request", () => {
+    const later = [user("did they get it once?", { uuid: "e" }), { type: "assistant", uuid: "f", message: { content: [run("t2", "cat send.log")] } }, user([result("t2", "1 line")], { uuid: "g" })];
+    expect(log([...once, ...later], "e")).toMatchObject({ commands: [{ command: "node send.mjs" }, { command: "cat send.log" }], before: 1, leftOut: 0 });
+    expect(log(once, "a").before).toBe(0);
+    expect(log(once, "not there").before).toBeUndefined();
+  });
+
+  it("a long session: the newest is kept whole, then old output is shortened, then old commands are left out", () => {
+    const calls = (n: number, size: number) => Array.from({ length: n }, (_, i) => [{ type: "assistant", message: { content: [run(`c${i}`, `step ${i}`)] } }, user([result(`c${i}`, "x".repeat(size))])]).flat();
+    const some = log(calls(30, 5000));
+    expect(some.leftOut).toBe(0);
+    expect(some.commands.at(-1)!.output).toBe("x".repeat(5000));
+    expect(some.commands[0]!.output).toMatch(/^x+\n\[\d+ characters left out\]\nx+$/);
+    const many = log(calls(900, 5000));
+    expect(many.leftOut).toBe(900 - many.commands.length);
+    expect(many.leftOut).toBeGreaterThan(0);
+    expect(many.commands.at(-1)!.command).toBe("step 899");
+    expect(JSON.stringify(many.commands).length).toBeLessThan(180_000);
   });
 });

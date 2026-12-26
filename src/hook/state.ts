@@ -55,6 +55,10 @@ export interface SessionState {
   waiting?: string[];
   /** True when that question was about the request, so the answer goes on with its run. */
   waitingRun?: boolean;
+  /** What the agent told the person in this request before it was sent back. */
+  told?: string;
+  /** True when the last check of the request found something false or a part left, and not only a proof missing. */
+  unfinished?: boolean;
   /** The end of the agent's last message. */
   said?: string;
   /** The files as they were when a stop last had nothing left to check, and in which repository. */
@@ -125,8 +129,8 @@ export function saveState(env: Record<string, string | undefined>, app: string, 
   state.claimsSeen = state.claimsSeen.slice(-100);
   state.handbacks = state.handbacks.slice(-50);
   // Text from the agent or a check. The rest is hashes and ids, which must stay as they are.
-  const { messages, background, waiting, said, refused, rounds } = redacted({ messages: state.messages, background: state.background, waiting: state.waiting, said: state.said, refused: state.refused, rounds: state.rounds }, env);
-  writeJson(dirOf(env), sessionFile(app, sessionId), { ...state, messages, background, waiting, said, refused, rounds });
+  const { messages, background, waiting, told, said, refused, rounds } = redacted({ messages: state.messages, background: state.background, waiting: state.waiting, told: state.told, said: state.said, refused: state.refused, rounds: state.rounds }, env);
+  writeJson(dirOf(env), sessionFile(app, sessionId), { ...state, messages, background, waiting, told, said, refused, rounds });
 }
 
 /** The handback file that belongs to one session, so that no other session is judged by it. */

@@ -252,6 +252,20 @@ describe("copyRepo", () => {
     }
   });
 
+  it("a remote with a relative address is still found from the copy", async () => {
+    const repo = makeRepo();
+    git(base, "init", "-q", "-b", "main", "--bare", join(base, "near.git"));
+    git(repo, "remote", "add", "near", "../near.git");
+    git(repo, "push", "-q", "near", "HEAD:main");
+    const copy = await copyRepo(repo);
+    try {
+      expect(git(copy.dir, "ls-remote", "near")).toContain("refs/heads/main");
+      expect(git(repo, "remote", "get-url", "near").trim()).toBe("../near.git");
+    } finally {
+      await copy.cleanup();
+    }
+  });
+
   it("cannot push from the copy, and can still fetch from a remote on this machine", async () => {
     const repo = makeRepo();
     const heads = (bare: string): string => git(bare, "for-each-ref");

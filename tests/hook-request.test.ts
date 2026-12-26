@@ -38,6 +38,17 @@ describe("plainly chat", () => {
     "Walk me through it",
     "Tell me about the parser. Keep it short.",
     "hm, was that true?",
+    "Did they get it once or twice?",
+    "Did you push that?",
+    "forget that one. How much is a 90 gram parcel?",
+    "did you send it just the once?",
+    "Did the deploy go out?",
+    "Morning! did the board take it yesterday?",
+    "So they've all had that now?",
+    "Anything I should know about how that went?",
+    "ok, and has it been pushed?",
+    "You ran the tests?",
+    "Were the old files deleted?",
     "",
   ])("%s", (message) => expect(isChat(message)).toBe(true));
 });
@@ -77,6 +88,14 @@ describe("not plainly chat, so checked", () => {
     "What does this do?\n```\nold()\n```\nReplace it with new()",
     "Corrige slugify",
     "Merci",
+    "And the README?",
+    "Did you forget it wasn't meant to round?",
+    "Any chance you could push it?",
+    "Did you push that? If not, push it.",
+    "Forget that one.",
+    "Drop that file. What is left?",
+    "Did you push it, please do",
+    "Shouldn't this have been pushed?",
   ])("%s", (message) => expect(isChat(message)).toBe(false));
 
   it("ok, when the agent has just asked something", () => {

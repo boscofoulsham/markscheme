@@ -206,7 +206,7 @@ interface Turn {
   /** A run that the agent's own verify_done opened since then. */
   toolRunId?: string;
   /** The run of a request that was left for this one, and the claims that were still open in it. */
-  left?: { id: string; open: string };
+  left?: { id: string; open: string; unfinished: boolean };
 }
 
 const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
@@ -231,8 +231,8 @@ const newLoop = (): Partial<SessionState> => ({ loop: randomUUID(), blocks: 0, u
 
 /** Makes these messages the session's request, with nothing left over from the one before. */
 function startRequest(state: SessionState, turn: Turn): void {
-  if (state.runId && !state.runFinished) turn.left = { id: state.runId, open: stillOpen(state.refused) };
-  Object.assign(state, { messages: turn.messages, background: turn.background, since: turn.since, refused: [], chat: false, waiting: undefined, waitingRun: false, runId: undefined, runFinished: false, ...newLoop() });
+  if (state.runId && !state.runFinished) turn.left = { id: state.runId, open: stillOpen(state.refused), unfinished: state.unfinished ?? state.refused.some((r) => r.verdict === "refuted") };
+  Object.assign(state, { messages: turn.messages, background: turn.background, since: turn.since, refused: [], chat: false, waiting: undefined, waitingRun: false, told: undefined, unfinished: undefined, runId: undefined, runFinished: false, ...newLoop() });
 }
 
 function takeMessages(state: SessionState, event: StopEvent, env: DecideInput["env"]): Turn {
@@ -260,7 +260,7 @@ function takeMessages(state: SessionState, event: StopEvent, env: DecideInput["e
   }
   // Still not known, so it is not taken for another request.
   if (turn.missing && state.loop && !state.messages?.length) return { ...current(true), missing: true };
-  if (fresh.length > 0 && fresh.every((m) => isChat(m, state.waiting !== undefined))) return { ...turn, ...(state.since ? { since: state.since } : {}), chat: true, asked: false };
+  if (fresh.length > 0 && fresh.every((m) => isChat(m, state.waiting !== undefined))) return { ...turn, chat: true, asked: false };
   if (state.waiting && fresh.length > 0) {
     turn.messages = [...state.waiting, ...fresh];
     if (state.waitingRun) {
@@ -281,6 +281,9 @@ function stillOpen(refused: Refused[]): string {
   const unproven = refused.filter((r) => r.verdict === "unproven");
   return [refuted.length ? `Still not true: ${quoted(refuted)}.` : "", unproven.length ? `Still not proved: ${quoted(unproven)}.` : ""].filter(Boolean).join(" ");
 }
+
+/** What only lacks a proof is not called undone. */
+const openAs = (refused: Refused[]): string => (refused.some((r) => r.verdict === "refuted") ? "NOT DONE" : "NOT VERIFIED");
 
 /** Brings the refused claims up to date with a check, and says what was settled and whether anything was taken back. */
 function updateRefused(state: SessionState, turn: Turn, result: VerifyResult, message: string | undefined): { said: string[]; takenBack: boolean } {
@@ -326,6 +329,7 @@ export async function decide(input: DecideInput): Promise<HookAnswer> {
     // Sent back or cut short, the turn has answered nothing yet.
     state.open = answer.block !== undefined || (input.signal?.aborted === true && !turn.chat);
     if (!state.open) turnEnded(state, turn, input.event.finalMessage);
+    else if (input.event.finalMessage) state.told = cutMiddle([state.told, input.event.finalMessage].filter(Boolean).join("\n\n"), MAX_BACKGROUND);
     return answer;
   } finally {
     saveState(input.env, input.app.id, sessionId, state);
@@ -372,7 +376,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const mentioned = mentionsHandback(message);
   const question = finalQuestion(message);
   const fresh = freshHandback([...new Set([repo, real(workdir)])], sessionId, mentioned, state.handbacks, deps.now(), warnings);
-  const openText = (): string | undefined => (state.refused.length ? `markscheme: NOT DONE. ${stillOpen(state.refused)} Not checked again since.` : undefined);
+  const openText = (): string | undefined => (state.refused.length ? `markscheme: ${openAs(state.refused)}. ${stillOpen(state.refused)} Not checked again since.` : undefined);
 
   let opened: Promise<RunStore | null | undefined> | undefined;
   const openStore = (): Promise<RunStore | null | undefined> => (opened ??= quietly(warnings, async () => deps.store()));
@@ -422,8 +426,10 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
 
   const closeLeft = async (): Promise<void> => {
     if (!turn.left) return;
-    const { id, open } = turn.left;
+    const { id, open, unfinished } = turn.left;
     delete turn.left;
+    // With only a proof missing it is no failure: it stays as it is, with its reason.
+    if (!unfinished) return;
     const store = await openStore();
     if (store) await quietly(warnings, () => store.finish(id, "failed", `Left unfinished when the next request came.${open ? ` ${open}` : ""}`));
   };
@@ -479,13 +485,17 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   // A refused claim is owed until it is verified or withdrawn, so each check of the request brings the open ones along.
   // The checker says whether the message repeats them. "Finished." names nothing, so it stands for all of them.
   const bare = !fromFile && onlySaysFinished(message);
-  const owed = turn.chat ? [] : state.refused.filter((r) => r.task === undefined && !input.claims.some((c) => c.text === textOf(r)));
+  // One that the message plainly takes back is not asked about again.
+  const back = withdrawn(message, state.refused.map(textOf));
+  const owed = turn.chat ? [] : state.refused.filter((r) => r.task === undefined && !back.includes(textOf(r)) && !input.claims.some((c) => c.text === textOf(r)));
   input.claims = [...input.claims, ...owed.map((r) => ({ text: textOf(r), ...(bare ? {} : { carried: true }) }))];
+  const told = !turn.chat && state.told ? `[What the builder told the person earlier in this request, before a check sent it back] ${state.told}` : "";
+  const background = [turn.background, told].filter(Boolean).join("\n\n");
   input = {
     ...input,
     // Never the file's own task: the agent wrote it.
     task,
-    ...(turn.background ? { background: turn.background } : {}),
+    ...(background ? { background } : {}),
     builder: { agent: app.id, lab: app.lab, ...(event.model ? { model: event.model } : {}) },
     ...(inside ? { workdir: inside } : {}),
   };
@@ -504,7 +514,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   saveState(env, app.id, sessionId, state);
 
   const ran = event.log?.(turn.since);
-  const log = ran && `${ran.leftOut > 0 ? `(${ran.leftOut} earlier entries left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(redacted(ran.commands, env))}`;
+  const log = ran && `${ran.leftOut > 0 ? `(the ${ran.leftOut} oldest commands are left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(redacted(ran.commands, env), ran.before)}`;
 
   // The check is stopped a little before the app's own limit, so the person sees "not checked" and not silence.
   const deadline = Date.now() + budgetMs;
@@ -575,12 +585,13 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const doubt = result.task_check?.doubt ? ` The checker thinks the task is not finished, but could not prove it: ${clip(result.task_check.doubt, 400)}` : "";
   const openGap = taskState === "not_done" && !result.claims.some((c) => c.implicit) ? ` The task is not finished: ${clip(result.task_check?.gap ?? "no reason given", 400)}` : doubt;
   state.lastVerdict = result.verdict;
+  if (!turn.chat) state.unfinished = result.verdict === "refuted" || taskState === "not_done" || Boolean(left);
   state.claimsSeen.push(...result.claims.map((c) => sha(c.text).slice(0, 16)));
   const failed = result.claims.filter((c) => c.verdict !== "verified");
   if (turn.chat && failed.length > 0) {
     if (!changed) {
       // Nothing was asked for and nothing was done, so there is nothing to send the agent back to.
-      return { message: say(`markscheme: the answer may be wrong. ${failed.map((c) => `${c.verdict === "refuted" ? "Refuted" : "Not proved"}: "${clip(c.text, 200)}" (${clip(c.evidence, 300)})`).join(" ")}`, result.warnings) };
+      return { message: say(`markscheme: ${result.verdict === "refuted" ? "the answer may be wrong" : "part of the answer could not be proved"}. ${failed.map((c) => `${c.verdict === "refuted" ? "Refuted" : "Not proved"}: "${clip(c.text, 200)}" (${clip(c.evidence, 300)})`).join(" ")}`, result.warnings) };
     }
     // The agent did something after all, so this is a request with a run of its own.
     startRequest(state, turn);
@@ -594,8 +605,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   const owing = turn.chat ? "" : stillOpen(others);
   const history = [...settled, owing].filter(Boolean).map((text) => ` ${text}`).join("");
   // Taking a claim back is not another failed attempt, so the loop governor does not hear of it.
-  // Nor of a claim that no agent could prove here, or that the checker itself accepted and then failed twice to prove.
-  const keptBack = failed.length > 0 && failed.every((c) => c.verdict === "unproven" && (c.withheld?.length || c.cannot_check || c.evidence.startsWith("The checker said verified, but ")));
+  // Nor of a claim that no agent could prove here, or that the checker passed over or accepted and then failed twice to prove.
+  const keptBack = failed.length > 0 && failed.every((c) => c.verdict === "unproven" && (c.withheld?.length || c.cannot_check || /^The checker (?:said verified, but |gave no finding)/.test(c.evidence)));
   if (result.claims.length > 0 && !keptBack && (failed.length > 0 || !takenBack)) {
     state.rounds.push({
       at: deps.now().toISOString(),
@@ -613,8 +624,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
 
   if (result.claims.length === 0) {
     state.unprovenAsked = false;
-    await leave("needs you", owing ? `NOT DONE. ${owing}` : `No claim to check.${history} ${whyNotDone}`, owing !== "");
-    if (owing || history || openGap) return { message: say(`markscheme: ${owing ? "NOT DONE" : "no new claim to check"}.${history}${openGap}`, owing ? result.warnings : []) };
+    await leave("needs you", owing ? `${openAs(others)}. ${owing}` : `No claim to check.${history} ${whyNotDone}`, owing !== "");
+    if (owing || history || openGap) return { message: say(`markscheme: ${owing ? openAs(others) : "no new claim to check"}.${history}${openGap}`, owing ? result.warnings : []) };
     if (taskState === "done") return { message: say("markscheme: the message made no claim that could be proved. The checker found nothing missing from the task.") };
     if (changed) return { message: say(`markscheme: the checker found no claim in the final message, though ${changes.note}.`) };
     return warnings.length > known.length ? { message: `markscheme: ${warnings.join("; ")}` } : {};

@@ -458,7 +458,7 @@ describe("stop hook", () => {
       writeFileSync(join(dir, `claude-${sha("s1").slice(0, 32)}.json`), JSON.stringify({ blocks: 1, unprovenAsked: false, stopped: false, claimsSeen: [], rounds: [], open }));
       const fake = new Fake();
       Object.assign(fake, { verdict: "verified", claims: ["the docs list every flag"] });
-      expect((await hook(fake, "The parser reads the header first.")).out.systemMessage).toContain("NOT DONE");
+      expect((await hook(fake, "The parser reads the header first.")).out.systemMessage).toContain(open.verdict === "refuted" ? "NOT DONE" : "NOT VERIFIED");
       await hook(fake, "The docs are updated.");
       expect(fake.calls[0]?.input.claims.map((c) => c.text)).toEqual(expected);
     });

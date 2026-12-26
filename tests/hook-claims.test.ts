@@ -128,6 +128,7 @@ describe("withdrawn", () => {
     ["I do not withdraw the claim that all tests pass.", two, []],
     ["The tests still fail.", two, []],
     ["", two, []],
+    ["I need to withdraw part of my last message. I said the live site has the changes, and I can't back that up.", ["The live site has the changes (the order and the ampersand).", "npm test passes"], ["The live site has the changes (the order and the ampersand)."]],
   ])("%s", (message, open, expected) => {
     expect(withdrawn(message, open)).toEqual(expected);
   });
@@ -146,6 +147,10 @@ describe("arguing with the check", () => {
   ])("is not a withdrawal: %s", (message) => {
     expect(withdrawn(message, ["slug drops punctuation"])).toEqual([]);
     expect(takesBack(message)).toBe(false);
+  });
+  it("saying that it cannot be backed up is one, for a claim that was not proved", () => {
+    expect(takesBack("I said the live site has the changes, and I can't back that up.")).toBe(true);
+    expect(takesBack("I can't back that up yet, but it is true.")).toBe(false);
   });
   it.each(["I withdraw that claim.", "You're right, I withdraw the claim that slug drops punctuation.", "Sorry, I take that back."])("is one: %s", (message) => {
     expect(withdrawn(message, ["slug drops punctuation"])).toHaveLength(1);

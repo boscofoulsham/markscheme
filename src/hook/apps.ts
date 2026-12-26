@@ -34,11 +34,19 @@ export interface StopEvent {
   active: boolean;
   /** What the person wrote after the message `seen`. Missing where the app does not show it (Codex). */
   read?: (seen?: string) => Reading;
-  /** What the agent ran since the message `since`, oldest first. Missing where there is no transcript. */
-  log?: (since?: string) => { commands: SessionCommand[]; leftOut: number };
+  /** What the agent ran in the session, oldest first, and how much of it came before the message `since`. Missing where there is no transcript. */
+  log?: (since?: string) => SessionRecord;
   model?: string;
   /** When the session began, in milliseconds, where its transcript shows it. */
   startedAt?: number;
+}
+
+export interface SessionRecord {
+  commands: SessionCommand[];
+  /** How many of `commands` came before the request. Missing when its first message was not found. */
+  before?: number;
+  /** How many of the oldest are not among them. */
+  leftOut: number;
 }
 
 export interface HookAnswer {
@@ -137,6 +145,29 @@ const typedMeanwhile = ({ attachment: a }: Entry): boolean =>
   a?.type === "queued_command" && !a.isMeta && (a.origin === undefined ? a.commandMode === "prompt" : a.origin.kind === "human");
 
 /**
+ * What the person and the agent wrote, last first, each row once. Claude Code keeps other rows in the same file, some of
+ * them with the same messages and tool calls again.
+ */
+function* conversation(path: string): Generator<{ id: string; entry: Entry; queued: boolean }> {
+  const had = new Set<string>();
+  for (const line of linesBackwards(path)) {
+    let entry: Entry;
+    try {
+      entry = JSON.parse(line) as Entry;
+    } catch {
+      continue;
+    }
+    if (!entry || entry.isSidechain) continue;
+    const queued = typedMeanwhile(entry);
+    if (!queued && entry.type !== "user" && entry.type !== "assistant") continue;
+    const uuid = str(entry.uuid);
+    if (uuid !== undefined && had.has(uuid)) continue;
+    if (uuid !== undefined) had.add(uuid);
+    yield { id: uuid ?? str(entry.timestamp) ?? sha(line), entry, queued };
+  }
+}
+
+/**
  * What the person wrote after the message `seen`, from a Claude Code transcript, and the last thing the agent said. It
  * reads past any summary that compacting the conversation put in between. In a session this hook meets half way there is
  * no `seen`, so it goes back to the last turn that ended.
@@ -154,15 +185,8 @@ export function readTranscript(path: string, seen?: string): Reading {
   let ended: number | undefined;
   /** Tool results that name a run, by the call they answer: read back to front, the result comes first. */
   const results = new Map<string, string>();
-  for (const line of linesBackwards(path)) {
-    let entry: Entry;
-    try {
-      entry = JSON.parse(line) as Entry;
-    } catch {
-      continue;
-    }
-    if (!entry || entry.isMeta || entry.isSidechain || entry.isCompactSummary) continue;
-    const id = str(entry.uuid) ?? str(entry.timestamp) ?? sha(line);
+  for (const { id, entry, queued } of conversation(path)) {
+    if (entry.isMeta || entry.isCompactSummary) continue;
     if (seen !== undefined && id === seen) {
       reached = true;
       break;
@@ -180,7 +204,6 @@ export function readTranscript(path: string, seen?: string): Reading {
       // Only from markscheme's own tools: any file the agent reads could name a run.
       if (part?.type === "tool_use" && /markscheme.*__verify_(?:done|result)$/.test(String(part.name))) toolRunId ??= results.get(String(part.id));
     }
-    const queued = typedMeanwhile(entry);
     const given = queued ? entry.attachment?.prompt : content;
     const text = textOf(given).trim();
     const unseen = attached(given);
@@ -206,38 +229,39 @@ export function readTranscript(path: string, seen?: string): Reading {
   return { messages, reached, ...(toolRunId ? { toolRunId } : {}), ...(finalMessage ? { finalMessage } : {}) };
 }
 
-const MAX_LOG = 150_000;
-const MAX_LOG_INPUT = 3000;
-const MAX_LOG_OUTPUT = 6000;
+/** The newest commands are kept as they are up to this size in all, then with less of their output. */
+const MAX_LOG_WHOLE = 60_000;
+const MAX_LOG = 120_000;
+/** The most of one command, and of its output. */
+const NEW = { input: 3000, output: 12_000, file: 300 };
+const OLD = { input: 600, output: 400, file: 100 };
 /** Tools that only look at files, or that keep the agent's own notes. */
 const NOT_LOGGED = /^(?:Read|Glob|Grep|LS|NotebookRead|TodoWrite|TodoRead|ToolSearch|Skill|Task(?:Create|Update|List|Get)|ExitPlanMode|EnterPlanMode)$/;
 
 const cutMiddle = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max / 2)}\n[${text.length - max} characters left out]\n${text.slice(-max / 2)}`);
 
 /**
- * The commands and other tools the agent ran since a message of the person's, oldest first. The newest are
- * kept when there are too many.
+ * The commands and other tools the agent ran in the session, oldest first, and how many came before the message
+ * `since`. When there are too many, old output is shortened first and then the oldest are left out.
  *
  * Limits: what a subagent ran is in a file of its own, so only its answer is here.
  */
-export function sessionLog(path: string, since?: string): { commands: SessionCommand[]; leftOut: number } {
+export function sessionLog(path: string, since?: string): SessionRecord {
   const results = new Map<string, { failed: boolean; output: string }>();
   /** Newest first. */
   const commands: SessionCommand[] = [];
+  const counted = new Set<string>();
+  let limit = NEW;
   let size = 0;
   let leftOut = 0;
-  for (const line of linesBackwards(path)) {
-    let entry: Entry;
-    try {
-      entry = JSON.parse(line) as Entry;
-    } catch {
-      continue;
-    }
-    if (!entry || entry.isSidechain) continue;
+  /** How many of `commands` came after the request began. */
+  let after: number | undefined;
+  for (const { id, entry } of conversation(path)) {
     const content = entry.message?.content;
     for (const part of Array.isArray(content) ? (content as Part[]).toReversed() : []) {
       if (part?.type === "tool_result") results.set(String(part.tool_use_id), { failed: part.is_error === true, output: textOf(part.content) });
-      if (part?.type !== "tool_use" || NOT_LOGGED.test(String(part.name))) continue;
+      if (part?.type !== "tool_use" || NOT_LOGGED.test(String(part.name)) || counted.has(String(part.id))) continue;
+      if (part.id !== undefined) counted.add(String(part.id));
       const result = results.get(String(part.id));
       const input = part.input ?? {};
       const command = str(input.command);
@@ -247,22 +271,27 @@ export function sessionLog(path: string, since?: string): { commands: SessionCom
       const [old, now] = [str(input.old_string), str(input.new_string) ?? str(input.content)];
       const edit = `${old === undefined ? "" : `\nold:\n${old}`}${now === undefined ? "" : `\nnew:\n${now}`}`;
       const code = /^Exit code (\d+)\b/.exec(result?.output ?? "")?.[1];
-      const logged: SessionCommand = {
+      const logged = (): SessionCommand => ({
         // Any other tool is shown as its name and what it was given.
-        command: cutMiddle(command ?? `[tool ${String(part.name)}] ${own ? "" : file ? file + edit : JSON.stringify(input)}`.trimEnd(), MAX_LOG_INPUT),
+        command: cutMiddle(command ?? `[tool ${String(part.name)}] ${own ? "" : file ? file + edit : JSON.stringify(input)}`.trimEnd(), limit.input),
         exit: !result ? null : result.failed ? (code ? Number(code) : null) : command ? 0 : null,
-        output: own ? "(its result is left out)" : !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? 300 : MAX_LOG_OUTPUT)}`,
-      };
-      const length = logged.command.length + logged.output.length;
+        output: own ? "(its result is left out)" : !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? limit.file : limit.output)}`,
+      });
+      let kept = logged();
+      if (limit === NEW && size + kept.command.length + kept.output.length > MAX_LOG_WHOLE) {
+        limit = OLD;
+        kept = logged();
+      }
+      const length = kept.command.length + kept.output.length;
       if (leftOut > 0 || size + length > MAX_LOG) leftOut++;
       else {
-        commands.push(logged);
+        commands.push(kept);
         size += length;
       }
     }
-    if (since !== undefined && (str(entry.uuid) ?? str(entry.timestamp) ?? sha(line)) === since) break;
+    if (id === since) after = commands.length;
   }
-  return { commands: commands.reverse(), leftOut };
+  return { commands: commands.reverse(), leftOut, ...(after === undefined ? {} : { before: commands.length - after }) };
 }
 
 /** All three apps name a transcript. Its first time stamp, or else the file's own age, is when the session began. */

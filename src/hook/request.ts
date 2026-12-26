@@ -16,21 +16,34 @@ const CHANGE = /\b(?:add|append|apply|build|bump|change|clean|commit|configure|c
 const WISH = /\b(?:can(?!'t)|could|should|shall|would|will|may|might|must|need|needs|want|please|instead|rather|possible|(?:a|any) way|chance|able|time to|let's|wish|better)\b/;
 const NOT = /\b(?<!\b(?:and|or) )not\b|\b(?:no|never|nothing|none|without|missing|still|cannot)\b|n't\b/;
 const FAULT = /\b(?:wrong|broken|bugs?|buggy|crash\w*|fail\w*|errors?|incorrect|forgot\w*|missed|missing|ugly|slow|expected behaviou?r)\b/;
+/** "Did you push that?", "Has it gone out?": the verb says what happened, not what to do. */
+const WHAT_HAPPENED = /^(?:did|was|were|has|have)\b/;
+/** "So they've all had that now?", "You ran the tests?" */
+const ALREADY = /^(?:you|they|it|that|this|everyone|everybody|everything|all)\b.*(?:\b(?:did|was|were|has|had|have|got|went|gone|sent|been|ran|\w{2,}ed)\b|'ve\b)/;
+/** "Anything I should know?", "Any errors?" */
+const ANYTHING = /^any(?:thing)?\b(?: (?:else )?(?:i|we) (?:should|need to|must|ought to) (?:know|worry)\b)?/;
 /** "Explain how it works", "give me a tour of this project": asks for an answer, unless it names a place to write it. */
 const TELL = /^(?:please )?(?:(?:can|could|would) you )?(?:please )?(?:(?:explain|describe|walk me through|tell me)(?: to me)? (?:how|what|why|which|where|when|who|this|that|it|about)\b|give me an? (?:\w+ )?(?:tour|overview|summary|idea|rundown|explanation)(?= (?:of|about)\b|\W*$))(.*)$/;
 const PLACE = /\b(?:in|into|to|on|for|as) (?:an?|the|our|my|docs?|readme)\b|\w\.\w/;
 /** What the answer should be like, or that nothing is to be done. */
 const ABOUT_THE_ANSWER = /^(?:(?:please )?(?:just|only|keep it|in|with)\b[^.]*\b(?:short|brief|simple|numbers?|names?|words?|lines?|sentences?|yes or no|curious|wondering|checking|asking)|(?:one|two|a single) (?:line|word|sentence)s?|briefly|(?:please )?(?:don't|do not) (?:change|touch|edit|do|fix) (?:it|this|that|anything)(?: yet)?)\W*$/;
 
+/** Calls off what was asked before. Beside a question it asks for no work. */
+const CALLED_OFF = /^(?:ok(?:ay)?,? |actually,? |no,? )*(?:forget|leave|skip|drop) (?:that|it|this)(?: one)?(?: for now)?\W*$/;
+
 const sentencesOf = (text: string): string[] => text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
 
 function isQuestion(sentence: string): boolean {
-  const said = sentence.replace(/^(?:(?:thanks|thank you|ok|okay|great|and|but|so|also|hi|hey|hmm?|wait)\b[\s,.!:-]*)+/, "");
+  const said = sentence.replace(/^(?:(?:thanks|thank you|ok|okay|great|good|nice|cool|perfect|right|and|but|so|also|hi|hey|hmm?|wait|btw|(?:good )?morning)\b[\s,.!:-]*)+/, "");
   if (/^(?:is )?(?:anything|something) (?:else|still open|left)\W*$/.test(said)) return true;
   const told = TELL.exec(said)?.[1];
   if (told !== undefined) return ![CHANGE, FAULT, PLACE].some((words) => words.test(told));
   // "why is it red, make it blue": what follows a comma is read as strictly as any other words.
-  const verbs = HOW_IT_IS.test(said) ? said.split(/[,;:]/).slice(1).join(" ") : said;
+  const verbs = HOW_IT_IS.test(said) || WHAT_HAPPENED.test(said) ? said.split(/[,;:]/).slice(1).join(" ") : said;
+  if (/\?\W*$/.test(said) && (ANYTHING.test(said) || ALREADY.test(said))) {
+    const rest = said.replace(ANYTHING, "");
+    if (!WISH.test(rest) && !NOT.test(rest) && !CHANGE.test(verbs) && (WHAT_HAPPENED.test(said) || ANYTHING.test(said) || !FAULT.test(rest))) return true;
+  }
   return QUESTION.test(said) && !WISH.test(said) && !NOT.test(said) && !CHANGE.test(verbs);
 }
 
@@ -50,7 +63,7 @@ export function isChat(message: string, asked = false): boolean {
   // A thumbs-up is thanks, or a yes.
   if (sentences.length === 0) return !asked;
   // Beside a question, "I can't find it." and "Just the number." ask for nothing more.
-  const beside = sentences.some(isQuestion) ? (s: string) => ABOUT_THE_ANSWER.test(s) || !(CHANGE.test(s) || WISH.test(s) || FAULT.test(s) || s.endsWith("?")) : () => false;
+  const beside = sentences.some(isQuestion) ? (s: string) => ABOUT_THE_ANSWER.test(s) || CALLED_OFF.test(s) || !(CHANGE.test(s) || WISH.test(s) || FAULT.test(s) || s.endsWith("?")) : () => false;
   return sentences.every((s) => isQuestion(s) || isCourtesy(s, asked) || beside(s));
 }
 

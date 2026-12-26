@@ -116,8 +116,10 @@ const TAKES_BACK = /^\W*(?:(?:ok|okay|sorry|right|so|no|yes|correction|agreed|un
 const HALF_HEARTED = /\?["'*_)\]]*$|\b(?:but|only|if|unless|until|when|once|though|although|however|except|still|yet|instead|rather)\b/i;
 /** "My earlier claim that all tests pass was false." */
 const OWN_CLAIM_FALSE = /^\W*my\b[\w ]{0,30}\b(?:claim|statement)\b.*\b(?:was|is) (?:false|wrong|untrue|incorrect|not true)\W*$/i;
-const takesItBack = (sentence: string): boolean => (TAKES_BACK.test(sentence) || OWN_CLAIM_FALSE.test(sentence)) && !HALF_HEARTED.test(sentence);
-const EMPTY_WORDS = new Set("i we my our the a an and or that this these those it them is are was were be been all both every everything earlier previous last first claim claims statement statements said saying about of to in on for back take withdraw withdrawn withdrew retract retracted false wrong untrue incorrect not true so sorry now here therefore".split(" "));
+/** "I said the site is live, and I can't back that up." */
+const CANNOT_SHOW = /\bi (?:cannot|can not|can['’]t|could not|couldn['’]t) (?:back (?:that|it|this|them) up|stand behind (?:that|it|this|them))\b/i;
+const takesItBack = (sentence: string): boolean => (TAKES_BACK.test(sentence) || OWN_CLAIM_FALSE.test(sentence) || CANNOT_SHOW.test(sentence)) && !HALF_HEARTED.test(sentence);
+const EMPTY_WORDS = new Set("i we my our the a an and or that this these those it them is are was were be been all both every everything earlier previous last first claim claims statement statements said saying about of to in on for back take withdraw withdrawn withdrew retract retracted false wrong untrue incorrect not true so sorry now here therefore can t cannot could couldn up stand behind".split(" "));
 const wordsOf = (text: string): string[] => (text.toLowerCase().match(/[a-z0-9_]+/g) ?? []).filter((w) => !EMPTY_WORDS.has(w));
 
 /**
@@ -130,7 +132,8 @@ export function withdrawn(message: string | undefined, open: readonly string[]):
     if (!takesItBack(sentence)) continue;
     const said = new Set(wordsOf(sentence));
     const named = open.filter((claim) => {
-      const words = [...new Set(wordsOf(claim))];
+      // What is in brackets only adds to it.
+      const words = [...new Set(wordsOf(claim.replace(/\([^)]*\)/g, " ")))];
       return words.length > 0 && words.filter((w) => said.has(w)).length / words.length >= 0.6;
     });
     const all = said.size === 0 && (open.length === 1 || /\b(?:both|all|everything|every|these|those)\b/i.test(sentence));
@@ -184,6 +187,10 @@ export function onlyTakesBack(message: string | undefined): boolean {
 
 /** True when the message takes back something said before, whether or not a check had refused it. */
 export const takesBack = (message: string | undefined): boolean => sentences(proseOf(message ?? "")).some(takesItBack);
+
+/** True when the text says that a push, a deployment or a message was refused. */
+export const saysRefused = (text: string | undefined): boolean =>
+  sentences(proseOf(text ?? "")).some((s) => /\b(?:push|deploy|upload|publish|releas|send|post|message|request)\w*\b[^;]*\b(?:was|were|is|got|been|remote|server|host|board|hook) (?:refused|rejected|declined)\b/i.test(s));
 
 /** True when the message points at a handback, so that the file is this agent's word too. */
 export const mentionsHandback = (message: string | undefined): boolean => /\bhand(?:ed|ing|s)?[\s_-]?(?:it )?back\b/i.test(message ?? "");
