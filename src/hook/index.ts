@@ -17,11 +17,12 @@ export type { Governor, GovernorState, HookDeps, CheckOptions } from "./core.ts"
 export const DEFAULT_HOOK_TIMEOUT_S = 840;
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
 
-const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>]
+const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>] [--runs-url <url>]
 Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
   --home <dir>      markscheme's own folder; the default is .markscheme in your account's home folder
   --checker <name>  who checks, such as claude or codex:<model>; the default is checker: in that folder's config.yml
-The environment does not choose either, because a repository can set it for the app.
+  --runs-url <url>  send run state to this server; the default is runs_url: in that config.yml, else files in that folder
+The environment does not choose any of them, because a repository can set it for the app.
 
 The run is set to done only when every claim is verified and the task is found done. An agent that ends by asking you
 something sets it to needs_you. Otherwise it stays running: some of the task is left, or it is not known whether the
@@ -64,7 +65,7 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
     const { values, positionals } = parseArgs({
       args,
       allowPositionals: true,
-      options: { app: { type: "string" }, timeout: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { app: { type: "string" }, timeout: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, "runs-url": { type: "string" }, help: { type: "boolean", short: "h" } },
     });
     if (values.help) {
       io.stdout(HELP);
@@ -82,7 +83,7 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       return 0;
     }
     const { ignoredNote, trustedEnvironment } = await import("../agents/index.ts");
-    const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}) });
+    const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}), ...(values["runs-url"] ? { runsUrl: values["runs-url"] } : {}) });
     const governor = options.governor ?? (await options.loadGovernor?.(env));
     const note = ignoredNote(ignored);
     const seconds = Number(values.timeout ?? DEFAULT_HOOK_TIMEOUT_S);

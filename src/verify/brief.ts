@@ -4,6 +4,7 @@
 // Limits: escaping stops the builder's text from closing its block, not from being persuasive. The checker's verdicts
 // count only where replay reproduces them (settle.ts).
 
+import { onlySaysFinished } from "../hook/claims.ts";
 import { escapeMaterial } from "../judge/prompt.ts";
 import { stripUnsafeChars } from "../util/text.ts";
 import { HANDBACK_LIMITS } from "./handback.ts";
@@ -15,6 +16,8 @@ export interface TaskFinding {
   proofs: Proof[];
 }
 
+export type Standing = "repeats" | "withdraws" | "silent";
+
 export interface ParsedFindings {
   /** The handback's claims, then any the checker read out of the final message. */
   claims: ClaimInput[];
@@ -23,6 +26,8 @@ export interface ParsedFindings {
   task: TaskFinding | null;
   /** Whether the builder said the whole task is done. A handback with no final message is itself such a report. */
   claimedWhole: boolean;
+  /** For each carried claim, by its place in `claims`: what the final message does with it. */
+  standing: Map<number, Standing>;
   warnings: string[];
 }
 
@@ -61,13 +66,18 @@ const taskSchema = (extract: boolean): Record<string, unknown> => {
   return { type: "object", additionalProperties: false, required: Object.keys(properties), properties };
 };
 
-function schemaFor(extract: boolean): Record<string, unknown> {
+const CARRIED = {
+  type: "array",
+  items: { type: "object", additionalProperties: false, required: ["claim", "message"], properties: { claim: { type: "integer" }, message: { type: "string", enum: ["repeats", "withdraws", "silent"] } } },
+};
+
+function schemaFor(extract: boolean, carried: boolean): Record<string, unknown> {
   const claims = { type: "array", items: { type: "object", additionalProperties: false, required: ["number", "text"], properties: { number: { type: "integer" }, text: { type: "string" } } } };
   return {
     type: "object",
     additionalProperties: false,
-    required: extract ? ["claims", "findings", "task"] : ["findings", "task"],
-    properties: { ...(extract ? { claims } : {}), findings: { type: "array", items: FINDING_SCHEMA }, task: taskSchema(extract) },
+    required: [...(extract ? ["claims"] : []), ...(carried ? ["carried"] : []), "findings", "task"],
+    properties: { ...(extract ? { claims } : {}), ...(carried ? { carried: CARRIED } : {}), findings: { type: "array", items: FINDING_SCHEMA }, task: taskSchema(extract) },
   };
 }
 
@@ -92,8 +102,8 @@ Proofs
 After you answer, a program runs each proof command again and compares. A verified or refuted verdict with no proof that reproduces is thrown away.
 - A good proof is one command whose exit code or output would be different if the claim were false: running the tests; running the program on an input you chose; a short script that uses the code, checks the behaviour and exits non-zero when it is wrong.
 - Not a proof: true, echo, printing your own conclusion, a command whose exit code is forced with "|| true", or listing a file to show that it works.
-- Each command runs on its own, with bash, from the repository root, in a fresh copy of the repository as the builder left it. Nothing you created, installed or built is there. Put every step in the command: write a test script with a heredoc and run it; build first if the result depends on a build. Use relative paths, never the path of your own folder.
-- exit_code: the code you saw. output_contains: a short exact piece of what the command printed that decides the claim, such as "3 passed" or the wrong value. Leave out timings, temporary paths and random values. It may be empty only when the exit code alone decides. When a command fails and that refutes a claim, quote the error that shows why.
+- Each command runs on its own, with bash, from the repository root, in a fresh copy of the repository as the builder left it. Nothing you created, installed or built is there. Put every step in the command: write a test script with a heredoc and run it; build first if the result depends on a build. Do not clean up at the end: a last "rm" or "echo" replaces the exit code that decides. Use relative paths, never the path of your own folder.
+- exit_code: the code you saw. output_contains: a short exact piece of what the command printed that decides the claim, such as "3 passed" or the wrong value. Leave out timings, temporary paths and random values. One or two characters, such as "ok", count only when they are a whole line: quote more, such as "ok 3 tests". It may be empty only when the exit code alone decides. When a command fails and that refutes a claim, quote the error that shows why.
 - At most ${MAX_PROOFS} proofs per claim, and one good one is enough. Each must finish within two minutes without the network.
 
 The task
@@ -107,12 +117,18 @@ In "task", "claimed_whole" is about what the message says, not about whether it 
 - false: it says in any words that a part is not done, not started, does not work or was left out; or it stops to ask for something it needs before it can finish; or it reports one step and says that more is to come. An offer of extra work ("shall I open a pull request?") does not make it false.
 Judge the verdict on the task the same way whichever it is. Where the task also asks for the work to be reviewed or checked, you are that check: judge the rest of the task, and do not answer unclear for want of a trace of a review.`;
 
+const CARRIED_RULES = `Claims carried from an earlier check
+A claim marked carried="yes" was made earlier in this session, and an earlier check did not accept it. The work may have changed since, so judge it afresh as things stand now, like any other claim. In "carried", say what the final message does with each one:
+- repeats: the message says it again, in any words, or says that everything is finished without naming anything. Do not list it again in "claims".
+- withdraws: the message takes it back, or says that it is not true or not done.
+- silent: the message does not mention it.`;
+
 const tag = (name: string, text: string, attributes = ""): string => `<${name}${attributes}>${escapeMaterial(text)}</${name}>`;
 
 function handbackBlock(input: HandbackInput): string {
   const lines = ["<handback>", tag("task", input.task), "<claims>"];
   input.claims.forEach((claim, i) => {
-    lines.push(`<claim number="${i}">${escapeMaterial(claim.text)}${claim.evidence ? tag("evidence", claim.evidence) : ""}</claim>`);
+    lines.push(`<claim number="${i}"${claim.carried ? ' carried="yes"' : ""}>${escapeMaterial(claim.text)}${claim.evidence ? tag("evidence", claim.evidence) : ""}</claim>`);
   });
   lines.push("</claims>", "<files_changed>", ...input.files_changed.map((f) => tag("file", f)), "</files_changed>", "<commands_the_builder_says_it_ran>");
   for (const run of input.commands_run) lines.push(`<entry>${tag("command", run.command)}${run.result ? tag("reported_result", run.result) : ""}</entry>`);
@@ -122,14 +138,33 @@ function handbackBlock(input: HandbackInput): string {
 
 export function buildBrief(input: HandbackInput, opts: BriefOptions = {}): { prompt: string; schema: Record<string, unknown> } {
   const extract = opts.finalMessage !== undefined;
-  const schema = schemaFor(extract);
+  const carried = extract && input.claims.some((c) => c.carried);
+  const schema = schemaFor(extract, carried);
   const parts = [INTRO, `Where you are\n${opts.disposable === true ? DISPOSABLE : NOT_DISPOSABLE}`, RULES];
   if (extract) parts.push(extractRules(input.claims.length));
+  if (carried) parts.push(CARRIED_RULES);
   parts.push(handbackBlock(input));
   // The end of a long message is where an agent sums up what it did.
   if (extract) parts.push(tag("final_message", (opts.finalMessage as string).slice(-MAX_MESSAGE_CHARS)));
   parts.push(`Answer with one JSON object that matches this schema, and nothing else. Give one finding for every claim.\n${JSON.stringify(schema)}`);
   return { prompt: parts.join("\n\n"), schema };
+}
+
+export interface FailedProof {
+  /** Its place in the first answer's list of claims. */
+  claim: number;
+  text: string;
+  why: string;
+}
+
+/** Asks the same checker once more about claims whose proofs did not reproduce: its slip is not the builder's fault. */
+export function buildSecondBrief(input: HandbackInput, failed: readonly FailedProof[], task: string | undefined): { prompt: string; schema: Record<string, unknown>; asked: HandbackInput } {
+  const asked: HandbackInput = { ...input, claims: failed.map((f) => ({ text: f.text })) };
+  const { prompt, schema } = buildBrief(asked, { disposable: true });
+  const lines = failed.map((f, i) => tag("failed_proof", f.why, ` claim="${i}"`));
+  if (task !== undefined) lines.push(tag("failed_proof", task, ' about="task"'));
+  const again = `This is a second look. An earlier checker gave verdicts on ${task === undefined ? "these claims" : "these claims or the task"}, but its proofs did not hold when they were run again. What went wrong is below. It may have been right or wrong: check afresh, and give each proof as one command that stands on its own.\n${lines.join("\n")}`;
+  return { prompt: `${prompt}\n\n${again}`, schema, asked };
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +208,18 @@ function proofsOf(value: unknown): Proof[] {
   return proofs;
 }
 
+/** `again`: carried claims listed once more. `bare`: the message says all is finished and names no other claim. */
+function standingOf(given: unknown, claims: ClaimInput[], again: ReadonlySet<number>, bare: boolean): Map<number, Standing> {
+  const standing = new Map<number, Standing>();
+  claims.forEach((claim, i) => {
+    if (!claim.carried) return;
+    const said = Array.isArray(given) ? given.find((item) => isObject(item) && item.claim === i) : undefined;
+    const known = said?.message === "repeats" || said?.message === "withdraws" ? (said.message as Standing) : "silent";
+    standing.set(i, again.has(i) || (bare && known === "silent") ? "repeats" : known);
+  });
+  return standing;
+}
+
 /** Reads the checker's answer. Throws when it cannot be used at all, so that another checker can be tried. */
 export function parseFindings(json: unknown, input: HandbackInput, opts: { finalMessage?: string } = {}): ParsedFindings {
   const answer = asObject(json);
@@ -182,6 +229,7 @@ export function parseFindings(json: unknown, input: HandbackInput, opts: { final
   const claims: ClaimInput[] = [...input.claims];
   /** The checker's numbering mapped to ours: a claim it lists twice keeps one entry. */
   const numbers = new Map<number, number>(input.claims.map((_, i) => [i, i]));
+  const again = new Set<number>();
   if (opts.finalMessage !== undefined) {
     if (!Array.isArray(answer.claims)) throw new Error("the checker did not list the claims in the final message");
     let unlisted = 0;
@@ -191,6 +239,7 @@ export function parseFindings(json: unknown, input: HandbackInput, opts: { final
       // Its own number where it gave one: a checker that counts from 1 must not shift verdicts onto other claims.
       const own = isObject(item) && Number.isInteger(item.number) && (item.number as number) >= input.claims.length ? (item.number as number) : input.claims.length + position;
       let at = claims.findIndex((c) => c.text === claim);
+      if (at >= 0) again.add(at);
       if (at < 0 && claims.length < HANDBACK_LIMITS.claims) at = claims.push({ text: claim }) - 1;
       if (at < 0) unlisted++;
       else if (!numbers.has(own)) numbers.set(own, at);
@@ -217,6 +266,7 @@ export function parseFindings(json: unknown, input: HandbackInput, opts: { final
     : null;
 
   // An answer that leaves it out says nothing about the builder, so nothing is held against the builder.
-  const claimedWhole = opts.finalMessage === undefined || (isObject(given) && given.claimed_whole === true);
-  return { claims, findings: [...byClaim.values()].sort((a, b) => a.claim - b.claim), task, claimedWhole, warnings };
+  const claimedWhole = opts.finalMessage === undefined || (isObject(given) && given.claimed_whole === true) || onlySaysFinished(opts.finalMessage);
+  const standing = standingOf(answer.carried, claims, again, claimedWhole && opts.finalMessage !== undefined && claims.length === input.claims.length);
+  return { claims, findings: [...byClaim.values()].sort((a, b) => a.claim - b.claim), task, claimedWhole, standing, warnings };
 }

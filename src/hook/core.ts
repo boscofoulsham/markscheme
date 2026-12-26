@@ -14,8 +14,8 @@ import type { RunStatus, RunStore, RunNeeds } from "../runstate/types.ts";
 import type { HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
-import { claimsDone, finalQuestion, mentionsHandback, onlySaysFinished } from "./claims.ts";
-import { handbackName, homeOf, loadState, saveState, sha, type Round, type SessionState } from "./state.ts";
+import { claimsDone, finalQuestion, mentionsHandback, onlySaysFinished, withdrawn } from "./claims.ts";
+import { handbackName, homeOf, loadState, MAX_REFUSED, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
 export const MAX_BLOCKS = 3;
 const HANDBACK_DIR = ".markscheme";
@@ -179,6 +179,48 @@ function takePrompt(state: SessionState, event: StopEvent): void {
   state.prompt = event.prompt;
 }
 
+const quoted = (claims: Refused[]): string => claims.map((r) => `"${clip(textOf(r), 200)}"`).join("; ");
+const textOf = (r: Refused): string => (r.task === undefined ? r.text : `The earlier task is done: "${clip(r.task, 500)}"`);
+
+/** "Still not true: ...", with what was refuted kept apart from what was only not proved. */
+function stillOpen(refused: Refused[]): string {
+  const refuted = refused.filter((r) => r.verdict === "refuted");
+  const unproven = refused.filter((r) => r.verdict === "unproven");
+  return [refuted.length ? `Still not true: ${quoted(refuted)}.` : "", unproven.length ? `Still not proved: ${quoted(unproven)}.` : ""].filter(Boolean).join(" ");
+}
+
+/** Brings the refused claims up to date with a check, and says what was settled. */
+function updateRefused(state: SessionState, result: VerifyResult, message: string | undefined): string[] {
+  const settled: Refused[] = [];
+  const gone: Refused[] = [];
+  const takenBack = withdrawn(message, state.refused.map(textOf));
+  const kept: Refused[] = [];
+  for (const r of state.refused) {
+    const text = textOf(r);
+    const own = r.task !== undefined && r.task === (state.task ?? "");
+    const said = result.claims.find((c) => c.text === text && !c.implicit);
+    const carried = result.carried?.find((c) => c.text === text);
+    // The check of the same task answers for this one.
+    if (own ? result.task_check?.state === "done" : (said ?? carried)?.verdict === "verified" && !carried?.withdrawn) settled.push(r);
+    else if (own ? result.task_check?.claimed_whole === false : carried?.withdrawn || (!said && takenBack.includes(text))) gone.push(r);
+    else {
+      const now = (said ?? carried)?.verdict;
+      kept.push(now === "refuted" || now === "unproven" ? { ...r, verdict: now } : r);
+    }
+  }
+  for (const claim of result.claims) {
+    if (claim.verdict === "verified" || kept.some((r) => (claim.implicit ? r.task === (state.task ?? "") : textOf(r) === claim.text))) continue;
+    kept.push({ text: claim.text, verdict: claim.verdict === "refuted" ? "refuted" : "unproven", ...(claim.implicit ? { task: state.task ?? "" } : {}) });
+  }
+  const forgotten = kept.splice(0, Math.max(0, kept.length - MAX_REFUSED));
+  state.refused = kept;
+  return [
+    settled.length ? `Now true: ${quoted(settled)}.` : "",
+    gone.length ? `Withdrawn by the agent: ${quoted(gone)}.` : "",
+    forgotten.length ? `More than ${MAX_REFUSED} claims are open, so markscheme is no longer following ${quoted(forgotten)}.` : "",
+  ].filter(Boolean);
+}
+
 export async function decide(input: DecideInput): Promise<HookAnswer> {
   const sessionId = input.event.sessionId || `no-session:${input.event.cwd || input.cwd}`;
   const state = loadState(input.env, input.app.id, sessionId);
@@ -210,9 +252,7 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
   const mentioned = mentionsHandback(message);
   const question = finalQuestion(message);
   const fresh = freshHandback([...new Set([repo, real(workdir)])], sessionId, mentioned, state.handbacks, deps.now());
-  const notDone = state.open
-    ? `markscheme: NOT DONE. The last check ${state.open.verdict === "refuted" ? "refuted" : "could not prove"} "${clip(state.open.claim, 200)}" and it has not been checked since.`
-    : undefined;
+  const openText = (): string | undefined => (state.refused.length ? `markscheme: NOT DONE. ${stillOpen(state.refused)} Not checked again since.` : undefined);
 
   let opened: Promise<RunStore | null | undefined> | undefined;
   const openStore = (): Promise<RunStore | null | undefined> => (opened ??= quietly(warnings, async () => deps.store()));
@@ -243,9 +283,13 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
 
   // No claim: nothing to pay for. An earlier failed check is still said out loud, so silence never reads as a pass.
   const quiet = async (): Promise<HookAnswer> => {
+    const back = withdrawn(message, state.refused.map(textOf));
+    const gone = state.refused.filter((r) => back.includes(textOf(r)));
+    state.refused = state.refused.filter((r) => !gone.includes(r));
+    const notDone = openText();
     if (notDone) await needsYou(notDone);
-    else if (question || state.asked) await settleRun("Carrying on.");
-    const text = notDone ?? unseen;
+    else if (question || state.asked || gone.length) await settleRun(gone.length ? `Withdrawn by the agent: ${quoted(gone)}.` : "Carrying on.");
+    const text = [gone.length ? `markscheme: Withdrawn by the agent: ${quoted(gone)}.` : "", notDone ?? unseen ?? ""].filter(Boolean).join(" ");
     return text ? { message: say(text) } : {};
   };
   if (!fresh && !claimed) return quiet();
@@ -265,9 +309,11 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
     const answer = await quiet();
     return answer.message || warnings.length === known.length ? answer : { message: `markscheme: not checked. ${warnings.join("; ")}` };
   }
-  const refused = (state.open?.claims ?? []).map((text) => ({ text }));
-  // "Finished." names nothing to check, so what was refused is checked again.
-  if (!fromFile && onlySaysFinished(message)) input.claims = refused;
+  // A refused claim is owed until it is verified or withdrawn, so each check brings the open ones along. The checker
+  // says whether the message repeats them. "Finished." names nothing, so it stands for all of them.
+  const bare = !fromFile && onlySaysFinished(message);
+  const owed = state.refused.filter((r) => r.task === undefined || r.task !== (state.task ?? "")).map(textOf);
+  input.claims = [...input.claims, ...owed.filter((text) => !input.claims.some((c) => c.text === text)).map((text) => (bare ? { text } : { text, carried: true }))];
   input = {
     ...input,
     task: input.task || state.task || "",
@@ -322,21 +368,15 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
   let result: VerifyResult;
   try {
     result = await check(input);
-    // The checker found nothing to check in a message that says the work is finished: the refused claims still stand.
-    if (result.verdict !== "skipped" && result.claims.length === 0 && refused.length > 0 && input.claims.length === 0 && result.task_check?.claimed_whole) {
-      const { input_tokens, output_tokens, ms } = result.usage;
-      const again = await check({ ...input, claims: refused });
-      result = { ...again, usage: { ms: again.usage.ms + ms, input_tokens: again.usage.input_tokens + input_tokens, output_tokens: again.usage.output_tokens + output_tokens } };
-    }
   } catch (err) {
     const why = clip(err instanceof Error ? err.message : "error", 300);
     await needsYou(`The done check did not run: ${why}`);
-    return { message: say(`markscheme: not checked. ${why}.${notDone ? ` ${notDone}` : ""}`) };
+    return { message: say(`markscheme: not checked. ${why}.${openText() ? ` ${openText()}` : ""}`) };
   }
 
   if (result.verdict === "skipped") {
     await needsYou("The done check was skipped, so the work is unchecked.");
-    return { message: say(`markscheme: not checked. ${clip(result.summary, 300)}${notDone ? ` ${notDone}` : ""}`, result.warnings) };
+    return { message: say(`markscheme: not checked. ${clip(result.summary, 300)}${openText() ? ` ${openText()}` : ""}`, result.warnings) };
   }
 
   // Only a file that was really checked counts as used.
@@ -347,11 +387,11 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
   const failures = failed.map((c) => c.text);
   state.lastVerdict = result.verdict;
   state.claimsSeen.push(...result.claims.map((c) => sha(c.text).slice(0, 16)));
-  // With no claim found nothing was settled, so an earlier refusal stays open and is still said out loud.
-  if (result.claims.length > 0) {
-    const worst = result.claims.find((c) => c.verdict === "refuted") ?? failed[0];
-    state.open = worst && { verdict: worst.verdict === "refuted" ? "refuted" : "unproven", claim: worst.text, claims: failed.filter((c) => !c.implicit).map((c) => c.text).slice(0, 20) };
-  }
+  const settled = updateRefused(state, result, message);
+  // What the agent is sent back for is shown on its own, not among the open ones.
+  const others = state.refused.filter((r) => !failed.some((c) => (c.implicit ? r.task !== undefined && r.task === (state.task ?? "") : c.text === textOf(r))));
+  const owing = stillOpen(others);
+  const history = [...settled, owing].filter(Boolean).map((text) => ` ${text}`).join("");
   state.rounds.push({
     at: deps.now().toISOString(),
     verdict: result.verdict,
@@ -362,12 +402,9 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
 
   if (result.claims.length === 0) {
     state.unprovenAsked = false;
-    if (notDone) {
-      await needsYou(notDone);
-      return { message: say(`${notDone}${openGap}`, result.warnings) };
-    }
-    await settleRun(`No claim to check.${openGap}`);
-    if (openGap) return { message: say(`markscheme: no claim to check.${openGap}`) };
+    if (owing) await needsYou(`NOT DONE. ${owing}`);
+    else await settleRun(`No claim to check.${history}${openGap}`);
+    if (owing || history || openGap) return { message: say(`markscheme: ${owing ? "NOT DONE" : "no new claim to check"}.${history}${openGap}`, owing ? result.warnings : []) };
     if (taskState === "done") return { message: say("markscheme: the message made no claim that could be proved. The checker found nothing missing from the task.") };
     return unseen ? { message: say(unseen) } : warnings.length > known.length ? { message: `markscheme: ${warnings.join("; ")}` } : {};
   }
@@ -376,19 +413,20 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
     // Proven work ends the loop. A later claim in a long session starts with its own allowance.
     Object.assign(state, { unprovenAsked: false, blocks: 0, stopped: false });
     const done = taskState === "done";
-    await settleRun(done ? result.summary : `Verified ${result.claims.length} claim(s).${openGap || " It is not known whether the task is done."}`, done);
-    return { message: say(`markscheme: verified ${result.claims.length} claim(s) (checker ${checkerName(result)}).${openGap}`, result.warnings) };
+    if (owing) await needsYou(owing);
+    else await settleRun(done ? result.summary : `Verified ${result.claims.length} claim(s).${openGap || " It is not known whether the task is done."}`, done);
+    return { message: say(`markscheme: verified ${result.claims.length} claim(s) (checker ${checkerName(result)}).${history}${openGap}`, result.warnings) };
   }
 
   const isRefuted = result.verdict === "refuted";
   if (!claimed && !mentioned) {
     const text = `${isRefuted ? "NOT DONE" : "NOT VERIFIED"}: ${clip(failures.join("; "), 400)}`;
     await needsYou(text);
-    return { message: say(`markscheme: ${text}. This was claimed in ${fresh?.path}, not in the agent's last message, so the agent was not sent back.`, result.warnings) };
+    return { message: say(`markscheme: ${text}. This was claimed in ${fresh?.path}, not in the agent's last message, so the agent was not sent back.${history}`, result.warnings) };
   }
   if (!isRefuted && state.unprovenAsked) {
     await needsYou(`Claims could not be proved: ${clip(failures.join("; "), 300)}`);
-    return { message: say(`markscheme: NOT VERIFIED. Still unproven: ${clip(failures.join("; "), 400)}. The agent was asked once and may finish; treat these as unchecked.${openGap}`, result.warnings) };
+    return { message: say(`markscheme: NOT VERIFIED. Still unproven: ${clip(failures.join("; "), 400)}. The agent was asked once and may finish; treat these as unchecked.${history}${openGap}`, result.warnings) };
   }
 
   let verdictOfGovernor: ReturnType<Governor> | undefined;
@@ -403,7 +441,7 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
     const why = state.stopped ? clip(verdictOfGovernor?.message ?? "The loop is not converging.", 300) : `It was sent back ${state.blocks} times.`;
     const text = `NOT DONE: ${clip(failures.join("; "), 400)}`;
     await needsYou(`${text}. ${why}`);
-    return { message: say(`markscheme: ${text}. ${why} markscheme has stopped blocking; this needs you.`, result.warnings) };
+    return { message: say(`markscheme: ${text}. ${why} markscheme has stopped blocking; this needs you.${history}`, result.warnings) };
   }
 
   state.blocks += 1;
@@ -414,6 +452,7 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
   if (verdictOfGovernor && verdictOfGovernor.action !== "continue") {
     reason = `[markscheme] Loop governor: ${verdictOfGovernor.action} before another attempt. ${clip(verdictOfGovernor.message, 3000)}\n\n${reason}`;
   }
+  if (owing) reason += `\n\nAlso open from earlier in this session. ${owing} Fix it, or withdraw it in words.`;
   await setStatus("running", `Sent back (${state.blocks} of ${MAX_BLOCKS}): ${clip(failures.join("; "), 300)}`);
-  return { block: reason, message: say(`markscheme: ${isRefuted ? "refuted" : "unproven"}, agent sent back (${state.blocks} of ${MAX_BLOCKS}, checker ${checkerName(result)}).`, result.warnings) };
+  return { block: reason, message: say(`markscheme: ${isRefuted ? "refuted" : "unproven"}, agent sent back (${state.blocks} of ${MAX_BLOCKS}, checker ${checkerName(result)}).${history}`, result.warnings) };
 }

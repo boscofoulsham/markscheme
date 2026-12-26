@@ -114,6 +114,25 @@ describe("parseFindings", () => {
     expect(parsed.findings.map((f) => [parsed.claims[f.claim]?.text, f.verdict])).toEqual([["added a flag", "verified"], ["tests pass", "refuted"]]);
   });
 
+  it("asks what the message does with claims carried from an earlier check, and reads the answer", () => {
+    const carrying: HandbackInput = { ...input, claims: ["a", "b", "c", "d"].map((text) => ({ text, carried: true })) };
+    const { prompt, schema } = buildBrief(carrying, { finalMessage: "m" });
+    expect(prompt).toContain('<claim number="0" carried="yes">a</claim>');
+    expect((schema as { properties: object }).properties).toHaveProperty("carried");
+    assertStrict(schema);
+    expect((buildBrief(input, { finalMessage: "m" }).schema as { properties: object }).properties).not.toHaveProperty("carried");
+    const answer = { claims: [{ number: 4, text: "c" }], findings: [], carried: [{ claim: 0, message: "repeats" }, { claim: 1, message: "withdraws" }, { claim: 9, message: "repeats" }] };
+    const parsed = parseFindings(answer, carrying, { finalMessage: "m" });
+    // Listing it again in the same words is repeating it, and no answer is silence.
+    expect([...parsed.standing]).toEqual([[0, "repeats"], [1, "withdraws"], [2, "repeats"], [3, "silent"]]);
+  });
+
+  it("takes a message that only says it is finished as repeating what was carried", () => {
+    const carrying: HandbackInput = { ...input, claims: [{ text: "a", carried: true }] };
+    const read = (claimed_whole: boolean) => parseFindings({ claims: [], findings: [], task: { claimed_whole, verdict: "unclear", reason: "", proofs: [] } }, carrying, { finalMessage: "That is everything." }).standing.get(0);
+    expect([read(true), read(false)]).toEqual(["repeats", "silent"]);
+  });
+
   it.each(["not json", 4, {}, { findings: "none" }, null])("throws on an unusable answer %j", (json) => {
     expect(() => parseFindings(json, input)).toThrow();
   });

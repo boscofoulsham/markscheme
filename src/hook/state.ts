@@ -17,14 +17,24 @@ export interface Round {
   ms: number;
 }
 
+export interface Refused {
+  text: string;
+  verdict: "refuted" | "unproven";
+  /** For the claim that the task itself was done: that task. */
+  task?: string;
+}
+
+/** Each one is checked again with every later claim, so the list is kept short. */
+export const MAX_REFUSED = 10;
+
 export interface SessionState {
   blocks: number;
   unprovenAsked: boolean;
   /** Set when the loop governor said stop: no more blocking in this session. */
   stopped: boolean;
   lastVerdict?: Verdict;
-  /** What the last check did not verify, until a later check clears it. `claims` leaves out the task itself. */
-  open?: { verdict: "refuted" | "unproven"; claim: string; claims?: string[] };
+  /** Claims a check did not accept, oldest first. Each stays until a check verifies it or the agent withdraws it. */
+  refused: Refused[];
   claimsSeen: string[];
   task?: string;
   /** The last prompt taken into `task`. */
@@ -40,7 +50,7 @@ export interface SessionState {
   rounds: Round[];
 }
 
-export const emptyState = (): SessionState => ({ blocks: 0, unprovenAsked: false, stopped: false, claimsSeen: [], handbacks: [], rounds: [] });
+export const emptyState = (): SessionState => ({ blocks: 0, unprovenAsked: false, stopped: false, claimsSeen: [], refused: [], handbacks: [], rounds: [] });
 
 export const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -69,8 +79,20 @@ function writeJson(dir: string, name: string, value: unknown): void {
 // The session id comes from outside, so it is hashed before it becomes a file name.
 const sessionFile = (app: string, sessionId: string): string => `${app}-${sha(sessionId).slice(0, 32)}.json`;
 
+/** How a refused claim was kept before there was a list. */
+type OldOpen = { verdict?: string; claim?: string; claims?: string[] };
+/** As settle.ts words it. Repeated here because settle.ts is loaded only when a check runs. */
+const TASK_CLAIM = "The task as stated is done";
+
 export function loadState(env: Record<string, string | undefined>, app: string, sessionId: string): SessionState {
-  return { ...emptyState(), ...(readJson(join(dirOf(env), sessionFile(app, sessionId))) as Partial<SessionState> | undefined) };
+  const { open, ...stored } = (readJson(join(dirOf(env), sessionFile(app, sessionId))) ?? {}) as Partial<SessionState> & { open?: OldOpen };
+  const state: SessionState = { ...emptyState(), ...stored };
+  if (!Array.isArray(state.refused)) state.refused = [];
+  if (open?.claim && !stored.refused) {
+    const verdict = open.verdict === "refuted" ? "refuted" : "unproven";
+    state.refused = [...new Set([...(open.claims ?? []), open.claim])].map((text) => ({ text, verdict, ...(text === TASK_CLAIM ? { task: state.task ?? "" } : {}) }));
+  }
+  return state;
 }
 
 export function saveState(env: Record<string, string | undefined>, app: string, sessionId: string, state: SessionState): void {

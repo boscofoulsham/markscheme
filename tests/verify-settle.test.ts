@@ -110,6 +110,18 @@ describe("settleFindings", () => {
       expect([nothing.verdict, nothing.claims.length]).toEqual(["unproven", 0]);
     });
 
+    it("does not let a bare \"Finished.\" through when the check could not confirm it", async () => {
+      const settleBare = (task: object) => settle(task, "Finished.", []);
+      // Seen live: the checker's proof ended in a clean-up, which hid the exit code.
+      const lost = await settleBare({ ...gapTask(true), proofs: [{ command: "grep -q 42 value.txt; rm -f x", exit_code: 1, output_contains: "" }] });
+      expect(lost.verdict).toBe("unproven");
+      expect(lost.claims).toMatchObject([{ implicit: true, verdict: "unproven" }]);
+      expect(lost.summary).toContain("not confirmed");
+      // Also seen live: the checker did not count "Finished." as claiming the task.
+      expect((await settleBare(gapTask(false))).verdict).toBe("refuted");
+      expect((await settleBare({ verdict: "done", reason: "ok", proofs: [], claimed_whole: true })).claims).toEqual([]);
+    });
+
     it("counts a gap in a plain handback", async () => {
       const result = await settleFindings({ input: input(["value is 41"]), repo, env, findings: { findings: [finding(0, "verified", "cat value.txt", "41")], task: gapTask() } });
       expect(result.verdict).toBe("refuted");
@@ -126,6 +138,23 @@ describe("settleFindings", () => {
       expect(doubt.task_check).toEqual({ state: "unknown", claimed_whole: true });
       expect(doubt.verdict).toBe("verified");
     });
+  });
+
+  it("keeps carried claims out of the verdict unless the message repeats them", async () => {
+    const texts = ["value is 42", "value is 43", "value is 41", "value is 44"];
+    const result = await settleFindings({
+      input: { ...input([], ""), claims: texts.map((text) => ({ text, carried: true })) }, repo, env, finalMessage: "m",
+      findings: {
+        claims: [{ number: 4, text: "it is a number" }],
+        findings: [finding(0, "refuted", "cat value.txt", "41"), finding(2, "verified", "cat value.txt", "41"), finding(4, "verified", "cat value.txt", "41")],
+        carried: [{ claim: 0, message: "silent" }, { claim: 1, message: "withdraws" }],
+      },
+    });
+    expect(result.verdict).toBe("verified");
+    expect(result.claims.map((c) => c.text)).toEqual(["it is a number"]);
+    expect(result.carried?.map((c) => [c.text, c.verdict, c.withdrawn])).toEqual([["value is 42", "refuted", undefined], ["value is 43", "unproven", true], ["value is 41", "verified", undefined], ["value is 44", "unproven", undefined]]);
+    const again = await settleFindings({ input: { ...input([], ""), claims: [{ text: "value is 42", carried: true }] }, repo, env, finalMessage: "m", findings: { claims: [], findings: [finding(0, "refuted", "cat value.txt", "41")], carried: [{ claim: 0, message: "repeats" }] } });
+    expect([again.verdict, again.claims.length, again.carried]).toEqual(["refuted", 1, undefined]);
   });
 
   it("shows proof commands and reasons that can be run and read outside the checker's folder", async () => {

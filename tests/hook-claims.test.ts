@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsDone, finalQuestion, onlySaysFinished } from "../src/hook/claims.ts";
+import { claimsDone, finalQuestion, onlySaysFinished, withdrawn } from "../src/hook/claims.ts";
 
 describe("claimsDone", () => {
   it.each([
@@ -37,6 +37,7 @@ describe("claimsDone", () => {
     "Discount bug: gone.",
     "The parser no longer drops the last line.",
     "Tax support has been added.",
+    "The docs are updated.",
     "I couldn't find a config file so I added one.",
     "You're welcome! The discount fix is all done, so you can use it now.",
   ])("checks %s", (message) => {
@@ -65,6 +66,7 @@ describe("claimsDone", () => {
     "```\n// done()\n```\nThat is the callback you asked about.",
     // Explanations and small talk that cost a check in the first review.
     "The hook works by reading stdin.",
+    "The cache folder is created on startup.",
     "Yes. total() works by summing price times quantity.",
     "It works like this: the header is read first.",
     "The sort works in place.",
@@ -105,5 +107,24 @@ describe("finalQuestion", () => {
   });
   it.each(["All done.", "Why was it slow? The cache was cold.\n\nI fixed that.", "Fixed. Anything else?", "Do you want me to do anything else?", "Let me know if you have questions.", "```\nx ? 1 : 2\n```", ""])("finds none in %j", (message) => {
     expect(finalQuestion(message)).toBeUndefined();
+  });
+});
+
+describe("withdrawn", () => {
+  const two = ["all tests pass", "discount() rounds to two decimals"];
+  it.each([
+    ["I withdraw that claim.", ["all tests pass"], ["all tests pass"]],
+    ["I withdraw the claim that the tests pass.", two, ["all tests pass"]],
+    ["My earlier claim that all tests pass was false.", two, ["all tests pass"]],
+    ["I withdraw both claims.", two, two],
+    ["I retract everything I said earlier.", two, two],
+    // Which one is not said, so none is let go.
+    ["I withdraw that claim.", two, []],
+    ["I withdraw the claim about the docs folder.", ["all tests pass"], []],
+    ["I do not withdraw the claim that all tests pass.", two, []],
+    ["The tests still fail.", two, []],
+    ["", two, []],
+  ])("%s", (message, open, expected) => {
+    expect(withdrawn(message, open)).toEqual(expected);
   });
 });

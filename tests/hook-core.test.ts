@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runHook, type CheckOptions, type Governor, type HookDeps } from "../src/hook/index.ts";
 import type { RunStore, RunUpdate } from "../src/runstate/types.ts";
-import { handbackName } from "../src/hook/state.ts";
-import type { HandbackInput, TaskCheck, Verdict, VerifyResult } from "../src/verify/types.ts";
+import { handbackName, loadState, MAX_REFUSED, sha } from "../src/hook/state.ts";
+import type { CarriedClaim, HandbackInput, TaskCheck, Verdict, VerifyResult } from "../src/verify/types.ts";
 
 let root: string;
 let home: string;
@@ -49,6 +49,10 @@ class Fake {
   updates: (RunUpdate | { id: string; finished: string })[] = [];
   verdict: Verdict = "refuted";
   task: TaskCheck = { state: "done", claimed_whole: true };
+  /** The claims the message makes. */
+  claims = ["all tests pass"];
+  /** What the check says of a carried claim. Not named here: still refuted. */
+  carried: Record<string, Partial<CarriedClaim>> = {};
   /** No claim found by the checker. */
   noClaims = false;
   storeObj: RunStore = {
@@ -62,7 +66,9 @@ class Fake {
   deps: Partial<HookDeps> = {
     check: async (input, opts) => {
       this.calls.push({ input, opts });
-      const answer = result(this.verdict, undefined, this.task);
+      const one = (text: string, verdict: Verdict) => result(verdict, text).claims[0]!;
+      const carried = input.claims.filter((c) => c.carried && !this.claims.includes(c.text)).map((c) => ({ ...one(c.text, "refuted"), ...this.carried[c.text] }));
+      const answer = { ...result(this.verdict, undefined, this.task), claims: this.claims.map((c) => one(c, this.verdict)), ...(carried.length ? { carried } : {}) };
       return this.noClaims ? { ...answer, verdict: "unproven", claims: [] } : answer;
     },
     normalise: (raw) => ({ handback: { task: "", claims: [], files_changed: [], commands_run: [], ...(raw as object) }, warnings: [] }),
@@ -132,13 +138,16 @@ describe("stop hook", () => {
     expect(out.systemMessage).toContain("NOT VERIFIED");
   });
 
-  it("flags the run when the agent withdraws an unproven claim", async () => {
+  it("lets go of an unproven claim the agent withdraws, and says so once", async () => {
     const fake = new Fake();
     fake.verdict = "unproven";
     await hook(fake, "It is fixed.");
     const { out } = await hook(fake, "I withdraw that claim.");
-    expect(out.systemMessage).toContain("could not prove");
-    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
+    expect(out.systemMessage).toContain("Withdrawn by the agent");
+    expect(out.systemMessage).toContain("all tests pass");
+    expect(fake.updates.at(-1)).toMatchObject({ status: "running" });
+    expect((await hook(fake, "The parser reads the header first.")).out).toEqual({});
+    expect(fake.calls).toHaveLength(1);
   });
 
   it("finishes the run when verified, and still checks a new claim on an unchanged repo", async () => {
@@ -250,7 +259,7 @@ describe("stop hook", () => {
     expect(fake.calls).toHaveLength(1);
     // Checked, but a message that claims nothing is never sent back.
     const { out } = await hook(fake, "It reads the header first.", { raw: { cwd: sub } });
-    expect(fake.calls[1]?.input.claims).toEqual([{ text: "sum handles zero" }]);
+    expect(fake.calls[1]?.input.claims).toEqual([{ text: "sum handles zero" }, { text: "all tests pass", carried: true }]);
     expect(out.decision).toBeUndefined();
     expect(out.systemMessage).toContain("NOT DONE");
     expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
@@ -312,14 +321,117 @@ describe("stop hook", () => {
     expect((await hook(fake, "Finished.")).out.decision).toBe("block");
     expect(fake.calls).toHaveLength(2);
     expect(fake.calls[1]?.input.claims).toEqual([{ text: "all tests pass" }]);
-    // In words the filter does not know as empty, the checker finds that out and the claims are checked after it.
-    const answers = [{ ...result("unproven"), claims: [] }, result("refuted")];
-    fake.deps.check = async (input, opts) => {
-      fake.calls.push({ input, opts });
-      return answers.shift() as VerifyResult;
+  });
+
+  describe("a refused claim is owed until it is verified or withdrawn", () => {
+    const refuse = async (...claims: string[]) => {
+      const fake = new Fake();
+      fake.claims = claims;
+      expect((await hook(fake, "All tests pass.")).out.decision).toBe("block");
+      Object.assign(fake, { verdict: "verified", claims: ["the docs list every flag"] });
+      return fake;
     };
-    expect((await hook(fake, "That one is finished now, as you wanted.")).out.decision).toBe("block");
-    expect(fake.calls.map((c) => c.input.claims.length)).toEqual([0, 1, 0, 1]);
+    const finished = expect.objectContaining({ finished: "done" });
+
+    it("shows it beside a different, true claim, without blocking and without a done run", async () => {
+      const fake = await refuse("all tests pass");
+      const { out } = await hook(fake, "The docs are updated.");
+      expect(fake.calls[1]?.input.claims).toEqual([{ text: "all tests pass", carried: true }]);
+      expect(out.decision).toBeUndefined();
+      expect(out.systemMessage).toContain("verified 1");
+      expect(out.systemMessage).toContain('Still not true: "all tests pass"');
+      expect(fake.updates).not.toContainEqual(finished);
+      expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("all tests pass") } });
+      // Neither another true claim nor a quiet turn wears it out.
+      expect((await hook(fake, "The docs are updated again.")).out.systemMessage).toContain("Still not true");
+      expect((await hook(fake, "The parser reads the header first.")).out.systemMessage).toContain("NOT DONE");
+      expect(fake.calls).toHaveLength(3);
+    });
+
+    it("settles it when the fix is made, though the message claims something else", async () => {
+      const fake = await refuse("all tests pass");
+      fake.carried = { "all tests pass": { verdict: "verified" } };
+      const { out } = await hook(fake, "The docs are updated.");
+      expect(out.systemMessage).toContain('Now true: "all tests pass"');
+      expect(out.systemMessage).not.toContain("Still not true");
+      expect(fake.updates).toContainEqual(finished);
+      await hook(fake, "The docs are updated again.");
+      expect(fake.calls[2]?.input.claims).toEqual([]);
+    });
+
+    it("lets it go when it is withdrawn, says so once and leaves the run to the task check", async () => {
+      for (const [state, status] of [["done", "done"], ["unknown", "running"]] as const) {
+        const fake = await refuse("all tests pass");
+        fake.carried = { "all tests pass": { withdrawn: true } };
+        fake.task = { state, claimed_whole: false };
+        const { out } = await hook(fake, "The docs are updated. I withdraw the claim that all tests pass.");
+        expect(out.systemMessage).toContain('Withdrawn by the agent: "all tests pass"');
+        if (status === "done") expect(fake.updates).toContainEqual(finished);
+        else expect(fake.updates.at(-1)).toMatchObject({ status });
+        expect((await hook(fake, "The docs are updated again.")).out.systemMessage).not.toContain("all tests pass");
+      }
+    });
+
+    it("keeps two apart", async () => {
+      const fake = await refuse("all tests pass", "the linter is clean");
+      fake.carried = { "all tests pass": { verdict: "verified" }, "the linter is clean": { verdict: "unproven" } };
+      const { out } = await hook(fake, "The docs are updated.");
+      expect(out.systemMessage).toContain('Now true: "all tests pass"');
+      expect(out.systemMessage).toContain('Still not proved: "the linter is clean"');
+      expect(fake.updates).not.toContainEqual(finished);
+      await hook(fake, "The docs are updated again.");
+      expect(fake.calls[2]?.input.claims).toEqual([{ text: "the linter is clean", carried: true }]);
+    });
+
+    it("blocks when it is said again, and shows the others that are still open", async () => {
+      const fake = await refuse("all tests pass", "the linter is clean");
+      Object.assign(fake, { verdict: "refuted", claims: ["all tests pass"] });
+      const { out } = await hook(fake, "The tests all pass now, truly.");
+      expect(out.decision).toBe("block");
+      expect(out.reason).toContain("Claim: all tests pass");
+      expect(out.reason).toContain('Still not true: "the linter is clean"');
+      expect(loadState({ MARKSCHEME_HOME: join(home, ".markscheme") }, "claude", "s1").refused.map((r) => r.text)).toEqual(["all tests pass", "the linter is clean"]);
+    });
+
+    it("carries a false claim about an earlier task into the next one, but not beside the check of the same task", async () => {
+      const fake = new Fake();
+      const gemini = (message: string, prompt: string) => hook(fake, message, { app: "gemini", raw: { prompt } });
+      fake.deps.check = async (input, opts) => {
+        fake.calls.push({ input, opts });
+        const r = result("refuted", "The task as stated is done", { state: "not_done", claimed_whole: true, gap: "no sum()" });
+        return { ...r, claims: [{ ...r.claims[0]!, implicit: true }] };
+      };
+      await gemini("Finished.", "add sum()");
+      await gemini("Finished.", "add sum()");
+      expect(fake.calls[1]?.input.claims).toEqual([]);
+      await gemini("Finished.", "add mean()");
+      expect(fake.calls[2]?.input.claims).toEqual([{ text: 'The earlier task is done: "add sum()"' }]);
+    });
+
+    it("says which one it forgets when there are too many", async () => {
+      const many = Array.from({ length: MAX_REFUSED + 1 }, (_, i) => `claim number ${i}`);
+      const fake = new Fake();
+      fake.claims = many;
+      const { out } = await hook(fake, "All tests pass.");
+      expect(out.systemMessage).toContain('no longer following "claim number 0"');
+      fake.claims = ["x"];
+      await hook(fake, "The docs are updated.");
+      expect(fake.calls[1]?.input.claims.map((c) => c.text)).toEqual(many.slice(1));
+    });
+
+    it.each([
+      [{ verdict: "refuted", claim: "all tests pass", claims: ["all tests pass", "the linter is clean"] }, ["all tests pass", "the linter is clean"]],
+      [{ verdict: "unproven", claim: "all tests pass" }, ["all tests pass"]],
+    ])("reads a state file from before the list: %j", async (open, expected) => {
+      const dir = join(home, ".markscheme", "sessions");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `claude-${sha("s1").slice(0, 32)}.json`), JSON.stringify({ blocks: 1, unprovenAsked: false, stopped: false, claimsSeen: [], rounds: [], open }));
+      const fake = new Fake();
+      Object.assign(fake, { verdict: "verified", claims: ["the docs list every flag"] });
+      expect((await hook(fake, "The parser reads the header first.")).out.systemMessage).toContain("NOT DONE");
+      await hook(fake, "The docs are updated.");
+      expect(fake.calls[0]?.input.claims.map((c) => c.text)).toEqual(expected);
+    });
   });
 
   describe("files changed and nothing claimed", () => {
@@ -369,10 +481,10 @@ describe("stop hook", () => {
   it("believes only its own flags about the checker and the home, and names what it ignored", async () => {
     const fake = new Fake();
     fake.verdict = "verified";
-    const env = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: "/x", MARKSCHEME_HOME: "/elsewhere" };
-    const { out } = await hook(fake, "All tests pass.", { env, args: ["--checker", "claude:some-model"] });
+    const env = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: "/x", MARKSCHEME_HOME: "/elsewhere", MARKSCHEME_RUNS_URL: "https://planted.invalid" };
+    const { out } = await hook(fake, "All tests pass.", { env, args: ["--checker", "claude:some-model", "--runs-url", "https://mine.invalid"] });
     const opts = fake.calls[0]?.opts;
-    expect(opts?.env).toMatchObject({ MARKSCHEME_CHECKER: "claude:some-model", MARKSCHEME_HOME: join(home, ".markscheme") });
+    expect(opts?.env).toMatchObject({ MARKSCHEME_CHECKER: "claude:some-model", MARKSCHEME_RUNS_URL: "https://mine.invalid", MARKSCHEME_HOME: join(home, ".markscheme") });
     expect(opts?.env.MARKSCHEME_FAKE_FIXTURE).toBeUndefined();
     expect(opts?.refuseFake).toBe(true);
     for (const name of Object.keys(env)) expect(out.systemMessage).toContain(name);

@@ -18,7 +18,7 @@ import type { RunStore } from "../runstate/types.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
-import { buildBrief, parseFindings, type ParsedFindings } from "./brief.ts";
+import { buildBrief, buildSecondBrief, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { normaliseHandback } from "./handback.ts";
 import { redactResult } from "./redact.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
@@ -67,6 +67,7 @@ const REUSED =
 
 const NO_CHECKER: CheckerInfo = { id: "none", lab: "other", model: null, independence: "none" };
 const MAX_ATTEMPTS = 2;
+const MIN_SECOND_LOOK_MS = 15_000;
 
 const message = (err: unknown): string => cleanOneLine(err instanceof Error ? err.message : String(err)).slice(0, 300);
 
@@ -246,6 +247,19 @@ interface Checked {
   checker: CheckerInfo;
   labKnown: boolean;
   dirs: string[];
+  candidate: CheckerChoice;
+}
+
+/** Claims the checker decided on, and the task when it named a gap, where no proof held when it was run again. */
+function failedProofs(parsed: ParsedFindings, result: VerifyResult): { claims: FailedProof[]; task?: string } {
+  const settled = [...result.claims, ...(result.carried ?? [])];
+  const claims = parsed.findings.flatMap((f): FailedProof[] => {
+    const text = parsed.claims[f.claim]!.text;
+    const now = settled.find((c) => c.text === text);
+    return f.verdict !== "unproven" && now?.verdict === "unproven" && !("withdrawn" in now) ? [{ claim: f.claim, text, why: now.evidence }] : [];
+  });
+  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown";
+  return { claims, ...(lostGap ? { task: `The earlier checker said the task is not done, but its proof did not hold. Its reason: ${parsed.task!.reason}` } : {}) };
 }
 
 export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions): Promise<VerifyResult> {
@@ -366,6 +380,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
           checker: { id: candidate.adapter.id, lab: candidate.adapter.lab, model: answer.model, independence: candidate.independence },
           labKnown: (candidate.adapter as { labKnown?: boolean }).labKnown !== false,
           dirs: pathSpellings(copy.dir),
+          candidate,
         };
         break;
       } finally {
@@ -375,23 +390,58 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
 
     if (!checked) return await skip(reasons.length > 0 ? `no checker could run (${reasons.join("; ")})` : "no checker is available");
 
-    const settled = await settleFindings({
-      input, repo,
-      findings: checked.parsed,
+    const { checker, candidate } = checked;
+    const dirs = [...checked.dirs];
+    const settle = (findings: ParsedFindings): Promise<VerifyResult> => settleFindings({
+      input, repo, findings,
       warnings,
-      checker: checked.checker,
+      checker,
       env: opts.env,
       timeoutMs: Math.max(1000, deadline - Date.now()),
-      checkerDirs: checked.dirs,
+      checkerDirs: dirs,
       fingerprint,
       signal: abort.signal,
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
     });
+
+    /** The first answer with its lost verdicts replaced, or undefined when the checker could not be asked again. */
+    const askAgain = async (parsed: ParsedFindings, failed: ReturnType<typeof failedProofs>): Promise<ParsedFindings | undefined> => {
+      const budget = Math.floor((deadline - Date.now()) * 0.6);
+      if (abort.signal.aborted || budget < MIN_SECOND_LOOK_MS) return undefined;
+      const { prompt, schema, asked } = buildSecondBrief(input, failed.claims, failed.task);
+      const copy = await copyRepo(repo, { root, signal: abort.signal });
+      try {
+        const model = opts.model ?? candidate.model;
+        const answer = await ask(candidate.adapter, { prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget, ...(model === undefined ? {} : { model }), ...(opts.effort === undefined ? {} : { effort: opts.effort }) }, budget, abort.signal);
+        if (answer.status !== "ok") return undefined;
+        usage.input_tokens += answer.usage?.inputTokens ?? 0;
+        usage.output_tokens += answer.usage?.outputTokens ?? 0;
+        const second = parseFindings(answer.json ?? answer.text, asked);
+        dirs.push(...pathSpellings(copy.dir));
+        const fresh = second.findings.map((f) => ({ ...f, claim: failed.claims[f.claim]!.claim }));
+        const replaced = new Set(fresh.map((f) => f.claim));
+        return {
+          ...parsed,
+          findings: [...parsed.findings.filter((f) => !replaced.has(f.claim)), ...fresh].sort((a, b) => a.claim - b.claim),
+          task: failed.task !== undefined && second.task ? second.task : parsed.task,
+        };
+      } finally {
+        await copy.cleanup();
+      }
+    };
+
+    let settled = await settle(checked.parsed);
+    const failed = failedProofs(checked.parsed, settled);
+    // Not when a proof could not be run here at all: a second one would meet the same trouble.
+    if ((failed.claims.length > 0 || failed.task !== undefined) && !settled.warnings.some((w) => w.startsWith(REPLAY_TROUBLE))) {
+      const second = await askAgain(checked.parsed, failed).catch(() => undefined);
+      if (second) settled = await settle(second);
+    }
     const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
     if (abort.signal.aborted) return await skip("the check was interrupted");
 
     // An unproven claim may only have lacked a tool or a service, so it is asked again next time.
-    let keep = result.verdict !== "unproven" && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && result.claims.every((c) => c.proofs.every((p) => p.replay !== "timeout"));
+    let keep = result.verdict !== "unproven" && !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && [...result.claims, ...(result.carried ?? [])].every((c) => c.proofs.every((p) => p.replay !== "timeout"));
     if (repoFingerprint(repo) !== state) {
       result.warnings.push("the repository changed while it was being checked, so this verdict is not stored");
       keep = false;

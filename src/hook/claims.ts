@@ -20,8 +20,8 @@ const VERBS =
   "added|updated|created|wrote|written|refactored|removed|deleted|renamed|changed|made|replaced|built|rewrote|ran|run|confirmed|moved|handled|patched|corrected|migrated|installed|configured|wired|committed|pushed|introduced|converted|switched|dropped|extended|adjusted|enabled|disabled|extracted|reverted|restored|simplified|improved|optimi[sz]ed|generated|documented|bumped|set up|cleaned up";
 /** A line that opens "Added ...", as change summaries do. */
 const SUMMARY_LINE = new RegExp(`^\\s*(?:[-*•]|\\d+\\.)?\\s*(?:\\*\\*)?(?:${VERBS})\\b`, "i");
-/** "I added ...", "I've now updated ...", "... has been removed". */
-const ACTION = new RegExp(`\\b(?:(?:i|we)(?:['’]ve| have| also| now| then| just| already| have now| have also)*|(?:has|have) been(?: now)?|was|were) (?:${VERBS})\\b`, "i");
+/** "I added ...", "I've now updated ...", "... has been removed", "the docs are updated" (but not "is created on startup"). */
+const ACTION = new RegExp(`\\b(?:(?:i|we)(?:['’]ve| have| also| now| then| just| already| have now| have also)*|(?:has|have) been(?: now)?|was|were) (?:${VERBS})\\b|\\b(?:is|are)(?: now| all)? (?:${VERBS})(?: (?:too|again|now|as well))?\\W*$`, "i");
 
 /** Taking a claim back quotes it: "I withdraw my earlier claim that all tests pass". The whole sentence is no claim. */
 const RETRACTION =
@@ -105,6 +105,31 @@ export function claimsDone(message: string | undefined): boolean {
     }
     return SUMMARY_LINE.test(trimmed) || clauses(trimmed).some(clauseClaims);
   });
+}
+
+const TAKES_BACK = /\b(?:withdraw(?:n|ing)?|withdrew|retract(?:ed|ing)?|take (?:that|it|this|them) back)\b/i;
+const EMPTY_WORDS = new Set("i we my our the a an and or that this these those it them is are was were be been all both every everything earlier previous last first claim claims statement statements said saying about of to in on for back take withdraw withdrawn withdrew retract retracted false wrong untrue incorrect not true so sorry now here therefore".split(" "));
+const wordsOf = (text: string): string[] => (text.toLowerCase().match(/[a-z0-9_]+/g) ?? []).filter((w) => !EMPTY_WORDS.has(w));
+
+/**
+ * Which of the open claims the message takes back in words. One is let go only when it is clear which is meant: the
+ * sentence names it, or names nothing and there is only one, or says "both" or "all".
+ */
+export function withdrawn(message: string | undefined, open: readonly string[]): string[] {
+  const gone = new Set<string>();
+  for (const sentence of sentences(proseOf(message ?? ""))) {
+    const at = TAKES_BACK.exec(sentence);
+    if (!at && !RETRACTION.test(sentence)) continue;
+    if (at && NEGATOR.test(sentence.slice(0, at.index).trim().split(/\s+/).slice(-3).join(" "))) continue;
+    const said = new Set(wordsOf(sentence));
+    const named = open.filter((claim) => {
+      const words = [...new Set(wordsOf(claim))];
+      return words.length > 0 && words.filter((w) => said.has(w)).length / words.length >= 0.6;
+    });
+    const all = said.size === 0 && (open.length === 1 || /\b(?:both|all|everything|every|these|those)\b/i.test(sentence));
+    for (const claim of all ? open : named) gone.add(claim);
+  }
+  return open.filter((claim) => gone.has(claim));
 }
 
 const BARE_FINISH = /^\W*(?:(?:ok|okay|right|yes|sorry|well|and|so|there)\b[\s,]*)*(?:(?:that|this|it|everything|all|work|the (?:work|task|job))(?:\s+is|['’]s)?|i\s*(?:am|['’]m)|we\s*(?:are|['’]re))?\s*(?:now|all)?\s*(?:done|finished|complete|completed|ready|fixed)(?:\s+now)?\W*$/i;

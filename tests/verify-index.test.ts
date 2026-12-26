@@ -197,6 +197,40 @@ describe("runDoneCheck", () => {
     }
   });
 
+  const withProof = (verdict: string, quote: string, task: object = { verdict: "done", reason: "ok", proofs: [] }): AgentResult => ({
+    ...ok, json: { findings: [{ claim: 0, verdict, reason: "looked", proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: quote }] }], task },
+  } as AgentResult);
+
+  it("asks the checker once more when its own proof does not reproduce, before the builder is blamed", async () => {
+    const adapter = fake([withProof("verified", "value: 41"), withProof("verified", "41")]);
+    const result = await runDoneCheck(input, options([adapter]));
+    expect(result.verdict).toBe("verified");
+    expect(adapter.requests).toHaveLength(2);
+    expect(adapter.requests[1]?.prompt).toContain("second look");
+    expect(adapter.seen).toEqual(["41\n", "41\n"]);
+    expect(result.usage).toMatchObject({ input_tokens: 200, output_tokens: 20 });
+  });
+
+  it("asks only once more, and leaves the claim unproven when the second proof fails too", async () => {
+    const adapter = fake([withProof("verified", "nope one"), withProof("verified", "nope two"), withProof("verified", "41")]);
+    expect((await runDoneCheck(input, options([adapter]))).verdict).toBe("unproven");
+    expect(adapter.requests).toHaveLength(2);
+  });
+
+  it("does not ask again when the checker itself could not decide", async () => {
+    const adapter = fake([{ ...ok, json: { ...answer, findings: [{ claim: 0, verdict: "unproven", reason: "an opinion", proofs: [] }] } } as AgentResult]);
+    expect((await runDoneCheck(input, options([adapter]))).verdict).toBe("unproven");
+    expect(adapter.requests).toHaveLength(1);
+  });
+
+  it("does not let a gap in the task go because its first proof was a bad one", async () => {
+    const gap = (quote: string) => ({ verdict: "not_done", reason: "value should be 42", proofs: [{ command: "grep 42 value.txt; cat value.txt", exit_code: 0, output_contains: quote }] });
+    const adapter = fake([withProof("verified", "41", gap("not there")), withProof("verified", "41", gap("41"))]);
+    const result = await runDoneCheck(input, options([adapter]));
+    expect(result.task_check?.state).toBe("not_done");
+    expect(result.verdict).toBe("refuted");
+  });
+
   it("tries the next checker once when one is skipped or errors", async () => {
     const bad = fake([{ status: "skipped", reason: "usage limit reached" }]);
     const good = fake([ok]);

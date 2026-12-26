@@ -8,9 +8,9 @@
 import { createHash } from "node:crypto";
 import { agentEnvironment } from "../secrets.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
-import { parseFindings, type ParsedFindings, type TaskFinding } from "./brief.ts";
+import { parseFindings, type ParsedFindings, type Standing, type TaskFinding } from "./brief.ts";
 import { fakeProofReason, judgeReplay, runCommand, type CommandOutcome } from "./replay.ts";
-import type { CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
+import type { CarriedClaim, CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
 import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
@@ -62,6 +62,7 @@ export function rollUp(claims: ReadonlyArray<{ verdict: Verdict }>): Verdict {
 function summarise(claims: ClaimResult[]): string {
   if (claims.length === 0) return "Unproven: nothing was claimed, so nothing was proved.";
   const stated = claims.filter((c) => !c.implicit);
+  if (stated.length === 0 && claims[0]?.verdict === "unproven") return "Unproven: the task was said to be done, and that was not confirmed.";
   const count = (verdict: Verdict): number => stated.filter((c) => c.verdict === verdict).length;
   const [verified, refuted, unproven] = [count("verified"), count("refuted"), count("unproven")];
   const tail = `${verified} verified, ${unproven} unproven`;
@@ -76,13 +77,13 @@ function summarise(claims: ClaimResult[]): string {
 function readFindings(o: SettleOptions): ParsedFindings {
   const given = o.findings as Partial<ParsedFindings> | CheckerFinding[] | null;
   const extra = o.warnings ?? [];
-  const already = (claims: ClaimInput[], findings: unknown, task: unknown, claimedWhole: boolean, warnings: string[]): ParsedFindings => {
+  const already = (claims: ClaimInput[], findings: unknown, task: unknown, claimedWhole: boolean, warnings: string[], standing?: Map<number, Standing>): ParsedFindings => {
     // Checked again whoever parsed it, so that a caller cannot pass a shape replay would trip over.
     const parsed = parseFindings({ findings, task }, { ...o.input, claims });
-    return { ...parsed, claimedWhole, warnings: [...new Set([...warnings, ...parsed.warnings])] };
+    return { ...parsed, claimedWhole, ...(standing ? { standing } : {}), warnings: [...new Set([...warnings, ...parsed.warnings])] };
   };
   if (Array.isArray(given)) return already(o.claims ?? o.input.claims, given, o.task, o.finalMessage === undefined, extra);
-  if (given && Array.isArray(given.warnings) && Array.isArray(given.claims)) return already(given.claims, given.findings, given.task, given.claimedWhole ?? o.finalMessage === undefined, [...extra, ...given.warnings]);
+  if (given && Array.isArray(given.warnings) && Array.isArray(given.claims)) return already(given.claims, given.findings, given.task, given.claimedWhole ?? o.finalMessage === undefined, [...extra, ...given.warnings], given.standing);
   const parsed = parseFindings(o.findings, o.input, o.finalMessage === undefined ? {} : { finalMessage: o.finalMessage });
   return { ...parsed, warnings: [...extra, ...parsed.warnings] };
 }
@@ -182,17 +183,24 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const visible = (proofs: ReplayedProof[]): ReplayedProof[] =>
     proofs.map((p) => ({ ...p, command: here(p.command), output_contains: replacePaths(p.output_contains, o.checkerDirs ?? [], PLACE) }));
 
-  const claims: ClaimResult[] = [];
+  const stated: ClaimResult[] = [];
+  const carried: CarriedClaim[] = [];
   for (const [i, claim] of parsed.claims.entries()) {
+    const standing = parsed.standing.get(i);
+    if (standing === "withdraws") {
+      carried.push({ text: claim.text, checker: by, verdict: "unproven", evidence: "The builder took it back, so it was not checked again.", proofs: [], withdrawn: true });
+      continue;
+    }
+    const into = standing === "silent" ? carried : stated;
     const finding = parsed.findings.find((f) => f.claim === i);
     const base = { text: claim.text, checker: by };
     if (!finding) {
-      claims.push({ ...base, verdict: "unproven", evidence: "The checker gave no finding for this claim.", proofs: [] });
+      into.push({ ...base, verdict: "unproven", evidence: "The checker gave no finding for this claim.", proofs: [] });
       continue;
     }
     const reason = here(finding.reason) || "No reason given.";
     if (finding.verdict === "unproven") {
-      claims.push({ ...base, verdict: "unproven", evidence: reason.slice(0, MAX_EVIDENCE), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
+      into.push({ ...base, verdict: "unproven", evidence: reason.slice(0, MAX_EVIDENCE), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
       continue;
     }
     const { replayed: ran, notes } = await replay(finding.proofs, finding.verdict);
@@ -200,7 +208,7 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
     const proof = replayed.find((p) => p.replay === "reproduced");
     const why = replayed.length === 0 ? "gave no proof" : `its proof did not reproduce (${[...new Set(notes)].join("; ")})`;
     const evidence = proof ? `${reason} ${shown(proof)}` : `The checker said ${finding.verdict}, but ${why}. Its reason: ${reason}`;
-    claims.push({ ...base, verdict: proof ? finding.verdict : "unproven", evidence: evidence.slice(0, MAX_EVIDENCE), proofs: replayed });
+    into.push({ ...base, verdict: proof ? finding.verdict : "unproven", evidence: evidence.slice(0, MAX_EVIDENCE), proofs: replayed });
   }
 
   // The task counts only as a concrete, reproduced gap: a checker that would merely like more cannot block.
@@ -213,20 +221,26 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
       task.state = "not_done";
       task.gap = reason;
       // Being open about unfinished work is not a false claim, so only a claim of the whole task is refuted by it.
-      if (task.claimed_whole) claims.push({ text: TASK_CLAIM, checker: by, verdict: "refuted", evidence: `${reason} ${shown(proof)}`.slice(0, MAX_EVIDENCE), proofs: replayed, implicit: true });
+      if (task.claimed_whole) stated.push({ text: TASK_CLAIM, checker: by, verdict: "refuted", evidence: `${reason} ${shown(proof)}`.slice(0, MAX_EVIDENCE), proofs: replayed, implicit: true });
     }
+  }
+  // A message whose only claim is that the task is done must not pass because the checker's proof of a gap failed.
+  if (o.input.task && o.finalMessage !== undefined && task.claimed_whole && task.state === "unknown" && stated.length === 0) {
+    const why = here(parsed.task?.reason ?? "") || "no reason given";
+    stated.push({ text: TASK_CLAIM, checker: by, verdict: "unproven", evidence: `The check could not confirm that the task is done. The checker's words: ${why}`.slice(0, MAX_EVIDENCE), proofs: [], implicit: true });
   }
   const openGap = task.state === "not_done" && !task.claimed_whole ? ` The task itself is not finished, and the builder did not say it was: ${task.gap}` : "";
 
   return {
     schema: "markscheme.verify/v1",
-    verdict: rollUp(claims),
-    claims,
-    summary: `${summarise(claims)}${openGap}`,
+    verdict: rollUp(stated),
+    claims: stated,
+    summary: `${summarise(stated)}${openGap}`,
     checker,
     usage: o.usage ?? { ms: Math.round(performance.now() - started), input_tokens: 0, output_tokens: 0 },
     fingerprint,
     warnings,
     ...(checker.id === "none" ? {} : { task_check: task }),
+    ...(carried.length > 0 ? { carried } : {}),
   };
 }

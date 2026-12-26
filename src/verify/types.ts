@@ -10,6 +10,8 @@ export type Verdict = "verified" | "refuted" | "unproven" | "skipped";
 export interface ClaimInput {
   text: string;
   evidence?: string;
+  /** Refused earlier in the session and brought along by the hook. It counts only if the builder says it again. */
+  carried?: boolean;
 }
 
 export interface CommandRun {
@@ -65,6 +67,12 @@ export interface ClaimResult {
   implicit?: boolean;
 }
 
+/** A carried claim the final message did not repeat. It is reported, and has no part in the verdict. */
+export interface CarriedClaim extends ClaimResult {
+  /** The message took it back. It was not checked again. */
+  withdrawn?: boolean;
+}
+
 export interface CheckerInfo {
   id: string;
   lab: Lab;
@@ -85,6 +93,8 @@ export interface VerifyResult {
   warnings: string[];
   /** Whether the whole task is done, kept apart from whether each claim is true. Missing when no check ran. */
   task_check?: TaskCheck;
+  /** Claims refused earlier and not repeated now. Left out when there are none. */
+  carried?: CarriedClaim[];
 }
 
 export interface TaskCheck {
