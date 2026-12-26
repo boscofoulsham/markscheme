@@ -1,0 +1,107 @@
+// `markscheme setup <claude|codex|gemini> [--write] [--scope user|project]`: prints the hook and MCP settings for an
+// app, or merges them in. Nothing is written without --write, and a file is backed up before it is changed.
+
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { UsageError } from "../errors.ts";
+import { APP_IDS, type AppId } from "../hook/apps.ts";
+import { homeOf } from "../hook/state.ts";
+import type { CommandHandler } from "../types.ts";
+import { PLANS, type Change, type Launcher } from "./apps.ts";
+
+const HELP = `Usage: markscheme setup <claude|codex|gemini> [--write] [--scope user|project]
+
+Prints the settings that add the markscheme stop hook and MCP server to an app.
+  --write           merge them into the app's files (each changed file is backed up first)
+  --scope project   this repository only; the default is your user settings
+`;
+
+export function defaultLauncher(): Launcher {
+  return { node: process.execPath, cli: fileURLToPath(new URL("../cli.ts", import.meta.url)), platform: process.platform };
+}
+
+function repoRoot(cwd: string): string {
+  try {
+    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || resolve(cwd);
+  } catch {
+    return resolve(cwd);
+  }
+}
+
+function readIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/** Applies one file's changes and returns a line saying what happened. */
+function write(path: string, changes: Change[], now: Date): string {
+  const current = readIfPresent(path);
+  const next = changes.reduce<string | undefined>((text, change) => change.apply(text), current) as string;
+  if (next === current) return `${path}: already set up, left as it is`;
+  // A dotfile manager may have made this a link; write through it rather than replacing it.
+  const target = current === undefined ? path : realpathSync(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const mode = current === undefined ? 0o600 : statSync(target).mode & 0o777;
+  let backup = "";
+  if (current !== undefined) {
+    backup = `${target}.markscheme-backup-${now.toISOString().replace(/[:.]/g, "-")}`;
+    copyFileSync(target, backup);
+  }
+  const temp = `${target}.markscheme-tmp-${process.pid}`;
+  writeFileSync(temp, next, { mode, flag: "wx" });
+  chmodSync(temp, mode);
+  renameSync(temp, target);
+  return backup ? `${path}: updated (backup ${backup})` : `${path}: created`;
+}
+
+export function runSetup(args: string[], io: Parameters<CommandHandler>[1], launcher: Launcher = defaultLauncher()): number {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { write: { type: "boolean" }, scope: { type: "string" }, help: { type: "boolean", short: "h" } },
+    });
+  } catch (err) {
+    throw new UsageError((err as Error).message);
+  }
+  const { values, positionals } = parsed;
+  if (values.help) {
+    io.stdout(HELP);
+    return 0;
+  }
+  const app = positionals[0] as AppId;
+  if (positionals.length !== 1 || !APP_IDS.includes(app)) throw new UsageError(`setup needs one app: ${APP_IDS.join(", ")}`);
+  const scope = values.scope ?? "user";
+  if (scope !== "user" && scope !== "project") throw new UsageError("--scope must be user or project");
+
+  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: repoRoot(io.cwd), env: io.env, launcher });
+  const files = new Map<string, Change[]>();
+  for (const change of plan.changes) files.set(change.path, [...(files.get(change.path) ?? []), change]);
+
+  let failed = 0;
+  for (const [path, changes] of files) {
+    if (!values.write) {
+      for (const change of changes) io.stdout(`Add to ${path}:\n${change.snippet}\n\n`);
+      continue;
+    }
+    try {
+      io.stdout(`${write(path, changes, new Date())}\n`);
+    } catch (err) {
+      failed += 1;
+      io.stderr(`${path}: not changed, ${(err as Error).message}\n${changes.map((c) => c.snippet).join("\n")}\n`);
+    }
+  }
+  if (!values.write) io.stdout("Nothing was written. Run again with --write to merge these in.\n\n");
+  for (const note of plan.notes) io.stdout(`- ${note}\n`);
+  return failed ? 1 : 0;
+}
+
+export const cmdSetup: CommandHandler = async (args, io) => runSetup(args, io);

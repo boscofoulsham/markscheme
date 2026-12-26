@@ -1,0 +1,108 @@
+// `markscheme hook stop --app claude|codex|gemini`. The app sends its hook JSON on stdin and reads ours on stdout.
+//
+// The exit code is never 2: all three apps read 2 as "block", so a broken hook would trap the agent. Every failure
+// inside ends in a visible "not checked" and lets the agent finish.
+//
+// Limits: the hook runs as the same user as the agent, so an agent that sets out to remove the hook or edit its
+// state can. Claims made by subagents are not checked until the main agent repeats them.
+
+import { parseArgs } from "node:util";
+import type { CliIo, CommandHandler } from "../types.ts";
+import { APPS, APP_IDS, type AppAdapter, type AppId } from "./apps.ts";
+import { decide, type Governor, type HookDeps } from "./core.ts";
+
+export type { Governor, GovernorState, HookDeps, CheckOptions } from "./core.ts";
+
+/** Seconds. `markscheme setup` gives the app's own hook timeout a margin above this. */
+export const DEFAULT_HOOK_TIMEOUT_S = 840;
+const MAX_STDIN_BYTES = 4 * 1024 * 1024;
+
+const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>]
+Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
+`;
+
+// The siblings are loaded only when a check is really needed, so the common "nothing claimed" turn stays cheap.
+function defaultDeps(env: CliIo["env"]): HookDeps {
+  return {
+    check: async (input, opts) => (await import("../verify/index.ts")).runDoneCheck(input, opts),
+    normalise: async (raw) => (await import("../verify/handback.ts")).normaliseHandback(raw),
+    store: async () => (await import("../runstate/index.ts")).openRunStore(env),
+    now: () => new Date(),
+  };
+}
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return "";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_STDIN_BYTES) throw new Error("hook input was too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export interface RunHookOptions {
+  readInput?: () => Promise<string>;
+  deps?: Partial<HookDeps>;
+  governor?: Governor;
+}
+
+export async function runHook(args: string[], io: CliIo, options: RunHookOptions = {}): Promise<number> {
+  // A checker is itself an agent with hooks. It must not check itself.
+  if (io.env.MARKSCHEME_CHECKING === "1") return 0;
+  let app: AppAdapter | undefined;
+  try {
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { app: { type: "string" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" } },
+    });
+    if (values.help) {
+      io.stdout(HELP);
+      return 0;
+    }
+    app = APP_IDS.includes(values.app as AppId) ? APPS[values.app as AppId] : undefined;
+    if (positionals[0] !== "stop" || !app) {
+      // Exit 1 is a warning in every app; exit 2 would block.
+      io.stderr(`markscheme: the hook is set up wrongly, nothing was checked.\n${HELP}`);
+      return 1;
+    }
+    const seconds = Number(values.timeout ?? DEFAULT_HOOK_TIMEOUT_S);
+    const raw: unknown = JSON.parse(await (options.readInput ?? readStdin)());
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("hook input was not a JSON object");
+    const answer = await decide({
+      app,
+      event: app.parse(raw as Record<string, unknown>),
+      env: io.env,
+      cwd: io.cwd,
+      budgetMs: Math.round((Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_HOOK_TIMEOUT_S) * 1000),
+      deps: { ...defaultDeps(io.env), ...(options.governor ? { governor: options.governor } : {}), ...options.deps },
+    });
+    io.stdout(`${JSON.stringify(app.render(answer))}\n`);
+  } catch (err) {
+    const why = err instanceof Error ? err.message.slice(0, 300) : "unknown error";
+    const message = `markscheme: not checked (hook error: ${why}).`;
+    if (app) io.stdout(`${JSON.stringify(app.render({ message }))}\n`);
+    else io.stderr(`${message}\n`);
+    return app ? 0 : 1;
+  }
+  return 0;
+}
+
+/** A governor that cannot be loaded must not stop the check: the hook's own limit of 3 blocks still applies. */
+async function governorOf(env: CliIo["env"]): Promise<Governor | undefined> {
+  try {
+    return (await import("../loop/index.ts")).governorFor(env);
+  } catch {
+    return undefined;
+  }
+}
+
+export const cmdHook: CommandHandler = async (args, io) => {
+  const code = await runHook(args, io, { governor: await governorOf(io.env) });
+  // A checker that ignored the abort must not hold the process open past the app's time limit.
+  setTimeout(() => process.exit(code), 5000).unref();
+  return code;
+};

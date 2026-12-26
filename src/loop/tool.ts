@@ -16,7 +16,7 @@ const inputSchema = {
       properties: {
         failures: {
           type: "array",
-          items: { type: "object", properties: { text: string("What failed."), kind: string("The kind of problem, if known.") }, required: ["text"] },
+          items: { type: "object", properties: { text: string("What failed."), kind: string("A short label for the underlying kind of problem, the same label every time that kind comes back (for example: quoting, off-by-one, flaky-test). Always give one: without it, repeats that are worded differently are missed.") }, required: ["text"] },
         },
         cost: { type: "object", properties: { tokens: { type: "number" }, ms: { type: "number" }, usd: { type: "number" } } },
         value: { type: "number", description: "How much the round was worth, on a scale you keep to." },

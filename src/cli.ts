@@ -53,6 +53,16 @@ Usage:
   markscheme export-promptfoo [--config markscheme.yml]
   markscheme --version | --help
 
+Agents that say "done" (v3; each prints its own help with --help):
+  markscheme verify --handback <file.json | -> [--repo .] [--checker auto|claude|codex|gemini|generic] [--json]
+  markscheme setup <claude|codex|gemini> [--write]    the MCP server and the stop hook for an app
+  markscheme mcp                                      the MCP server (stdio)
+  markscheme hook stop --app <claude|codex|gemini>    called by the app when an agent tries to finish
+  markscheme runs [--json]                            live run state and verdicts
+  markscheme loop record|diagnose|check|status|reset  stops a review loop that is not converging
+  markscheme bench --suite <markscheme.yml> --arms <arms.yml>
+  markscheme choose --bench <bench.json> --kind <job kind>
+
 Judge specs: anthropic:<model>, openai-compatible:<model>, claude-cli[:<model>], mock[:<fixture.json>], none.
 MARKSCHEME_JUDGE in the environment overrides --judge and any judge in a config file.
 --escalate-to <spec> (or judge.escalate_to in the suite) asks a second judge when the first cannot decide.
@@ -649,6 +659,18 @@ const V2_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
   synth: async () => (await import("./synth/index.ts")).cmdSynth,
 };
 
+/** v3 commands. Each prints its own help for --help. See docs/V3.md. */
+const V3_COMMANDS: Record<string, () => Promise<CommandHandler>> = {
+  verify: async () => (await import("./verify/index.ts")).cmdVerify,
+  mcp: async () => (await import("./mcp/index.ts")).cmdMcp,
+  hook: async () => (await import("./hook/index.ts")).cmdHook,
+  setup: async () => (await import("./setup/index.ts")).cmdSetup,
+  runs: async () => (await import("./runstate/index.ts")).cmdRuns,
+  loop: async () => (await import("./loop/index.ts")).cmdLoop,
+  bench: async () => (await import("./bench/index.ts")).cmdBench,
+  choose: async () => (await import("./bench/index.ts")).cmdChoose,
+};
+
 const BUILT_IN_COMMANDS = new Set(["run", "rejudge", "badge", "weekly", "copy", "export-promptfoo", "compare", "report"]);
 
 /** Runs the CLI. Returns the exit code instead of exiting, so tests can call it directly. */
@@ -694,6 +716,7 @@ export async function main(argv: string[], ioOverrides: Partial<CliIo> = {}): Pr
         io.stdout(HELP);
         return command === undefined ? EXIT_CONFIG : EXIT_PASS;
       default:
+        if (Object.hasOwn(V3_COMMANDS, command)) return await (await (V3_COMMANDS[command] as () => Promise<CommandHandler>)())(rest, io);
         io.stderr(`markscheme: unknown command "${command}"\n\n${HELP}`);
         return EXIT_CONFIG;
     }

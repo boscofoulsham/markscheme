@@ -1,0 +1,494 @@
+// The done check: an independent checker tries to prove or refute each claim in a handback, and markscheme replays its
+// proofs. runDoneCheck is the one entry point for the command line, the stop hook and the MCP server.
+//
+// Limits: stored verdicts are plain files that the user, and so an agent running as the user, can write. A stored
+// verdict is reused only for the same claims, repository state and checker settings (see repoFingerprint for what the
+// state covers). The checker's work and the replays run in copies, which protect the repository but are not a sandbox.
+
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import type { AgentAdapter, AgentResult, Lab } from "../agents/types.ts";
+import { UsageError } from "../errors.ts";
+import type { postVerdict as PostVerdict } from "../runstate/index.ts";
+import type { RunStore } from "../runstate/types.ts";
+import type { CliIo, CommandHandler } from "../types.ts";
+import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
+import { HARNESS_VERSION } from "../version.ts";
+import { buildBrief, parseFindings, type ParsedFindings } from "./brief.ts";
+import { normaliseHandback } from "./handback.ts";
+import { claimFingerprint, DEFAULT_TIMEOUT_MS, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
+import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
+import { copyRepo, onInterrupt, pathSpellings, repoEnv, repoFingerprint, tooBroadToCheck } from "./workspace.ts";
+
+export { repoFingerprint };
+
+type Env = Record<string, string | undefined>;
+
+export interface CheckerChoice {
+  adapter: AgentAdapter;
+  model?: string;
+  independence: CheckerInfo["independence"];
+}
+export type PickFn = (opts: { env: Env; spec?: string; builderLab?: Lab; adapters?: AgentAdapter[] }) => Promise<{ candidates: CheckerChoice[]; skipped: { id: string; reason: string }[] }>;
+
+export interface DoneCheckOptions {
+  repo: string;
+  env: Env;
+  spec?: string;
+  model?: string;
+  effort?: string;
+  builderLab?: Lab;
+  /** Checker and replays together. Default 10 minutes. */
+  timeoutMs?: number;
+  /** The builder's final message: its claims are read out by the checker and checked too. */
+  finalMessage?: string;
+  signal?: AbortSignal;
+  adapters?: AgentAdapter[];
+  /** null: post nothing. Left out: the store the environment names. */
+  store?: RunStore | null;
+  cacheDir?: string;
+  /** Replaced in tests. */
+  pick?: PickFn;
+  post?: typeof PostVerdict;
+}
+
+const NO_CHECKER: CheckerInfo = { id: "none", lab: "other", model: null, independence: "none" };
+const MAX_ATTEMPTS = 2;
+
+const message = (err: unknown): string => cleanOneLine(err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+function notChecked(input: HandbackInput, reason: string, fingerprint: string, warnings: string[], ms: number): VerifyResult {
+  return {
+    schema: "markscheme.verify/v1",
+    verdict: "skipped",
+    claims: input.claims.map((c): ClaimResult => ({ text: c.text, verdict: "skipped", evidence: `Not checked: ${reason}.`, checker: "none", proofs: [] })),
+    summary: `Not checked: ${reason}.`,
+    checker: NO_CHECKER,
+    usage: { ms: Math.round(ms), input_tokens: 0, output_tokens: 0 },
+    fingerprint,
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Stored verdicts
+// ---------------------------------------------------------------------------
+
+interface Stored {
+  result: VerifyResult;
+  /** Run ids the verdict has been posted to. */
+  posted: string[];
+}
+
+function inside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+}
+
+/** A change to the brief changes what a verdict means, so it is part of the key. */
+const briefVersion = (): string => buildBrief({ task: "", claims: [], files_changed: [], commands_run: [] }, { disposable: true }).prompt;
+
+/** The checker the user's own config names. A change there must not bring back a verdict from the old checker. */
+async function configuredChecker(env: Env): Promise<string> {
+  const { loadUserConfig } = await import("../agents/config.ts");
+  try {
+    return loadUserConfig(env).checker ?? "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+async function cacheFile(opts: DoneCheckOptions, repo: string, fingerprint: string, warnings: string[]): Promise<string | undefined> {
+  let dir: string;
+  if (opts.cacheDir !== undefined) dir = resolve(opts.cacheDir);
+  else {
+    const home = opts.env.MARKSCHEME_HOME?.trim() || join(opts.env.HOME?.trim() || homedir(), ".markscheme");
+    dir = join(resolve(home), "verdicts");
+  }
+  if (pathSpellings(repo).some((root) => inside(root, dir))) {
+    // Files in the repository are the builder's to write, a forged verdict among them.
+    warnings.push("verdicts are not stored: the verdict folder is inside the repository");
+    return undefined;
+  }
+  const key = createHash("sha256")
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null]))
+    .digest("hex");
+  return join(dir, `${key}.json`);
+}
+
+async function readStored(path: string, fingerprint: string): Promise<Stored | undefined> {
+  try {
+    if ((await stat(path)).size > 4 * 1024 * 1024) return undefined;
+    const stored = JSON.parse(await readFile(path, "utf8")) as Stored;
+    const r = stored.result;
+    const usable = r?.schema === "markscheme.verify/v1" && r.fingerprint === fingerprint && ["verified", "refuted", "unproven"].includes(r.verdict)
+      && Array.isArray(r.claims) && Array.isArray(r.warnings) && typeof r.summary === "string" && typeof r.checker?.id === "string";
+    return usable ? { result: r, posted: Array.isArray(stored.posted) ? stored.posted : [] } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeStored(path: string, stored: Stored): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
+  const part = `${path}.${process.pid}.part`;
+  await writeFile(part, JSON.stringify(stored), { mode: 0o600 });
+  await rename(part, path);
+}
+
+// ---------------------------------------------------------------------------
+// Run state
+// ---------------------------------------------------------------------------
+
+/** Posts the verdict and returns the run it went to. A failure is a warning and nothing else. */
+async function postRun(opts: DoneCheckOptions, repo: string, input: HandbackInput, result: VerifyResult): Promise<string | undefined> {
+  if (opts.store === null) return undefined;
+  try {
+    let { store, post } = opts;
+    if (!store || !post) {
+      const runstate = await import("../runstate/index.ts");
+      store ??= runstate.openRunStore(opts.env);
+      post ??= runstate.postVerdict;
+    }
+    // With no run to belong to, the check is the whole run and nobody will update it again, so it is finished here.
+    const status = input.run_id === undefined ? { status: result.verdict === "verified" ? ("done" as const) : ("failed" as const) } : {};
+    const posted = await post(store, input.run_id, result, input, { repo, ...status });
+    result.warnings.push(...posted.warnings);
+    return posted.runId;
+  } catch (err) {
+    result.warnings.push(`run state not posted: ${message(err)}`);
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------
+
+async function pickDefault(opts: Parameters<PickFn>[0]): ReturnType<PickFn> {
+  return (await import("../agents/index.ts")).pickCheckers(opts);
+}
+
+async function labFrom(input: HandbackInput): Promise<Lab | undefined> {
+  const builder = input.builder;
+  if (builder?.lab) return builder.lab;
+  if (!builder) return undefined;
+  const { labOf } = await import("../agents/index.ts");
+  return labOf(builder.model) ?? labOf(builder.agent);
+}
+
+/** Runs the checker, and gives up on it (stopping it, but not the whole check) a little after its own time limit. */
+async function ask(adapter: AgentAdapter, request: Parameters<AgentAdapter["run"]>[0], limitMs: number, abort: AbortSignal): Promise<AgentResult> {
+  const one = new AbortController();
+  const started = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  let stop: (() => void) | undefined;
+  const gaveUp = new Promise<AgentResult>((done) => {
+    const giveUp = (reason: string): void => {
+      done({ status: "error", reason, ms: Date.now() - started });
+      one.abort();
+    };
+    stop = () => giveUp("the check was interrupted");
+    abort.addEventListener("abort", stop, { once: true });
+    timer = setTimeout(() => giveUp("the checker did not answer in time"), limitMs + 10_000);
+  });
+  try {
+    return await Promise.race([adapter.run({ ...request, signal: one.signal }), gaveUp]);
+  } catch (err) {
+    return { status: "error", reason: message(err), ms: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
+    if (stop) abort.removeEventListener("abort", stop);
+  }
+}
+
+interface Checked {
+  parsed: ParsedFindings;
+  checker: CheckerInfo;
+  dirs: string[];
+}
+
+export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions): Promise<VerifyResult> {
+  const started = performance.now();
+  const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const repo = resolve(opts.repo);
+  try {
+    if (!statSync(repo).isDirectory()) throw new Error("not a folder");
+  } catch {
+    throw new UsageError(`the repository ${cleanOneLine(opts.repo).slice(0, 300)} is not a folder`);
+  }
+  // Refused before the fingerprint, which would otherwise read the whole of it.
+  if (tooBroadToCheck(repo)) throw new UsageError("the repository is the home folder or holds it: point --repo at the project");
+  const warnings: string[] = [];
+  const usage = { ms: 0, input_tokens: 0, output_tokens: 0 };
+  const state = repoFingerprint(repo);
+  const fingerprint = claimFingerprint(input, state, opts.finalMessage);
+  const elapsed = (): number => Math.round(performance.now() - started);
+
+  const done = async (result: VerifyResult): Promise<VerifyResult & { run_id?: string }> => {
+    const runId = await postRun(opts, repo, input, result);
+    return runId === undefined ? result : { ...result, run_id: runId };
+  };
+  const skip = (reason: string): Promise<VerifyResult> => done({ ...notChecked(input, reason, fingerprint, warnings, elapsed()), usage: { ...usage, ms: elapsed() } });
+
+  if (input.claims.length === 0 && !input.task && opts.finalMessage === undefined) {
+    const empty = await settleFindings({ input, findings: [], repo, checker: NO_CHECKER, fingerprint, usage: { ...usage, ms: elapsed() } });
+    return done(empty);
+  }
+  if (opts.spec === "none") return skip("no checker was asked for");
+
+  const stored = await cacheFile(opts, repo, fingerprint, warnings);
+  const earlier = stored ? await readStored(stored, fingerprint) : undefined;
+  if (stored && earlier) {
+    const result: VerifyResult = { ...earlier.result, usage: { ms: elapsed(), input_tokens: 0, output_tokens: 0 }, warnings: [...earlier.result.warnings, "reused the stored verdict for the same claims and repository state"] };
+    const known = input.run_id === undefined ? earlier.posted.length > 0 : earlier.posted.includes(input.run_id);
+    if (known) return result;
+    const posted = await done(result);
+    if (posted.run_id !== undefined) await writeStored(stored, { result: earlier.result, posted: [...earlier.posted, posted.run_id] }).catch(() => {});
+    return posted;
+  }
+
+  const abort = new AbortController();
+  const stop = (): void => abort.abort();
+  opts.signal?.addEventListener("abort", stop, { once: true });
+  if (opts.signal?.aborted) stop();
+  const forgetStop = onInterrupt(stop);
+  // One folder for the checker's copies, so that the environment can point into it before the copy exists.
+  const holder = await mkdtemp(join(await realpath(tmpdir()), "markscheme-verify-"));
+  const forgetHolder = onInterrupt(() => void rm(holder, { recursive: true, force: true }));
+  let checked: Checked | undefined;
+  const reasons: string[] = [];
+  try {
+    const root = join(holder, "copy");
+    const env = repoEnv(opts.env, pathSpellings(repo), join(root, basename(await realpath(repo))));
+    const builderLab = opts.builderLab ?? (await labFrom(input));
+    const picked = await (opts.pick ?? pickDefault)({
+      env,
+      ...(opts.spec === undefined ? {} : { spec: opts.spec }),
+      ...(builderLab ? { builderLab } : {}),
+      ...(opts.adapters ? { adapters: opts.adapters } : {}),
+    });
+    for (const s of picked.skipped) reasons.push(`${s.id}: ${cleanOneLine(s.reason).slice(0, 200)}`);
+    // Worth saying when a missing checker changed who checked: with another lab's chosen, it did not.
+    if (picked.candidates[0]?.independence !== "other-lab") warnings.push(...reasons.map((r) => `checker skipped, ${r}`));
+
+    const { prompt, schema } = buildBrief(input, { disposable: true, ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }) });
+    for (const candidate of picked.candidates.slice(0, MAX_ATTEMPTS)) {
+      const left = deadline - Date.now();
+      if (abort.signal.aborted || left <= 0) {
+        reasons.push(abort.signal.aborted ? "the check was interrupted" : "the check ran out of time");
+        break;
+      }
+      const failed = (why: string): void => {
+        reasons.push(`${candidate.adapter.id}: ${why}`);
+        warnings.push(`checker ${candidate.adapter.id} did not give a verdict: ${why}`);
+      };
+      let copy;
+      try {
+        copy = await copyRepo(repo, { root, signal: abort.signal });
+      } catch (err) {
+        failed(`the repository could not be copied (${message(err)})`);
+        break;
+      }
+      try {
+        warnings.push(...copy.warnings.filter((w) => !warnings.includes(w)));
+        // Keep some of the time back for the replays.
+        const budget = Math.max(1000, deadline - Date.now() - Math.min(120_000, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 4));
+        const model = opts.model ?? candidate.model;
+        const answer = await ask(candidate.adapter, {
+          prompt, schema, cwd: copy.dir, tools: "run", timeoutMs: budget,
+          ...(model === undefined ? {} : { model }),
+          ...(opts.effort === undefined ? {} : { effort: opts.effort }),
+        }, budget, abort.signal);
+        if (answer.status !== "ok") {
+          failed(cleanOneLine(answer.reason).slice(0, 300));
+          continue;
+        }
+        usage.input_tokens += answer.usage?.inputTokens ?? 0;
+        usage.output_tokens += answer.usage?.outputTokens ?? 0;
+        let parsed: ParsedFindings;
+        try {
+          parsed = parseFindings(answer.json ?? answer.text, input, opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage });
+        } catch (err) {
+          failed(message(err));
+          continue;
+        }
+        warnings.push(...answer.notes.map((n) => cleanOneLine(n).slice(0, 300)));
+        if (candidate.independence === "same-lab-fresh-session") warnings.push("the checker is not known to come from a different lab than the builder: it is a fresh session");
+        checked = {
+          parsed,
+          checker: { id: candidate.adapter.id, lab: candidate.adapter.lab, model: answer.model, independence: candidate.independence },
+          dirs: pathSpellings(copy.dir),
+        };
+        break;
+      } finally {
+        await copy.cleanup();
+      }
+    }
+
+    if (!checked) return await skip(reasons.length > 0 ? `no checker could run (${reasons.join("; ")})` : "no checker is available");
+
+    const settled = await settleFindings({
+      input, repo,
+      findings: checked.parsed,
+      warnings,
+      checker: checked.checker,
+      env: opts.env,
+      timeoutMs: Math.max(1000, deadline - Date.now()),
+      checkerDirs: checked.dirs,
+      fingerprint,
+      signal: abort.signal,
+      ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
+    });
+    const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
+    if (abort.signal.aborted) return await skip("the check was interrupted");
+
+    let keep = !result.warnings.some((w) => w.startsWith(REPLAY_TROUBLE)) && result.claims.every((c) => c.proofs.every((p) => p.replay !== "timeout"));
+    if (repoFingerprint(repo) !== state) {
+      result.warnings.push("the repository changed while it was being checked, so this verdict is not stored");
+      keep = false;
+    }
+    const posted = await done(result);
+    if (stored && keep) {
+      const { run_id: runId, ...rest } = posted;
+      await writeStored(stored, { result: rest, posted: runId === undefined ? [] : [runId] }).catch((err: unknown) => posted.warnings.push(`the verdict was not stored: ${message(err)}`));
+    }
+    return posted;
+  } finally {
+    opts.signal?.removeEventListener("abort", stop);
+    await rm(holder, { recursive: true, force: true });
+    forgetHolder();
+    forgetStop();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// markscheme verify
+// ---------------------------------------------------------------------------
+
+const HELP = `Usage: markscheme verify --handback <file.json | -> [--repo <dir>] [--checker auto|claude|codex|gemini|generic|none]
+                         [--model <m>] [--effort <e>] [--builder-lab anthropic|openai|google|other] [--run-id <id>]
+                         [--timeout <seconds>] [--json]
+
+An independent checker tries to prove or refute each claim in the handback by running things in a copy of the
+repository, and markscheme runs its proofs again. A handback is {"task": "...", "claims": ["..."]}, with optional
+files_changed, commands_run and builder, or a markscheme.handback/v1 record.
+
+Exit codes: 0 verified; 1 refuted or unproven; 2 usage error; 3 skipped (no checker ran).
+`;
+
+const MAX_HANDBACK_BYTES = 1024 * 1024;
+const LABS: readonly Lab[] = ["anthropic", "openai", "google", "other"];
+
+export const exitCodeFor = (verdict: Verdict): number => (verdict === "verified" ? 0 : verdict === "skipped" ? 3 : 1);
+
+async function readHandbackText(source: string, cwd: string): Promise<string> {
+  if (source === "-") {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      size += (chunk as Buffer).length;
+      if (size > MAX_HANDBACK_BYTES) throw new UsageError("the handback is larger than 1 MB");
+      chunks.push(chunk as Buffer);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  const path = resolve(cwd, source);
+  try {
+    const info = await stat(path);
+    if (!info.isFile()) throw new UsageError(`${source} is not a file`);
+    if (info.size > MAX_HANDBACK_BYTES) throw new UsageError("the handback is larger than 1 MB");
+    return await readFile(path, "utf8");
+  } catch (err) {
+    if (err instanceof UsageError) throw err;
+    throw new UsageError(`cannot read the handback ${source} (${(err as NodeJS.ErrnoException).code ?? "unknown error"})`);
+  }
+}
+
+/** Claims, reasons and output are model text: one cleaned line each, so none of it can drive the terminal. */
+const line = (text: string, max: number): string => {
+  const clean = cleanOneLine(text);
+  return clean.length > max ? `${clean.slice(0, max - 3)}...` : clean;
+};
+
+export function renderResult(result: VerifyResult & { run_id?: string }): string {
+  const out = [`markscheme verify: ${result.verdict.toUpperCase()}`, line(result.summary, 1000), ""];
+  for (const claim of result.claims) {
+    out.push(`  ${claim.verdict.padEnd(9)} ${line(claim.text, 300)}${claim.implicit ? " (checked though not claimed)" : ""}`);
+    if (claim.verdict === "skipped") continue;
+    if (claim.verdict !== "verified") out.push(`            ${line(claim.evidence, 700)}`);
+    const proof = claim.proofs.find((p) => p.replay === "reproduced");
+    if (!proof) continue;
+    out.push(`            $ ${line(proof.command, 300)}  (exit ${proof.replay_exit_code ?? proof.exit_code})`);
+    if (claim.verdict === "refuted") {
+      const printed = stripUnsafeChars(proof.replay_output ?? "").trim().split("\n").slice(-6);
+      for (const l of printed) if (l) out.push(`            | ${line(l, 200)}`);
+    }
+  }
+  const { checker, usage } = result;
+  if (result.claims.length > 0) out.push("");
+  const who = checker.id === "none" ? "none" : `${checker.id}${checker.model ? ` ${line(checker.model, 80)}` : ""} (${checker.independence})`;
+  out.push(`checker: ${who}; ${Math.round(usage.ms / 1000)} s, ${usage.input_tokens} tokens in, ${usage.output_tokens} out`);
+  if (result.run_id) out.push(`run: ${line(result.run_id, 100)}`);
+  for (const warning of result.warnings) out.push(`warning: ${line(warning, 500)}`);
+  return `${out.join("\n")}\n`;
+}
+
+export const cmdVerify: CommandHandler = async (args: string[], io: CliIo): Promise<number> => {
+  const { values } = parseArgs({
+    args,
+    options: {
+      handback: { type: "string" },
+      repo: { type: "string" },
+      checker: { type: "string" },
+      model: { type: "string" },
+      effort: { type: "string" },
+      "builder-lab": { type: "string" },
+      "run-id": { type: "string" },
+      timeout: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+  if (values.help) {
+    io.stdout(HELP);
+    return 0;
+  }
+  if (values.handback === undefined) throw new UsageError("verify needs --handback <file.json | ->");
+  const builderLab = values["builder-lab"];
+  if (builderLab !== undefined && !LABS.includes(builderLab as Lab)) throw new UsageError(`--builder-lab must be one of ${LABS.join(", ")}`);
+  const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
+  if (seconds !== undefined && !(Number.isFinite(seconds) && seconds >= 1 && seconds <= 86_400)) throw new UsageError("--timeout must be a number of seconds from 1 to 86400");
+
+  const text = await readHandbackText(values.handback, io.cwd);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new UsageError(`the handback is not valid JSON (${message(err)})`);
+  }
+  const { handback, warnings } = normaliseHandback(raw);
+  if (values["run-id"] !== undefined) handback.run_id = values["run-id"];
+
+  // A checker that runs this command would otherwise start a checker of its own, and so on.
+  const nested = io.env.MARKSCHEME_CHECKING === "1" && values.checker !== "fake" && values.checker !== "none";
+  const result = await runDoneCheck(handback, {
+    repo: resolve(io.cwd, values.repo ?? "."),
+    env: io.env,
+    ...(nested ? { spec: "none", store: null } : values.checker === undefined || values.checker === "auto" ? {} : { spec: values.checker }),
+    ...(values.model === undefined ? {} : { model: values.model }),
+    ...(values.effort === undefined ? {} : { effort: values.effort }),
+    ...(builderLab === undefined ? {} : { builderLab: builderLab as Lab }),
+    ...(seconds === undefined ? {} : { timeoutMs: seconds * 1000 }),
+  });
+  if (nested) result.warnings.push("this command was run by a checker (MARKSCHEME_CHECKING is set), which may not start another");
+  result.warnings.unshift(...warnings);
+  io.stdout(values.json ? `${JSON.stringify(result, null, 2)}\n` : renderResult(result));
+  return exitCodeFor(result.verdict);
+};

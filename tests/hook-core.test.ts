@@ -1,0 +1,242 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runHook, type CheckOptions, type Governor, type HookDeps } from "../src/hook/index.ts";
+import type { RunStore, RunUpdate } from "../src/runstate/types.ts";
+import type { HandbackInput, Verdict, VerifyResult } from "../src/verify/types.ts";
+
+let root: string;
+let home: string;
+let repo: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "ms-hook-"));
+  home = join(root, "home");
+  repo = join(root, "repo");
+  mkdirSync(home);
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function result(verdict: Verdict, claim = "all tests pass"): VerifyResult {
+  return {
+    schema: "markscheme.verify/v1",
+    verdict,
+    claims: [
+      {
+        text: claim,
+        verdict,
+        evidence: verdict === "refuted" ? "the sum test fails" : "seen",
+        checker: "fake",
+        proofs: verdict === "refuted" ? [{ command: "node test.js", exit_code: 1, output_contains: "FAIL sum", replay: "reproduced", replay_exit_code: 1, replay_output: "FAIL sum" }] : [],
+      },
+    ],
+    summary: `1 claim ${verdict}`,
+    checker: { id: "fake", lab: "other", model: null, independence: "other-lab" },
+    usage: { ms: 1, input_tokens: 10, output_tokens: 1 },
+    fingerprint: "f",
+    warnings: [],
+  };
+}
+
+class Fake {
+  calls: { input: HandbackInput; opts: CheckOptions }[] = [];
+  updates: (RunUpdate | { id: string; finished: string })[] = [];
+  verdict: Verdict = "refuted";
+  storeObj: RunStore = {
+    id: "fake",
+    start: async (run) => ({ id: "r1", title: run.title, agent: run.agent, repo: null, chat_url: null, parent_id: null, status: "checking", started_at: "", updated_at: "", needs: null, result: null }),
+    update: async (u) => void this.updates.push(u),
+    finish: async (id, status) => void this.updates.push({ id, finished: status }),
+    list: async () => [],
+    events: async () => [],
+  };
+  deps: Partial<HookDeps> = {
+    check: async (input, opts) => {
+      this.calls.push({ input, opts });
+      return result(this.verdict);
+    },
+    normalise: (raw) => ({ handback: { task: "", claims: [], files_changed: [], commands_run: [], ...(raw as object) }, warnings: [] }),
+    store: () => this.storeObj,
+  };
+}
+
+async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Record<string, unknown>; env?: Record<string, string>; governor?: Governor; args?: string[] } = {}) {
+  const app = extra.app ?? "claude";
+  let out = "";
+  let err = "";
+  const raw = { session_id: "s1", cwd: repo, ...(app === "gemini" ? { prompt_response: message, prompt: "fix sum" } : { last_assistant_message: message }), ...extra.raw };
+  const code = await runHook(["stop", "--app", app, ...(extra.args ?? [])], { stdout: (t) => (out += t), stderr: (t) => (err += t), env: { HOME: home, ...extra.env }, cwd: repo }, {
+    readInput: async () => JSON.stringify(raw),
+    deps: fake.deps,
+    ...(extra.governor ? { governor: extra.governor } : {}),
+  });
+  return { code, out: out ? (JSON.parse(out) as Record<string, string>) : {}, err };
+}
+
+describe("stop hook", () => {
+  it("costs nothing when nothing was claimed", async () => {
+    const fake = new Fake();
+    const { out, code } = await hook(fake, "Which port should it use?");
+    expect([code, out]).toEqual([0, {}]);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("exits at once inside a checker", async () => {
+    const fake = new Fake();
+    const { out } = await hook(fake, "All tests pass.", { env: { MARKSCHEME_CHECKING: "1" } });
+    expect(out).toEqual({});
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("blocks a refuted claim with the claim, command and output", async () => {
+    const fake = new Fake();
+    const { out, code } = await hook(fake, "All tests pass.");
+    expect(code).toBe(0);
+    expect(out.decision).toBe("block");
+    expect(out.reason).toContain("all tests pass");
+    expect(out.reason).toContain("node test.js");
+    expect(out.reason).toContain("FAIL sum");
+    expect(fake.calls[0]?.input.run_id).toBe("r1");
+    expect(fake.calls[0]?.opts.finalMessage).toBe("All tests pass.");
+    expect(fake.calls[0]?.opts.builderLab).toBe("anthropic");
+    expect(fake.calls[0]?.opts.env.MARKSCHEME_CHECKING).toBe("1");
+  });
+
+  it("stops after three blocks, says NOT DONE and asks for the person", async () => {
+    const fake = new Fake();
+    for (let i = 0; i < 3; i++) expect((await hook(fake, "All tests pass.")).out.decision).toBe("block");
+    const { out } = await hook(fake, "All tests pass.");
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toContain("NOT DONE");
+    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
+    expect(fake.updates).not.toContainEqual(expect.objectContaining({ finished: "done" }));
+  });
+
+  it("asks once about an unproven claim, then allows with a warning", async () => {
+    const fake = new Fake();
+    fake.verdict = "unproven";
+    expect((await hook(fake, "It is fixed.")).out.decision).toBe("block");
+    const { out } = await hook(fake, "It is fixed.");
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toContain("NOT VERIFIED");
+  });
+
+  it("flags the run when the agent withdraws an unproven claim", async () => {
+    const fake = new Fake();
+    fake.verdict = "unproven";
+    await hook(fake, "It is fixed.");
+    const { out } = await hook(fake, "I withdraw that claim.");
+    expect(out.systemMessage).toContain("could not prove");
+    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
+  });
+
+  it("finishes the run when verified, and still checks a new claim on an unchanged repo", async () => {
+    const fake = new Fake();
+    fake.verdict = "verified";
+    expect((await hook(fake, "All tests pass.")).out.systemMessage).toContain("verified 1");
+    expect(fake.updates).toContainEqual({ id: "r1", finished: "done" });
+    // Verified once is not verified for ever: this claim is a different one, and it is false.
+    fake.verdict = "refuted";
+    expect((await hook(fake, "The linter is clean too, all done.")).out.decision).toBe("block");
+    expect(fake.calls).toHaveLength(2);
+  });
+
+  it("keeps saying NOT DONE when the agent stops claiming after a refusal", async () => {
+    const fake = new Fake();
+    await hook(fake, "All tests pass.");
+    const { out } = await hook(fake, "Sorry, the sum test still fails.");
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toContain("NOT DONE");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.updates.at(-1)).toMatchObject({ status: "needs_you" });
+  });
+
+  it.each([
+    ["skipped", () => Promise.resolve(result("skipped"))],
+    ["crashed", () => Promise.reject(new Error("boom"))],
+  ])("allows with a visible warning when the check %s", async (_name, check) => {
+    const fake = new Fake();
+    fake.deps.check = check;
+    const { out, code } = await hook(fake, "All tests pass.");
+    expect(code).toBe(0);
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toContain("not checked");
+    expect(out.systemMessage).not.toContain("verified");
+  });
+
+  it("gives up on a slow check before the app would, and aborts it", async () => {
+    const fake = new Fake();
+    let signal: AbortSignal | undefined;
+    fake.deps.check = (_input, opts) => {
+      signal = opts.signal;
+      return new Promise<VerifyResult>(() => {});
+    };
+    const { out } = await hook(fake, "All tests pass.", { args: ["--timeout", "0.05"] });
+    expect(out.systemMessage).toContain("ran out of time");
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("never exits 2, on bad input or a bad command line", async () => {
+    const io = { stdout: () => {}, stderr: () => {}, env: { HOME: home }, cwd: repo };
+    expect(await runHook(["stop", "--app", "claude"], io, { readInput: async () => "not json" })).toBe(0);
+    expect(await runHook(["stop", "--app", "nope"], io)).toBe(1);
+    expect(await runHook(["--bogus"], io)).toBe(1);
+  });
+
+  it("takes claims from a new handback file, once, even from a quiet message", async () => {
+    const fake = new Fake();
+    mkdirSync(join(repo, ".markscheme"));
+    writeFileSync(join(repo, ".markscheme", "handback.json"), JSON.stringify({ claims: [{ text: "sum handles zero" }] }));
+    await hook(fake, "Handing back.");
+    expect(fake.calls[0]?.input.claims).toEqual([{ text: "sum handles zero" }]);
+    expect(fake.calls[0]?.opts.finalMessage).toBeUndefined();
+    await hook(fake, "Handing back.", { raw: { session_id: "s2" } });
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("keeps state out of the repo", async () => {
+    await hook(new Fake(), "All tests pass.");
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" })).toBe("");
+  });
+
+  it("obeys the loop governor", async () => {
+    const fake = new Fake();
+    const first = await hook(fake, "All tests pass.", { governor: () => ({ action: "diagnose", message: "Say why it keeps failing." }) });
+    expect(first.out.reason).toContain("Say why it keeps failing.");
+    const second = await hook(fake, "All tests pass.", { governor: () => ({ action: "stop", message: "Cost up, value down." }) });
+    expect(second.out.decision).toBeUndefined();
+    expect(second.out.systemMessage).toContain("NOT DONE");
+  });
+
+  it("speaks Gemini's and Codex's shapes", async () => {
+    const fake = new Fake();
+    const gemini = await hook(fake, "All tests pass.", { app: "gemini" });
+    expect(gemini.out.decision).toBe("deny");
+    expect(fake.calls[0]?.input.task).toBe("fix sum");
+    // The retry's prompt is our own reason; the task must survive it.
+    await hook(fake, "All tests pass.", { app: "gemini", raw: { stop_hook_active: true, prompt: "[markscheme] no" } });
+    expect(fake.calls[1]?.input.task).toBe("fix sum");
+    const codex = await hook(fake, "All tests pass.", { app: "codex", raw: { session_id: "s9", model: "some-model" } });
+    expect(codex.out.decision).toBe("block");
+    expect(fake.calls[2]?.input.builder).toEqual({ agent: "codex", lab: "openai", model: "some-model" });
+  });
+
+  it("reads the last message and task from a Claude transcript", async () => {
+    const fake = new Fake();
+    const path = join(root, "t.jsonl");
+    writeFileSync(
+      path,
+      [
+        { type: "user", message: { content: "make sum add" } },
+        { type: "assistant", message: { content: [{ type: "text", text: "All done." }] } },
+      ].map((l) => JSON.stringify(l)).join("\n"),
+    );
+    await hook(fake, "", { raw: { last_assistant_message: undefined, transcript_path: path } });
+    expect(fake.calls[0]?.input.task).toBe("make sum add");
+    expect(readFileSync(path, "utf8")).toContain("All done.");
+  });
+});

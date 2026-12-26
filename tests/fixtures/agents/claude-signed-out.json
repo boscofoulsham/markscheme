@@ -1,0 +1,12 @@
+{
+  "recorded": "real CLI, signed out, 26 December 2026",
+  "argv": [
+    "-p",
+    "--bare",
+    "--output-format",
+    "json"
+  ],
+  "code": 1,
+  "stdout": "{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"api_error\": \"no_credential\", \"api_error_status\": null, \"result\": \"Not logged in \\u00b7 Please run /login\", \"usage\": {\"input_tokens\": 0, \"cache_creation_input_tokens\": 0, \"cache_read_input_tokens\": 0, \"output_tokens\": 0}, \"modelUsage\": {}, \"terminal_reason\": \"api_error\"}\n",
+  "stderr": ""
+}

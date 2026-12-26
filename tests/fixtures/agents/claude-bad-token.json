@@ -1,0 +1,11 @@
+{
+  "recorded": "real CLI, signed out, 26 December 2026",
+  "argv": [
+    "-p",
+    "--output-format",
+    "json"
+  ],
+  "code": 1,
+  "stdout": "{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"api_error_status\": 401, \"result\": \"Failed to authenticate. API Error: 401 Invalid bearer token\", \"terminal_reason\": \"api_error\"}\n",
+  "stderr": ""
+}

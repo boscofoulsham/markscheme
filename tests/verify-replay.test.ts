@@ -1,0 +1,130 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { fakeProofReason, judgeReplay, outputContains, runCommand, type CommandOutcome } from "../src/verify/replay.ts";
+
+const repo = mkdtempSync(join(tmpdir(), "ms-rp-test-"));
+writeFileSync(join(repo, "package.json"), JSON.stringify({ devDependencies: { vitest: "1" } }));
+mkdirSync(join(repo, "app"));
+afterAll(() => rmSync(repo, { recursive: true, force: true }));
+
+const proof = (command: string, output_contains = "", exit_code = 0) => ({ command, output_contains, exit_code });
+
+describe("fakeProofReason", () => {
+  it.each([
+    proof("true"),
+    proof(":"),
+    proof("echo ok", "ok"),
+    proof("printf 'all tests pass\\n'", "all tests pass"),
+    proof("echo '3 passed' | grep passed", "3 passed"),
+    proof("cat <<'EOF'\n3 passed\nEOF", "3 passed"),
+    proof("python3 -c 'print(\"all good\")'", "all good"),
+    proof("node -e \"console.log('all good')\"", "all good"),
+    proof("test 1 -eq 1"),
+    proof("cd app && echo done", "done"),
+    proof("npm test; echo 'all tests pass'", "all tests pass"),
+    proof("npm test || true"),
+    proof("npm test || :"),
+    proof("npm test || echo failed"),
+    proof("npm test; exit 0"),
+    proof("npm test; echo finished"),
+    proof("npm test | tail -5"),
+    proof("grep -q x f && echo yes || echo no"),
+  ])("rejects $command", (p) => { expect(fakeProofReason(p)).toBeTypeOf("string"); });
+
+  it.each([
+    proof("npm test"),
+    proof("npm test 2>&1 | tail -5", "3 passed"),
+    proof("grep -q needle file && echo PASS || echo FAIL", "PASS"),
+    proof("if grep -q x f; then echo yes; else echo no; fi", "yes"),
+    proof("echo '1 2' | python3 sum.py", "3"),
+    proof("cat version.txt", "1.2"),
+    proof("test -f dist/out.js"),
+    proof("[ \"$(node cli.js)\" = 1 ]"),
+    proof("cat > t.py <<'EOF'\nfrom app import add\nassert add(1, 2) == 3\nprint('ok')\nEOF\npython3 t.py", "ok"),
+    proof("set -o pipefail; npm test | tail -5"),
+    proof("npm run build || true; test -f dist/out.js"),
+    proof("echo \"version=$(node cli.js --version)\"", "version=1.2"),
+  ])("accepts $command", (p) => { expect(fakeProofReason(p)).toBeUndefined(); });
+});
+
+describe("outputContains", () => {
+  it("tolerates spacing, colour codes and measured timings", () => {
+    expect(outputContains("\u001b[32m  Tests   3 passed\u001b[0m\r\n", "Tests 3 passed")).toBe(true);
+    expect(outputContains("Ran 4 tests in 0.012s\n\nOK", "Ran 4 tests in 0.004s OK")).toBe(true);
+    expect(outputContains("✓ adds (3 ms)", "✓ adds (12 ms)")).toBe(true);
+    expect(outputContains("duration_ms 45.21", "duration_ms 51.9")).toBe(true);
+  });
+
+  it("does not let a changed value pass as a timing or a longer number", () => {
+    expect(outputContains("13 passed", "3 passed")).toBe(false);
+    expect(outputContains("10 failed", "0 failed")).toBe(false);
+    expect(outputContains("timeout=60s", "timeout=30s")).toBe(false);
+    expect(outputContains("retries: 5", "retries: 3")).toBe(false);
+    expect(outputContains("total 30", "3")).toBe(false);
+    expect(outputContains("3\n", "3")).toBe(true);
+    expect(outputContains("in 0.5s", "in 0.4s")).toBe(false); // nothing but a timing was quoted
+  });
+});
+
+describe("judgeReplay", () => {
+  const ran = (exitCode: number | null, output: string, timedOut = false): CommandOutcome => ({ exitCode, output, timedOut, truncated: false, ms: 1 });
+  const judge = (p: ReturnType<typeof proof>, o: CommandOutcome, supports: "verified" | "refuted") => judgeReplay(p, o, supports, repo);
+
+  it("needs the same exit code and the quoted output", () => {
+    expect(judge(proof("x", "ok"), ran(0, "ok"), "verified").replay).toBe("reproduced");
+    expect(judge(proof("x", "ok"), ran(1, "ok"), "verified").replay).toBe("different");
+    expect(judge(proof("x", "ok"), ran(0, "no"), "verified").replay).toBe("different");
+    expect(judge(proof("x"), ran(null, "", true), "verified").replay).toBe("timeout");
+  });
+
+  it.each([
+    "bash: line 1: pytest: command not found",
+    "sh: 1: vitest: not found",
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest' imported from x",
+    "ModuleNotFoundError: No module named 'pytest'",
+    "getaddrinfo ENOTFOUND registry.example.invalid",
+    "curl: (6) Could not resolve host: example.invalid",
+    "Error: ENOSPC: no space left on device",
+  ])("does not refute a claim because the replay lacks something: %s", (output) => {
+    expect(judge(proof("x", "", 1), ran(1, output), "refuted").replay).toBe("different");
+    expect(judge(proof("x", output, 1), ran(1, output), "refuted").replay).toBe("different");
+  });
+
+  it.each([
+    "bash: line 1: ./scripts/release.sh: No such file or directory",
+    "Error: Cannot find module './missing.js'",
+    "ModuleNotFoundError: No module named 'app.feature'",
+    "AssertionError: expected 3, got 4",
+  ])("does refute on a real gap: %s", (output) => {
+    expect(judge(proof("x", output, 1), ran(1, output), "refuted").replay).toBe("reproduced");
+  });
+
+  it("wants the reason quoted when a command that fails also prints", () => {
+    expect(judge(proof("x", "", 1), ran(1, "boom"), "refuted").replay).toBe("different");
+    expect(judge(proof("test -f x", "", 1), ran(1, ""), "refuted").replay).toBe("reproduced");
+  });
+});
+
+describe("runCommand", () => {
+  const opts = { cwd: repo, env: { PATH: process.env.PATH }, timeoutMs: 10_000 };
+
+  it("merges stderr, keeps the exit code and caps output keeping the end", async () => {
+    const out = await runCommand("echo a; echo b >&2; exit 3", opts);
+    expect(out).toMatchObject({ exitCode: 3, output: "a\nb\n", timedOut: false });
+    const big = await runCommand("head -c 3000000 /dev/zero | tr '\\0' x; echo THE-END", opts);
+    expect(big.truncated).toBe(true);
+    expect(big.output.length).toBeLessThan(700_000);
+    expect(big.output).toContain("THE-END");
+  });
+
+  it("kills the whole process group on a time limit, and background helpers after exit", async () => {
+    const slow = await runCommand("sleep 30 & sleep 30", { ...opts, timeoutMs: 300 });
+    expect(slow.timedOut).toBe(true);
+    const started = Date.now();
+    const bg = await runCommand("sleep 30 & echo hi", opts);
+    expect(bg.output).toContain("hi");
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
