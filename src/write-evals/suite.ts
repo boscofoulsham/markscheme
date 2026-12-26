@@ -1,8 +1,10 @@
 // Writing and splitting the generated suites.
 
 import { randomBytes } from "node:crypto";
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
+import { UsageError } from "../errors.ts";
 import { stringify } from "yaml";
 import { seededRng } from "../stats/index.ts";
 import type { Case } from "./cases.ts";
@@ -14,6 +16,10 @@ export const FLAGGED_FILE = "flagged.yml";
 export const MANIFEST_FILE = "manifest.json";
 export const SIDECAR_FILE = "sidecar.json";
 export const SIDECAR_SCHEMA = "markscheme.evals-sidecar/v1";
+export const MANIFEST_SCHEMA = "markscheme.evals/v1";
+/** On a line of its own near the top of every suite markscheme writes. */
+export const SUITE_MARKER = "Written by markscheme write-evals.";
+export const EVAL_FILES = [DEV_FILE, "heldout.yml", "flagged.yml", SIDECAR_FILE, MANIFEST_FILE] as const;
 
 export const HELDOUT_WARNING = "HELD-OUT CASES. Do not show this file to any agent or person who edits the target: an edit made with sight of it can no longer be judged by it.";
 
@@ -79,4 +85,48 @@ export function readSidecar(path: string): Map<string, CaseNotes> {
   } catch {
     return new Map();
   }
+}
+
+/** True when this is a plain file that carries markscheme's own mark. */
+export function wroteIt(path: string, mark: (text: string) => boolean): boolean {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && stat.size < 20 * 1024 * 1024 && mark(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+const exists = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Refuses before anything is spent. A file that would be written and already exists needs --force, and even then it
+ * must be one markscheme wrote.
+ */
+export function checkOutFiles(out: string, names: readonly string[], ours: (name: string) => boolean, force: boolean): void {
+  const there = names.filter((n) => exists(join(out, n)));
+  if (there.length === 0) return;
+  const foreign = there.filter((n) => !ours(n));
+  if (foreign.length > 0) throw new UsageError(`${out} holds ${foreign.join(", ")}, which markscheme did not write; use another --out`);
+  if (!force) throw new UsageError(`${out} already holds ${there.join(", ")}; use --force to overwrite, or another --out`);
+}
+
+export function oursInEvals(out: string): (name: string) => boolean {
+  const json = (schema: string) => (text: string) => (JSON.parse(text) as { schema?: unknown }).schema === schema;
+  const safe = (mark: (text: string) => boolean) => (text: string) => {
+    try {
+      return mark(text);
+    } catch {
+      return false;
+    }
+  };
+  const marks: Record<string, (text: string) => boolean> = { [SIDECAR_FILE]: json(SIDECAR_SCHEMA), [MANIFEST_FILE]: json(MANIFEST_SCHEMA) };
+  return (name) => wroteIt(join(out, name), safe(marks[name] ?? ((text) => text.slice(0, 1000).includes(SUITE_MARKER))));
 }

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +8,8 @@ import { loadUserConfig, splitCommand } from "../src/agents/config.ts";
 import { createFakeAdapter } from "../src/agents/fake.ts";
 import { createGenericAdapter, fillCommand } from "../src/agents/generic.ts";
 import { createAdapters, detectHostLab, getAdapter, labOf, parseCheckerSpec, pickCheckers } from "../src/agents/index.ts";
-import { findBinary, runProcess } from "../src/agents/process.ts";
+import { findBinary } from "../src/agents/program.ts";
+import { runProcess } from "../src/agents/process.ts";
 import type { AdapterId, Lab, SignIn } from "../src/agents/types.ts";
 import { fakeCli } from "./fixtures/agents/fake-cli.ts";
 
@@ -59,6 +61,45 @@ describe("running a CLI", () => {
     expect(await dies(sleeper())).toBe(true);
   });
 
+  // Claude Code runs every shell command in a session of its own, so a signal to its process group never gets there.
+  it.runIf(process.platform === "linux")("also stops what started a session of its own, on a timeout and on an abort", async () => {
+    const own = `require("node:child_process").spawn("setsid",["sh","-c","echo $$ > shell; sleep 60 & echo $! > inner; wait"],{stdio:"ignore"});setTimeout(()=>{},60000)`;
+    const pidIn = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
+    for (const how of ["timeout", "aborted"]) {
+      const stop = new AbortController();
+      if (how === "aborted") setTimeout(() => stop.abort(), 1200);
+      expect((await node(own, how === "timeout" ? 1200 : 20_000, { signal: stop.signal })).kind).toBe(how);
+      // Dead by the time the call returns, as the caller then removes the folder they work in.
+      expect([alive(pidIn("shell")), alive(pidIn("inner"))], how).toEqual([false, false]);
+    }
+  });
+
+  it.runIf(process.platform === "linux")("gives the CLI a moment to stop by itself, but no longer", async () => {
+    const polite = `process.on("SIGTERM",()=>{require("node:fs").writeFileSync("tidied","yes");process.exit(0)});setTimeout(()=>{},60000)`;
+    expect((await node(polite, 800)).kind).toBe("timeout");
+    expect(readFileSync(join(dir, "tidied"), "utf8")).toBe("yes");
+    const started = Date.now();
+    expect((await node(`process.on("SIGTERM",()=>{});require("node:fs").writeFileSync("pid",String(process.pid));setTimeout(()=>{},60000)`, 800)).kind).toBe("timeout");
+    expect(alive(sleeper())).toBe(false);
+    expect(Date.now() - started).toBeLessThan(6000);
+  });
+
+  it.runIf(process.platform === "linux")("leaves nothing running, and no folder, when markscheme itself is interrupted", async () => {
+    const temp = join(dir, "temp");
+    mkdirSync(temp);
+    const cli = join(dir, "slow-agent");
+    writeFileSync(cli, `#!/bin/sh\nsetsid sh -c 'echo $$ > ${join(dir, "shell")}; exec sleep 60' &\nwait\n`, { mode: 0o755 });
+    const script = `
+      import { createGenericAdapter } from ${JSON.stringify(new URL("../src/agents/generic.ts", import.meta.url).href)};
+      await createGenericAdapter(process.env).run({ prompt: "x", cwd: ${JSON.stringify(dir)}, tools: "run" });`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { PATH: path, HOME: dir, TMPDIR: temp, MARKSCHEME_GENERIC_COMMAND: cli }, stdio: "ignore" });
+    while (!existsSync(join(dir, "shell")) || !readFileSync(join(dir, "shell"), "utf8").trim()) await new Promise((r) => setTimeout(r, 20));
+    child.kill("SIGINT");
+    await new Promise((r) => child.on("exit", r));
+    expect(await dies(Number(readFileSync(join(dir, "shell"), "utf8")))).toBe(true);
+    expect(readdirSync(temp)).toEqual([]);
+  });
+
   it("stops on abort, caps output, and can keep just the end of it", async () => {
     const stop = new AbortController();
     setTimeout(() => stop.abort(), 100);
@@ -94,7 +135,7 @@ describe("generic command", () => {
     const adapter = createGenericAdapter(env);
     expect(await adapter.signIn()).toMatchObject({ state: "not_installed" });
     expect(await adapter.run({ prompt: "x", cwd: dir, tools: "none" })).toMatchObject({ status: "skipped" });
-    expect(createAdapters(env).map((a) => a.id)).toEqual(["claude", "codex", "gemini"]);
+    expect(createAdapters(env).map((a) => a.id)).toEqual(["claude", "codex", "gemini", "antigravity"]);
   });
 
   it("fills the template, sends the prompt on stdin and passes only what is named", async () => {

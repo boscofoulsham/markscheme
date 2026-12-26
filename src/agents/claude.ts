@@ -4,15 +4,17 @@
 //
 // Tool limits: --tools decides what exists and --allowedTools what runs without asking; dontAsk refuses the rest.
 // --safe-mode turns off customisations only, and built-in tools keep working (checked live, as root, inside a
-// Claude Code session). "run" has no edit tools, but a shell can still write files, so cwd must be disposable.
+// Claude Code session). "read" is held to the working folder: Read, Grep and Glob outside it are refused, by an absolute
+// path, by ".." or through a symbolic link (checked live, version 2.1.358). "run" and "write" have a shell, which can
+// read and write anywhere the user can, so cwd must be disposable and a copy is not a sandbox.
 
 import { parseAnswer, validate } from "./answer.ts";
-import { askSignIn, failure, notInstalled, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
-import { allowsApiKeys, childEnvironment } from "./env.ts";
-import { findBinary } from "./process.ts";
+import { askSignIn, failure, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
+import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
+import { labProgram } from "./program.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn, ToolLevel } from "./types.ts";
+import { CLAUDE_BIN_VARIABLE } from "./variables.ts";
 
-export const CLAUDE_BIN_VARIABLE = "MARKSCHEME_CLAUDE_BIN";
 const NAME = "claude CLI";
 
 const TOOLS: Record<ToolLevel, readonly string[]> = {
@@ -21,6 +23,9 @@ const TOOLS: Record<ToolLevel, readonly string[]> = {
   run: ["Bash", "Read", "Grep", "Glob"],
   write: ["Bash", "Read", "Grep", "Glob", "Edit", "Write"],
 };
+
+/** What runs without asking. dontAsk refuses the rest, and the CLI applies a Read rule to Grep and Glob as well. */
+const allowedTools = (level: ToolLevel): string => (level === "read" ? "Read(./**)" : TOOLS[level].join(","));
 
 /** Secret-named variables that are how the CLI signs in, so they must reach it. */
 const SIGN_IN_VARIABLES = [
@@ -48,6 +53,8 @@ const PARENT_SESSION_VARIABLES = [
   "CLAUDE_CODE_CHILD_NOTES_DIR",
   "CLAUDE_CODE_MESSAGING_SOCKET",
   "CLAUDE_CODE_MESSAGING_TOKEN",
+  // Would add folders to the ones the checker may read.
+  "CLAUDE_ADDITIONAL_DIRECTORIES",
   "CLAUDE_EFFORT",
   "CLAUDE_PID",
 ];
@@ -73,7 +80,7 @@ export function claudeArgs(req: AgentRequest): string[] {
     "--permission-mode", "dontAsk",
     "--tools", tools,
   ];
-  if (tools) args.push("--allowedTools", tools);
+  if (tools) args.push("--allowedTools", allowedTools(req.tools));
   if (req.schema) args.push("--json-schema", JSON.stringify(req.schema));
   if (req.model) args.push("--model", req.model);
   if (req.effort) args.push("--effort", req.effort);
@@ -110,26 +117,36 @@ function modelOf(result: Record<string, unknown>, requested: string | undefined)
   return main?.[0] ?? requested ?? "claude-default";
 }
 
-export function createClaudeAdapter(env: Env): AgentAdapter {
-  const binName = env[CLAUDE_BIN_VARIABLE]?.trim() || "claude";
+/** The variable that would send a check to a gateway or bill a key, if there is one. */
+function billedBy(env: Env): string | undefined {
+  // The usual way to use OpenRouter, LiteLLM and the like. "claude auth status" calls such a token a normal sign-in.
+  if (env.ANTHROPIC_AUTH_TOKEN?.trim()) return "ANTHROPIC_AUTH_TOKEN";
+  if (isGateway(env.ANTHROPIC_BASE_URL, ["anthropic.com"])) return "ANTHROPIC_BASE_URL";
+  if (/^\s*(?:x-api-key|authorization)\s*:/im.test(env.ANTHROPIC_CUSTOM_HEADERS ?? "")) return "ANTHROPIC_CUSTOM_HEADERS";
+  return undefined;
+}
+
+export function createClaudeAdapter(env: Env, avoid: readonly string[] = []): AgentAdapter {
+  const program = labProgram(NAME, "claude", CLAUDE_BIN_VARIABLE, env, avoid);
 
   const signIn = rememberReady(async (): Promise<SignIn> => {
-    const bin = findBinary(binName, env);
-    if (!bin) return notInstalled(NAME);
-    const status = await askSignIn(bin, ["auth", "status"], claudeEnvironment(env, undefined));
+    if (!program.find()) return program.missing();
+    const billed = allowsApiKeys(env) ? undefined : billedBy(env);
+    if (billed) return { state: "not_signed_in", reason: `${NAME} is set by ${billed} to use an account billed by use, not a subscription; ${HOW_TO_ALLOW}` };
+    const status = await askSignIn(program, ["auth", "status"], claudeEnvironment(env, undefined));
     const answer = status && jsonObject(status.stdout);
     if (!answer || typeof answer.loggedIn !== "boolean") return { state: "unknown", reason: `${NAME} did not say whether it is signed in` };
     if (!answer.loggedIn) return { state: "not_signed_in", reason: `${NAME} is not signed in; run "claude auth login"` };
     const method = typeof answer.authMethod === "string" ? answer.authMethod : "";
     const provider = typeof answer.apiProvider === "string" ? answer.apiProvider : "firstParty";
     if (!allowsApiKeys(env) && (/api[ _-]?key|console/i.test(method) || provider !== "firstParty")) {
-      return { state: "not_signed_in", reason: `${NAME} is signed in to an account billed by use, not a subscription; MARKSCHEME_ALLOW_API_KEYS=1 allows it` };
+      return { state: "not_signed_in", reason: `${NAME} is signed in to an account billed by use, not a subscription; ${HOW_TO_ALLOW}` };
     }
     return { state: "ready" };
   });
 
   async function run(req: AgentRequest): Promise<AgentResult> {
-    return withCall(NAME, binName, env, req, async (call) => {
+    return withCall(NAME, program, env, req, async (call) => {
       const refused = refusal(await signIn());
       if (refused) return refused;
       const ran = await spawnCall(call, claudeArgs(req), { env: claudeEnvironment(env, req.effort), stdin: req.prompt });

@@ -12,7 +12,7 @@ export const sha256 = (s: string | Buffer): string => createHash("sha256").updat
 
 const armSchema = z.strictObject({
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "arm ids are letters, digits, dot, underscore and hyphen, at most 64"),
-  adapter: z.enum(["claude", "codex", "gemini", "generic", "fake"]),
+  adapter: z.enum(["claude", "codex", "gemini", "antigravity", "generic", "fake"]),
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
   /** Path to a SKILL.md, or a folder that holds one, relative to the arms file. */
@@ -77,8 +77,15 @@ export function loadKinds(file: string, required: boolean): Map<string, string> 
   return new Map(Object.entries(r.data));
 }
 
+/** What an adapter reports when it does not know which model ran, such as "codex-default". */
+export const isPlaceholderModel = (model: string): boolean => /^[a-z]+-default$/.test(model);
+
+export const FOLDER_NOTE =
+  "Everything you need for this task is in the current folder. Stay inside it: do not read, search or write anywhere else on this machine. If something you need is missing, say so.";
+
 /** The prompt an arm's agent gets. A skill goes in the prompt as plain text, so it works with any app. */
-export function promptFor(arm: Arm, input: string): string {
+export function promptFor(arm: Arm, task: string, workspace = false): string {
+  const input = workspace ? `${FOLDER_NOTE}\n\n${task}` : task;
   if (!arm.skill) return input;
   return [
     "Follow the instructions in the skill below while you do the task that comes after it.",

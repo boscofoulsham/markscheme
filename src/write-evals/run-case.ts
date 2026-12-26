@@ -13,7 +13,7 @@ try {
   const { values } = parseArgs({ options: { target: { type: "string" }, agent: { type: "string" } }, strict: true });
   const target = values.target === undefined ? undefined : loadTarget(values.target);
   const agent = await resolveAgent(values.agent, process.env);
-  const version = { instructions: target?.instructions ?? "", ...(target?.kind === "repo" ? { repo: target } : {}) };
+  const version = { instructions: target?.instructions ?? "", ...(target && target.kind !== "file" ? { folder: target } : {}) };
   const result = await runInput(version, await text(process.stdin), agent, DEFAULT_TIMEOUT_S * 1000);
   if (result.status === "ok") process.stdout.write(result.text);
   else {

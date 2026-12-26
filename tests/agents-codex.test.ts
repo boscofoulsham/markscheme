@@ -65,6 +65,14 @@ describe("codex adapter", () => {
     expect(JSON.parse(call!.schemaFile!)).toEqual(toStrictSchema(schema));
   });
 
+  it("does not use a gateway without the same opt-in as an API key", async () => {
+    const s = setup([done], { OPENAI_BASE_URL: "https://gateway.invalid/v1" });
+    expect(await createCodexAdapter(s.env).run(s.req)).toMatchObject({ status: "skipped", reason: expect.stringContaining("OPENAI_BASE_URL") });
+    expect(s.cli.calls()).toHaveLength(0);
+    expect((await createCodexAdapter({ ...s.env, MARKSCHEME_ALLOW_API_KEYS: "1" }).run(s.req)).status).toBe("ok");
+    expect((await createCodexAdapter({ ...s.env, OPENAI_BASE_URL: "https://api.openai.com/v1" }).run(s.req)).status).toBe("ok");
+  });
+
   it("runs read-only unless it may run commands", async () => {
     for (const tools of ["none", "read"] as const) {
       const s = setup([done]);

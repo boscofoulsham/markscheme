@@ -1,6 +1,6 @@
 // `markscheme bench` and `markscheme choose`.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { getAdapter } from "../agents/index.ts";
@@ -11,6 +11,7 @@ import { UsageError } from "../errors.ts";
 import { createJudge } from "../judge/index.ts";
 import type { CliIo } from "../types.ts";
 import { measured } from "./analyse.ts";
+import { appIdentity } from "./app.ts";
 import { loadArms, loadKinds } from "./arms.ts";
 import { chooseArm, type Choice } from "./choose.ts";
 import { renderBench } from "./report.ts";
@@ -20,6 +21,7 @@ import { parseBench } from "./schema.ts";
 export interface BenchDeps {
   /** Injected by tests; the real adapters otherwise. */
   getAdapter?: (id: AdapterId, env: CliIo["env"]) => AgentAdapter;
+  appIdentity?: (id: AdapterId, env: CliIo["env"]) => Promise<string | null>;
 }
 
 function parse<T extends ParseArgsOptionsConfig>(args: string[], options: T) {
@@ -44,15 +46,26 @@ function numberFlag(value: string | undefined, flag: string, fallback: number, m
   return n;
 }
 
-const BENCH_HELP = `markscheme bench --suite <markscheme.yml> --arms <arms.yml>
+/** Variables that would lead an agent from its copy back to the suite or the project. */
+const POINTS_HOME = /^(PWD|OLDPWD|INIT_CWD|CLAUDE_PROJECT_DIR|npm_package_.*|npm_lifecycle_.*|npm_config_local_prefix)$/;
 
-  --repeat <k>          attempts per case and arm (default 1)
-  --concurrency <n>     attempts at once (default 2)
-  --seed <n>            seed of the order and the intervals
-  --out <dir>           where bench.json, bench.md and the attempts go; run it again to resume
-  --json                print bench.json
+const BENCH_HELP = `markscheme bench --suite <markscheme.yml or its folder> --arms <arms.yml>
 
-Arms that are not signed in are skipped, never ranked. See docs/bench.md.
+  --suite <file|folder>  the cases
+  --arms <file>          the apps, models, effort levels and skills to compare
+  --kinds <file>         case id to job kind (default: kinds.yml beside the suite)
+  --repeat <k>           attempts per case and arm (default: the suite's repeat, or 1)
+  --concurrency <n>      attempts at once (default 2)
+  --seed <n>             seed of the order and the intervals (default 1)
+  --timeout <seconds>    limit for one attempt (default 600)
+  --judge <spec>         judge for llm-rubric checks, or none; MARKSCHEME_JUDGE outranks it
+  --out <folder>         where bench.json, bench.md and the attempts go (default .markscheme/bench);
+                         run it again to resume
+  --retry-errors         run stored attempts that ended in an error again
+  --json                 print bench.json
+
+It runs on your own sign-ins and spends real usage. Arms that are not signed in are skipped, never ranked.
+See docs/bench.md.
 `;
 const CHOOSE_HELP = `markscheme choose --bench <bench.json> --kind <job kind>
 
@@ -83,7 +96,8 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     "retry-errors": { type: "boolean" },
     json: { type: "boolean" },
   });
-  const suiteFile = resolve(io.cwd, required(v.suite, "--suite <markscheme.yml>"));
+  const given = resolve(io.cwd, required(v.suite, "--suite <markscheme.yml>"));
+  const suiteFile = existsSync(given) && statSync(given).isDirectory() ? join(given, "markscheme.yml") : given;
   const armsFile = resolve(io.cwd, required(v.arms, "--arms <arms.yml>"));
   const suiteDir = dirname(suiteFile);
   const suite = await loadSuite(suiteFile);
@@ -94,11 +108,14 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
   const outDir = resolve(io.cwd, v.out ?? ".markscheme/bench");
   const get = deps.getAdapter ?? getAdapter;
   // A benched agent must not set off a stop hook of ours, which would spend usage checking it.
-  const agentEnv = { ...io.env, MARKSCHEME_CHECKING: "1" };
+  const agentEnv = { ...Object.fromEntries(Object.entries(io.env).filter(([name]) => !POINTS_HOME.test(name))), MARKSCHEME_CHECKING: "1" };
+  // Injected adapters are not the apps on this machine, so they have no version to look up.
+  const identity = deps.appIdentity ?? (deps.getAdapter ? async () => null : appIdentity);
 
   const options: BenchOptions = {
     suite,
     suiteDir,
+    suiteFile,
     arms: loadArms(armsFile),
     kinds,
     outDir,
@@ -108,6 +125,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     timeoutMs: numberFlag(v.timeout, "--timeout", 600, 1, 7200, false) * 1000,
     retryErrors: v["retry-errors"] === true,
     getAdapter: (id) => get(id, agentEnv),
+    appIdentity: (id) => identity(id, agentEnv),
     progress: (line) => io.stderr(`${line}\n`),
   };
   if (suite.cases.some((c) => c.assert.some((a) => a.type === "llm-rubric"))) {

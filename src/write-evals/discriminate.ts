@@ -1,11 +1,12 @@
 // Does a case tell good from bad? Each case is tried on the target as it is and on deliberately broken versions
-// of it. A case that no broken version does worse on than a good answer measures nothing, and is left out.
+// of it. A case that the target does no better on with its instructions than without them measures nothing about
+// them, and is left out.
 
 import type { Judge } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
-import type { Agent } from "./agent.ts";
+import { SkippedError, type Agent } from "./agent.ts";
 import type { Case } from "./cases.ts";
-import { attempt, passRate, score, type Version } from "./run.ts";
+import { attempt, lostIn, passRate, score, type Version } from "./run.ts";
 
 export const LAZY_ANSWER = "Thanks for your message. I can help with that. Please let me know if you have any questions or need anything further.";
 
@@ -23,10 +24,11 @@ export function cutInstructions(text: string): string {
 
 export interface Discrimination {
   id: string;
-  /** Pass rates; null when nothing could be scored. */
+  /** Pass rates; null when not tried. A lost try counts against the full version and for a broken one. */
   current: number | null;
   reference: number | null;
   broken: { removed: number | null; cut: number | null; lazy: number | null };
+  lost: number;
   /** Set when the case is to be left out of scoring. */
   flag?: string;
   note?: string;
@@ -43,38 +45,51 @@ export interface DiscriminateOptions {
   concurrency: number;
 }
 
-export function verdictFor(d: Omit<Discrimination, "flag" | "note">, hasTarget: boolean): Pick<Discrimination, "flag" | "note"> {
+export function verdictFor(d: Pick<Discrimination, "id" | "current" | "reference" | "broken">, hasTarget: boolean): Pick<Discrimination, "flag" | "note"> {
   if (d.reference !== null && d.reference < 1) return { flag: "the writer's own example of a good answer fails the checks" };
-  const broken = Object.values(d.broken).filter((v): v is number => v !== null);
-  if (broken.length === 0 || (hasTarget && d.current === null)) return { flag: "could not be tried, so it is not known to tell good from bad" };
-  if (d.reference === null && d.current === null) return { flag: "there is no good answer to compare a broken one with" };
   const good = Math.max(d.reference ?? 0, d.current ?? 0);
-  if (!broken.some((b) => b < good)) return { flag: `does not tell good from bad: good answers pass at ${good}, every broken version at ${Math.min(...broken)} or more` };
-  if (hasTarget && d.current !== null && d.current < 1) return { note: `the current target fails this case (pass rate ${d.current}): a bad case or a real weakness` };
-  return {};
+  if (d.broken.lazy === null || (hasTarget && d.current === null)) return { flag: "could not be tried, so it is not known to tell good from bad" };
+  if (good === 0) return { flag: "neither the target nor any example answer passes it, so its checks may be wrong" };
+  if (d.broken.lazy >= good) return { flag: "does not tell good from bad: a lazy generic answer passes its checks as often as a good one" };
+  if (!hasTarget) return {};
+  const without = Math.min(d.broken.removed ?? 1, d.broken.cut ?? 1);
+  if (without >= d.current!) {
+    const weak = d.current! < 1 ? `; the target itself passes only ${d.current}, so this could be a real weakness` : "";
+    return { flag: `the instructions make no difference here: pass rate ${d.current} with them, ${without} or more with them removed or cut${weak}` };
+  }
+  return d.current! < 1 ? { note: `the current target fails this case (pass rate ${d.current}): a bad case or a real weakness` } : {};
 }
 
 export async function discriminate(o: DiscriminateOptions): Promise<Discrimination[]> {
   const none: Version = { instructions: "" };
   const cut: Version | undefined = o.current && { ...o.current, instructions: cutInstructions(o.current.instructions) };
-  return mapLimit(o.cases, o.concurrency, async (c) => {
+  let tries = 0;
+  let lostRuns = 0;
+  let lostReason = "";
+  const results = await mapLimit(o.cases, o.concurrency, async (c) => {
+    let lost = 0;
     let currentFailure: string | undefined;
-    const rate = async (version: Version | undefined): Promise<number | null> => {
-      if (!version) return null;
+    const rate = async (version: Version, lostPasses: boolean): Promise<number | null> => {
       const attempts = [];
       for (let i = 0; i < o.repeat; i++) attempts.push(await attempt(version, c, o.runner, o.judge, o.timeoutMs));
-      if (version === o.current) currentFailure = attempts.find((a) => a.passed === false)?.checks.find((k) => k.status !== "pass")?.message;
-      return passRate(attempts);
+      tries += attempts.length;
+      lost += lostIn(attempts);
+      lostReason ||= attempts.find((a) => a.lost)?.lost ?? "";
+      if (!lostPasses) currentFailure = attempts.find((a) => a.passed === false)?.checks.find((k) => k.status !== "pass")?.message;
+      return passRate(attempts, lostPasses);
     };
     const d = {
       id: c.id,
-      current: await rate(o.current),
+      current: o.current ? await rate(o.current, false) : null,
       reference: c.reference === undefined ? null : passRate([await score(c, c.reference, o.judge)]),
       // With no target, an agent with no instructions is not a broken version of anything.
-      broken: { removed: o.current ? await rate(none) : null, cut: await rate(cut), lazy: passRate([await score(c, LAZY_ANSWER, o.judge)]) },
+      broken: { removed: o.current ? await rate(none, true) : null, cut: cut ? await rate(cut, true) : null, lazy: passRate([await score(c, LAZY_ANSWER, o.judge)], true) },
     };
+    lostRuns += lost;
     const verdict = verdictFor(d, o.current !== undefined);
     if (verdict.note && currentFailure) verdict.note += ` (${currentFailure.slice(0, 300)})`;
-    return { ...d, ...verdict };
+    return { ...d, lost, ...verdict };
   });
+  if (tries > 0 && lostRuns === tries) throw new SkippedError(`every run of the runner was lost: ${lostReason}`);
+  return results;
 }

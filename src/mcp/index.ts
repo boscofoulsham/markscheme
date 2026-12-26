@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { Readable } from "node:stream";
 import { UsageError } from "../errors.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
+import { ignoredNote, trustedEnvironment } from "../agents/trusted.ts";
 import { loopTools } from "../loop/index.ts";
 import { HARNESS_VERSION } from "../version.ts";
 import { serve } from "./server.ts";
@@ -17,10 +18,14 @@ export { serve } from "./server.ts";
 export { createVerifyTools } from "./verify-tools.ts";
 
 const HELP = `Usage: markscheme mcp [--repo <dir>] [--checker <spec>] [--model <m>] [--effort <e>] [--timeout <seconds>]
+                      [--home <dir>]
 
 A Model Context Protocol server on stdin and stdout with the tools verify_done, verify_result, verify_brief and
 verify_submit. An MCP client starts it; it is not meant to be typed at. The options are for the person who sets
-up the client: the agent calling the tools cannot choose its own checker.
+up the client: the agent calling the tools cannot choose its own checker. "markscheme setup" writes them.
+
+The app that starts the server can pass on variables that a repository set, so those that choose a checker are ignored
+here. Settings come from config.yml in --home, which is ~/.markscheme of your account unless you say otherwise.
 `;
 
 export async function loadVerifyDeps(): Promise<VerifyDeps> {
@@ -40,6 +45,7 @@ export async function loadVerifyDeps(): Promise<VerifyDeps> {
     settleFindings: settle.settleFindings,
     openRunStore: runstate.openRunStore,
     postVerdict: runstate.postVerdict,
+    finalStatus: runstate.finalStatus,
     labOf: agents.labOf,
     detectHostLab: agents.detectHostLab,
   };
@@ -98,6 +104,7 @@ export const cmdMcp: CommandHandler = async (args, io) => {
       model: { type: "string" },
       effort: { type: "string" },
       timeout: { type: "string" },
+      home: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -107,13 +114,18 @@ export const cmdMcp: CommandHandler = async (args, io) => {
   }
   const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
   if (seconds !== undefined && !(seconds > 0 && seconds <= 86_400)) throw new UsageError("--timeout must be a number of seconds");
+  const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}) });
+  const note = ignoredNote(ignored);
+  if (note) io.stderr(`markscheme mcp: ${note}\n`);
   const options: VerifyToolOptions = {
+    refuseFake: true,
+    ...(note ? { warnings: [note] } : {}),
     ...(values.repo ? { repo: values.repo } : {}),
     ...(values.checker ? { checker: values.checker } : {}),
     ...(values.model ? { model: values.model } : {}),
     ...(values.effort ? { effort: values.effort } : {}),
     ...(seconds ? { timeoutMs: seconds * 1000 } : {}),
   };
-  await runServer(io, toolTable(await loadVerifyDeps(), options));
+  await runServer({ ...io, env }, toolTable(await loadVerifyDeps(), options));
   return 0;
 };

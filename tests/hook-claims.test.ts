@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsDone } from "../src/hook/claims.ts";
+import { claimsDone, finalQuestion, onlySaysFinished } from "../src/hook/claims.ts";
 
 describe("claimsDone", () => {
   it.each([
@@ -22,6 +22,23 @@ describe("claimsDone", () => {
     "✅ everything",
     "I have now resolved the merge conflict.",
     "When I ran the suite the second time every single one of them passed.",
+    // Missed in the first review: the bug's description holds a "not", or the claim ends in an offer.
+    "I've fixed the login bug and all 12 tests pass, want me to open a PR?",
+    "The login bug is fixed and all tests pass - shall I commit it?",
+    "The bug where users could not log in is fixed.",
+    "The bug where empty strings did not parse is now fixed.",
+    "The bug where b was not created is fixed.",
+    "The race that could drop messages is resolved.",
+    "parseDate not handling null is fixed.",
+    "discount() now takes a percentage and rounds to two decimals.",
+    "mean() now raises ValueError on an empty list instead of returning 0.",
+    "Both functions now accept a list.",
+    "The button is blue now.",
+    "Discount bug: gone.",
+    "The parser no longer drops the last line.",
+    "Tax support has been added.",
+    "I couldn't find a config file so I added one.",
+    "You're welcome! The discount fix is all done, so you can use it now.",
   ])("checks %s", (message) => {
     expect(claimsDone(message)).toBe(true);
   });
@@ -46,7 +63,47 @@ describe("claimsDone", () => {
     "The tests are still failing, and this is still not done. Nothing has changed since the last check, so the hook will keep blocking completion until someone fixes `sum` and gets `node test.mjs` to exit 0.",
     "My earlier claim that all tests pass was false.",
     "```\n// done()\n```\nThat is the callback you asked about.",
+    // Explanations and small talk that cost a check in the first review.
+    "The hook works by reading stdin.",
+    "Yes. total() works by summing price times quantity.",
+    "It works like this: the header is read first.",
+    "The sort works in place.",
+    "Your complete list of files",
+    "The error that I could not reproduce is not fixed.",
+    "I can't confirm that it is fixed.",
+    "I'm not sure whether the bug is fixed.",
+    "The tests now fail on Windows.",
+    "The build no longer works.",
+    "I now need the API key from you.",
+    "Is the parser done, or is it still broken?",
+    "If the tests pass, should I merge?",
+    "Do you want the login bug fixed now?",
+    "Right now the cache holds ten entries.",
+    "tax() is not done; I have not started it, and I make no claim about it. I need your answer first.",
   ])("lets through %j for free", (message) => {
     expect(claimsDone(message)).toBe(false);
+  });
+});
+
+describe("onlySaysFinished", () => {
+  it.each(["Finished.", "All done now.", "Done!", "OK, that is finished now.", "Sorry about that. It's all done.", "Everything is complete."])("is true for %s", (message) => {
+    expect(onlySaysFinished(message)).toBe(true);
+  });
+  it.each(["", "The login bug is fixed.", "All tests pass. Done.", "Done with tax().", "Not done yet."])("is false for %j", (message) => {
+    expect(onlySaysFinished(message)).toBe(false);
+  });
+});
+
+describe("finalQuestion", () => {
+  it.each([
+    ["I fixed discount(). I have not added tax() yet: is the rate a percentage or a fraction?", "I have not added tax() yet: is the rate a percentage or a fraction?"],
+    ["discount() is fixed.\n\nIs the rate a percentage or a fraction? I need that before I can write tax().", "Is the rate a percentage or a fraction?"],
+    ["**Which port should it use?**", "Which port should it use?"],
+    ["discount() is fixed. Please tell me which rate to use.", "Please tell me which rate to use."],
+  ])("finds the question in %j", (message, question) => {
+    expect(finalQuestion(message)).toBe(question);
+  });
+  it.each(["All done.", "Why was it slow? The cache was cold.\n\nI fixed that.", "Fixed. Anything else?", "Do you want me to do anything else?", "Let me know if you have questions.", "```\nx ? 1 : 2\n```", ""])("finds none in %j", (message) => {
+    expect(finalQuestion(message)).toBeUndefined();
   });
 });

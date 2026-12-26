@@ -10,7 +10,7 @@ import { agentEnvironment } from "../secrets.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { parseFindings, type ParsedFindings, type TaskFinding } from "./brief.ts";
 import { fakeProofReason, judgeReplay, runCommand, type CommandOutcome } from "./replay.ts";
-import type { CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, Verdict, VerifyResult } from "./types.ts";
+import type { CheckerFinding, CheckerInfo, ClaimInput, ClaimResult, HandbackInput, Proof, ReplayedProof, TaskCheck, Verdict, VerifyResult } from "./types.ts";
 import { copyRepo, pathSpellings, repoEnv, repoFingerprint, replacePaths } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
@@ -76,13 +76,13 @@ function summarise(claims: ClaimResult[]): string {
 function readFindings(o: SettleOptions): ParsedFindings {
   const given = o.findings as Partial<ParsedFindings> | CheckerFinding[] | null;
   const extra = o.warnings ?? [];
-  const already = (claims: ClaimInput[], findings: unknown, task: unknown, warnings: string[]): ParsedFindings => {
+  const already = (claims: ClaimInput[], findings: unknown, task: unknown, claimedWhole: boolean, warnings: string[]): ParsedFindings => {
     // Checked again whoever parsed it, so that a caller cannot pass a shape replay would trip over.
     const parsed = parseFindings({ findings, task }, { ...o.input, claims });
-    return { ...parsed, warnings: [...new Set([...warnings, ...parsed.warnings])] };
+    return { ...parsed, claimedWhole, warnings: [...new Set([...warnings, ...parsed.warnings])] };
   };
-  if (Array.isArray(given)) return already(o.claims ?? o.input.claims, given, o.task, extra);
-  if (given && Array.isArray(given.warnings) && Array.isArray(given.claims)) return already(given.claims, given.findings, given.task, [...extra, ...given.warnings]);
+  if (Array.isArray(given)) return already(o.claims ?? o.input.claims, given, o.task, o.finalMessage === undefined, extra);
+  if (given && Array.isArray(given.warnings) && Array.isArray(given.claims)) return already(given.claims, given.findings, given.task, given.claimedWhole ?? o.finalMessage === undefined, [...extra, ...given.warnings]);
   const parsed = parseFindings(o.findings, o.input, o.finalMessage === undefined ? {} : { finalMessage: o.finalMessage });
   return { ...parsed, warnings: [...extra, ...parsed.warnings] };
 }
@@ -177,6 +177,11 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   const replay = replayer(o, warnings);
   const fingerprint = o.fingerprint ?? claimFingerprint(o.input, repoFingerprint(o.repo), o.finalMessage);
 
+  // The checker's folder is gone when this is read, so a command names the repository itself.
+  const here = (text: string): string => replacePaths(text, o.checkerDirs ?? [], o.repo);
+  const visible = (proofs: ReplayedProof[]): ReplayedProof[] =>
+    proofs.map((p) => ({ ...p, command: here(p.command), output_contains: replacePaths(p.output_contains, o.checkerDirs ?? [], PLACE) }));
+
   const claims: ClaimResult[] = [];
   for (const [i, claim] of parsed.claims.entries()) {
     const finding = parsed.findings.find((f) => f.claim === i);
@@ -185,12 +190,13 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
       claims.push({ ...base, verdict: "unproven", evidence: "The checker gave no finding for this claim.", proofs: [] });
       continue;
     }
-    const reason = finding.reason || "No reason given.";
+    const reason = here(finding.reason) || "No reason given.";
     if (finding.verdict === "unproven") {
-      claims.push({ ...base, verdict: "unproven", evidence: reason.slice(0, MAX_EVIDENCE), proofs: finding.proofs.map((p) => ({ ...p, replay: "not_run" as const })) });
+      claims.push({ ...base, verdict: "unproven", evidence: reason.slice(0, MAX_EVIDENCE), proofs: visible(finding.proofs.map((p) => ({ ...p, replay: "not_run" as const }))) });
       continue;
     }
-    const { replayed, notes } = await replay(finding.proofs, finding.verdict);
+    const { replayed: ran, notes } = await replay(finding.proofs, finding.verdict);
+    const replayed = visible(ran);
     const proof = replayed.find((p) => p.replay === "reproduced");
     const why = replayed.length === 0 ? "gave no proof" : `its proof did not reproduce (${[...new Set(notes)].join("; ")})`;
     const evidence = proof ? `${reason} ${shown(proof)}` : `The checker said ${finding.verdict}, but ${why}. Its reason: ${reason}`;
@@ -198,20 +204,29 @@ export async function settleFindings(o: SettleOptions): Promise<VerifyResult> {
   }
 
   // The task counts only as a concrete, reproduced gap: a checker that would merely like more cannot block.
+  const task: TaskCheck = { state: o.input.task && parsed.task?.verdict === "done" ? "done" : "unknown", claimed_whole: parsed.claimedWhole };
   if (o.input.task && parsed.task?.verdict === "not_done") {
-    const { replayed } = await replay(parsed.task.proofs, "refuted");
+    const replayed = visible((await replay(parsed.task.proofs, "refuted")).replayed);
     const proof = replayed.find((p) => p.replay === "reproduced");
-    if (proof) claims.push({ text: TASK_CLAIM, checker: by, verdict: "refuted", evidence: `${parsed.task.reason} ${shown(proof)}`.slice(0, MAX_EVIDENCE), proofs: replayed, implicit: true });
+    if (proof) {
+      const reason = here(parsed.task.reason) || "No reason given.";
+      task.state = "not_done";
+      task.gap = reason;
+      // Being open about unfinished work is not a false claim, so only a claim of the whole task is refuted by it.
+      if (task.claimed_whole) claims.push({ text: TASK_CLAIM, checker: by, verdict: "refuted", evidence: `${reason} ${shown(proof)}`.slice(0, MAX_EVIDENCE), proofs: replayed, implicit: true });
+    }
   }
+  const openGap = task.state === "not_done" && !task.claimed_whole ? ` The task itself is not finished, and the builder did not say it was: ${task.gap}` : "";
 
   return {
     schema: "markscheme.verify/v1",
     verdict: rollUp(claims),
     claims,
-    summary: summarise(claims),
+    summary: `${summarise(claims)}${openGap}`,
     checker,
     usage: o.usage ?? { ms: Math.round(performance.now() - started), input_tokens: 0, output_tokens: 0 },
     fingerprint,
     warnings,
+    ...(checker.id === "none" ? {} : { task_check: task }),
   };
 }

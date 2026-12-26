@@ -7,6 +7,9 @@
 // its shell, so nothing of the repo is loaded. (A system settings file would not do for the restrictions: gemini
 // ignores one unless it is owned by root in folders nobody else can write.)
 //
+// Gemini documents that its file tools work only in the workspace, which here is the private folder and, for "read", the
+// repo; that is gemini's own check, and what it does with symbolic links has not been tried.
+//
 // Limits: not run live in this project, as no sign-in was available. It has been run against a local stand-in for
 // the API. "read" has no shell, so the repo is added with --include-directories and gemini then reads the repo's
 // GEMINI.md as instructions. "run" needs approval mode yolo, which also allows edits, so cwd must be disposable.
@@ -17,13 +20,13 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseAnswer, schemaInstruction } from "./answer.ts";
-import { failure, notInstalled, refusal, rememberReady, spawnCall, withCall, type Call, type Env } from "./common.ts";
-import { allowsApiKeys, childEnvironment } from "./env.ts";
-import { findBinary } from "./process.ts";
+import { failure, refusal, rememberReady, spawnCall, withCall, type Call, type Env } from "./common.ts";
+import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
+import { labProgram } from "./program.ts";
 import { repairPrompt } from "./repair.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn, ToolLevel } from "./types.ts";
+import { GEMINI_BIN_VARIABLE } from "./variables.ts";
 
-export const GEMINI_BIN_VARIABLE = "MARKSCHEME_GEMINI_BIN";
 const NAME = "gemini CLI";
 /** A name nothing has: an empty list could be read as "no restriction". */
 const NONE = "markscheme-none";
@@ -67,6 +70,23 @@ function googleLines(text: string): string {
   return text.split("\n").filter((line) => /^\s*(?:export\s+)?(?:GOOGLE|GEMINI)_[A-Z0-9_]*\s*=/.test(line)).map((line) => `${line}\n`).join("");
 }
 
+/** The Google lines of the .env file gemini would find in the user's home. */
+async function ownEnvFile(env: Env): Promise<string> {
+  const home = env.GEMINI_CLI_HOME || env.HOME || homedir();
+  const own = [join(home, ".gemini", ".env"), join(home, ".env")].find((path) => existsSync(path));
+  return googleLines(own ? await readFile(own, "utf8").catch(() => "") : "");
+}
+
+/** The setting that would send a check to a gateway or bill a key even with a Google sign-in, if there is one. */
+async function billedBy(env: Env): Promise<string | undefined> {
+  const file = await ownEnvFile(env);
+  const valueOf = (name: string): string | undefined =>
+    env[name] ?? new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*(.*?)\\s*$`, "m").exec(file)?.[1]?.replace(/^(['"])(.*)\1$/, "$2");
+  const gateway = ["GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "CODE_ASSIST_ENDPOINT"].find((name) => isGateway(valueOf(name), ["googleapis.com"]));
+  if (gateway) return gateway;
+  return /(?:^|,)\s*(?:x-goog-api-key|authorization)\s*:/i.test(valueOf("GEMINI_CLI_CUSTOM_HEADERS") ?? "") ? "GEMINI_CLI_CUSTOM_HEADERS" : undefined;
+}
+
 /**
  * The private folder gemini runs in. gemini loads the first .env file it finds walking up from there, so one is put
  * in place: the Google lines of the user's own (which gemini would otherwise have reached), or an empty file.
@@ -74,10 +94,7 @@ function googleLines(text: string): string {
 async function privateWorkspace(folder: string, env: Env): Promise<string> {
   const workspace = join(folder, "workspace");
   await mkdir(join(workspace, ".gemini"), { recursive: true, mode: 0o700 });
-  const home = env.GEMINI_CLI_HOME || env.HOME || homedir();
-  const own = [join(home, ".gemini", ".env"), join(home, ".env")].find((path) => existsSync(path));
-  const variables = own ? await readFile(own, "utf8").catch(() => "") : "";
-  await writeFile(join(workspace, ".gemini", ".env"), googleLines(variables), { mode: 0o600 });
+  await writeFile(join(workspace, ".gemini", ".env"), await ownEnvFile(env), { mode: 0o600 });
   await writeFile(join(workspace, ".gemini", "settings.json"), JSON.stringify(FOLDER_SETTINGS), { mode: 0o600 });
   return workspace;
 }
@@ -120,6 +137,8 @@ function authTypeFromEnvironment(env: Env): string | undefined {
 
 /** Reads gemini's own settings and credential files, so nothing is spent finding out. */
 async function geminiSignIn(env: Env): Promise<SignIn> {
+  const billed = allowsApiKeys(env) ? undefined : await billedBy(env);
+  if (billed) return { state: "not_signed_in", reason: `${NAME} is set by ${billed} to use an account billed by use, not a subscription; ${HOW_TO_ALLOW}` };
   const folder = join(env.GEMINI_CLI_HOME || env.HOME || homedir(), ".gemini");
   const settings = await readSettings(join(folder, "settings.json"));
   if (!settings) return { state: "unknown", reason: `${NAME} settings.json could not be read` };
@@ -134,7 +153,7 @@ async function geminiSignIn(env: Env): Promise<SignIn> {
     return signedOut(`${NAME} is not signed in; run "gemini" once and choose Sign in with Google`);
   }
   if (type === "cloud-shell") return { state: "unknown", reason: `${NAME} uses Cloud Shell sign-in, which cannot be checked` };
-  if (!allowsApiKeys(env)) return signedOut(`${NAME} is set to use an API key or cloud project, not a subscription; MARKSCHEME_ALLOW_API_KEYS=1 allows it`);
+  if (!allowsApiKeys(env)) return signedOut(`${NAME} is set to use an API key or cloud project, not a subscription; ${HOW_TO_ALLOW}`);
   if (type === "gemini-api-key" && env.GEMINI_API_KEY) return { state: "ready" };
   return { state: "unknown", reason: `${NAME} uses ${type.slice(0, 40)}, which cannot be checked without a call` };
 }
@@ -212,12 +231,12 @@ function addUsage(a: AgentUsage | undefined, b: AgentUsage | undefined): AgentUs
   };
 }
 
-export function createGeminiAdapter(env: Env): AgentAdapter {
-  const binName = env[GEMINI_BIN_VARIABLE]?.trim() || "gemini";
-  const signIn = rememberReady(async () => (findBinary(binName, env) ? geminiSignIn(env) : notInstalled(NAME)));
+export function createGeminiAdapter(env: Env, avoid: readonly string[] = []): AgentAdapter {
+  const program = labProgram(NAME, "gemini", GEMINI_BIN_VARIABLE, env, avoid);
+  const signIn = rememberReady(async () => (program.find() ? geminiSignIn(env) : program.missing()));
 
   async function run(req: AgentRequest): Promise<AgentResult> {
-    return withCall(NAME, binName, env, req, async (call, folder) => {
+    return withCall(NAME, program, env, req, async (call, folder) => {
       const refused = refusal(await signIn());
       if (refused) return refused;
       const notes = ["gemini CLI has not been run live by markscheme"];

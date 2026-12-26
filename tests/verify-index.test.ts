@@ -1,8 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentAdapter, AgentRequest, AgentResult, Lab } from "../src/agents/types.ts";
+import { pickCheckers } from "../src/agents/index.ts";
 import type { RunStore } from "../src/runstate/types.ts";
 import { cmdVerify, runDoneCheck, type DoneCheckOptions } from "../src/verify/index.ts";
 import type { HandbackInput, VerifyResult } from "../src/verify/types.ts";
@@ -78,6 +80,121 @@ describe("runDoneCheck", () => {
     writeFileSync(join(repo, "value.txt"), "41 \n");
     await runDoneCheck(input, options([adapter]));
     expect(adapter.requests).toHaveLength(2);
+  });
+
+  it("does not store an unproven verdict: the missing tool may be there next time", async () => {
+    const tool = join(base, "bin", "mytool");
+    const wants = fake([{ ...ok, json: { ...answer, findings: [{ claim: 0, verdict: "verified", reason: "ran it", proofs: [{ command: "mytool a", exit_code: 0, output_contains: "fine" }] }] } } as AgentResult]);
+    const opts = options([wants]);
+    opts.env = { ...opts.env, PATH: `${join(base, "bin")}:${process.env.PATH}` };
+    expect((await runDoneCheck(input, opts)).verdict).toBe("unproven");
+    mkdirSync(join(base, "bin"));
+    writeFileSync(tool, "#!/bin/sh\necho fine\n", { mode: 0o755 });
+    expect((await runDoneCheck(input, opts)).verdict).toBe("verified");
+  });
+
+  it("ignores an unproven verdict that an older version stored", async () => {
+    const adapter = fake([ok]);
+    await runDoneCheck(input, options([adapter]));
+    const file = join(base, "cache", readdirSync(join(base, "cache"))[0] as string);
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    stored.result.verdict = "unproven";
+    writeFileSync(file, JSON.stringify(stored));
+    expect((await runDoneCheck(input, options([adapter]))).verdict).toBe("verified");
+    expect(adapter.requests).toHaveLength(2);
+  });
+
+  it("checks again with fresh, and stores the new verdict", async () => {
+    const adapter = fake([ok, { ...ok, model: "m-2" } as AgentResult]);
+    await runDoneCheck(input, options([adapter]));
+    expect((await runDoneCheck(input, options([adapter], { fresh: true }))).checker.model).toBe("m-2");
+    expect((await runDoneCheck(input, options([adapter]))).checker.model).toBe("m-2");
+    expect(adapter.requests).toHaveLength(2);
+  });
+
+  it("says what a reused verdict did not compare", async () => {
+    const adapter = fake([ok]);
+    await runDoneCheck(input, options([adapter]));
+    const warning = (await runDoneCheck(input, options([adapter]))).warnings.join(" ");
+    expect(warning).toMatch(/reused.*node_modules.*virtual environments.*--fresh/);
+  });
+
+  it("asks the host for the builder's lab before the handback", async () => {
+    const labs: Array<Lab | undefined> = [];
+    const pick: DoneCheckOptions["pick"] = async ({ builderLab, adapters }) => {
+      labs.push(builderLab);
+      return { candidates: (adapters ?? []).map((adapter) => ({ adapter, independence: "other-lab" as const })), skipped: [] };
+    };
+    const claims = { ...input, builder: { lab: "openai" as const } };
+    const opts = (env: Record<string, string>) => options([fake([ok])], { pick, fresh: true, env: { PATH: process.env.PATH, HOME: base, ...env } });
+    await runDoneCheck(claims, opts({ CLAUDECODE: "1" }));
+    await runDoneCheck(claims, opts({}));
+    expect(labs).toEqual(["anthropic", "openai"]);
+  });
+
+  it("works out independence again for whoever a stored verdict is reused for", async () => {
+    const adapter = fake([ok], "anthropic");
+    const run = (builderLab: Lab) => runDoneCheck(input, options([adapter], { builderLab, pick: pickCheckers, spec: "fake" }));
+    expect((await run("openai")).checker.independence).toBe("other-lab");
+    const same = await run("anthropic");
+    expect(same.checker.independence).toBe("same-lab-fresh-session");
+    expect(same.warnings.filter((w) => w.includes("different lab"))).toHaveLength(1);
+    const other = await run("google");
+    expect(other.checker.independence).toBe("other-lab");
+    expect(other.warnings.join(" ")).not.toContain("different lab");
+    expect(adapter.requests).toHaveLength(1);
+  });
+
+  it("carries the task check through, stored verdicts included, and keeps secrets out of both", async () => {
+    const secret = ["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
+    writeFileSync(join(repo, ".env"), `STRIPE_KEY=${secret}\n`);
+    const leaky = { ...ok, json: { ...answer, findings: [{ claim: 0, verdict: "verified", reason: `saw ${secret}`, proofs: [{ command: "cat value.txt .env", exit_code: 0, output_contains: "41" }] }] } } as AgentResult;
+    const first = await runDoneCheck(input, options([fake([leaky])]));
+    expect(first.verdict).toBe("verified");
+    const again = await runDoneCheck(input, options([fake([leaky])]));
+    expect(again.warnings.join(" ")).toContain("reused");
+    expect(again.task_check).toEqual(first.task_check);
+    const file = readFileSync(join(base, "cache", readdirSync(join(base, "cache"))[0] as string), "utf8");
+    for (const text of [JSON.stringify(first), JSON.stringify(again), file]) expect(text).not.toContain(secret);
+    expect(file).toContain("STRIPE_KEY");
+  });
+
+  it("does not reuse for the usual checker a verdict from a program the caller chose", async () => {
+    const adapter = fake([ok]);
+    const opts = options([adapter]);
+    await runDoneCheck(input, { ...opts, env: { ...opts.env, MARKSCHEME_CLAUDE_BIN: "/tmp/mine" } });
+    await runDoneCheck(input, opts);
+    expect(adapter.requests).toHaveLength(2);
+  });
+
+  it("stops what a checker is doing, and waits for that, when the check is cancelled", async () => {
+    const stop = new AbortController();
+    let stopped = false;
+    const slow = fake([ok]);
+    slow.run = (req) => new Promise((done) => req.signal?.addEventListener("abort", () => setTimeout(() => {
+      stopped = existsSync(req.cwd); // its folder is still there while it finishes
+      done({ status: "error", reason: "cancelled", ms: 1 });
+    }, 200)));
+    setTimeout(() => stop.abort(), 300);
+    expect((await runDoneCheck(input, options([slow], { signal: stop.signal }))).verdict).toBe("skipped");
+    expect(stopped).toBe(true);
+  });
+
+  it.each(["SIGINT", "SIGTERM"] as const)("leaves no temporary folder behind on %s", async (signal) => {
+    const temp = join(base, "temp");
+    const script = `
+      import { runDoneCheck } from ${JSON.stringify(new URL("../src/verify/index.ts", import.meta.url).href)};
+      const adapter = { id: "fake", lab: "other", provenLive: false, signIn: async () => ({ state: "ready" }), run: () => { console.log("running"); return new Promise((r) => setTimeout(r, 60000)); } };
+      await runDoneCheck(${JSON.stringify(input)}, { repo: ${JSON.stringify(repo)}, env: process.env, adapters: [adapter], store: null, spec: "fake" });`;
+    for (const waitFor of ["copy", "start"]) {
+      mkdirSync(temp, { recursive: true });
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { PATH: process.env.PATH, HOME: base, TMPDIR: temp }, stdio: ["ignore", "pipe", "ignore"] });
+      if (waitFor === "copy") await new Promise((r) => child.stdout.once("data", r));
+      else while (readdirSync(temp).length === 0) await new Promise((r) => setTimeout(r, 1));
+      child.kill(signal);
+      await new Promise((r) => child.on("exit", r));
+      expect(readdirSync(temp), waitFor).toEqual([]);
+    }
   });
 
   it("tries the next checker once when one is skipped or errors", async () => {
@@ -168,6 +285,14 @@ describe("cmdVerify", () => {
     const code = await cmdVerify(["--handback", handbackFile({ claims: [] }), "--repo", "repo", "--json"], t.io);
     expect(code).toBe(1);
     expect(JSON.parse(t.out())).toMatchObject({ schema: "markscheme.verify/v1", verdict: "unproven" });
+  });
+
+  it("takes --fresh", async () => {
+    const t = io();
+    expect(await cmdVerify(["--handback", handbackFile(input), "--repo", "repo", "--checker", "none", "--fresh"], t.io)).toBe(3);
+    const help = io();
+    await cmdVerify(["--help"], help.io);
+    expect(help.out()).toContain("--fresh");
   });
 
   it("does not start a checker from inside a checker", async () => {

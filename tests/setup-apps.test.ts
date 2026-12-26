@@ -22,9 +22,13 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 function setup(...args: string[]) {
+  return setupWith({}, ...args);
+}
+
+function setupWith(extra: Record<string, string>, ...args: string[]) {
   let out = "";
   let err = "";
-  const code = runSetup(args, { stdout: (t) => (out += t), stderr: (t) => (err += t), env: { HOME: home }, cwd: repo }, launcher);
+  const code = runSetup(args, { stdout: (t) => (out += t), stderr: (t) => (err += t), env: { HOME: home, ...extra }, cwd: repo }, launcher);
   return { code, out, err };
 }
 
@@ -63,6 +67,40 @@ describe("setup", () => {
     const command: string = read(join(repo, ".claude", "settings.local.json")).hooks.Stop[0].hooks[0].command;
     const words = execFileSync("sh", ["-c", `printf '%s\\n' ${command}`], { encoding: "utf8" }).split("\n");
     expect(words.slice(0, 3)).toEqual([launcher.node, launcher.cli, "hook"]);
+  });
+
+  it("pins the home and checker the user had set, or passes as flags, in the hook and the server alike", () => {
+    const words = (command: string) => execFileSync("sh", ["-c", `printf '%s\\n' ${command}`], { encoding: "utf8" }).trim().split("\n");
+    const pinned = ["--home", join(root, "my home"), "--checker", "codex:gpt-x"];
+    setupWith({ MARKSCHEME_HOME: join(root, "my home"), MARKSCHEME_CHECKER: "codex:gpt-x" }, "claude", "--write");
+    const command = () => read(join(home, ".claude", "settings.json")).hooks.Stop[0].hooks[0].command;
+    expect(words(command()).slice(2)).toEqual(["hook", "stop", "--app", "claude", ...pinned]);
+    expect(read(join(home, ".claude.json")).mcpServers.markscheme.args).toEqual([launcher.cli, "mcp", ...pinned]);
+    // A flag outranks the variable, and a relative home becomes a full path. The old entry is replaced.
+    setupWith({ MARKSCHEME_CHECKER: "codex" }, "claude", "--write", "--checker", "claude", "--home", "here");
+    expect(words(command()).slice(6)).toEqual(["--home", join(repo, "here"), "--checker", "claude"]);
+    expect(read(join(home, ".claude", "settings.json")).hooks.Stop).toHaveLength(1);
+    setupWith({ MARKSCHEME_CHECKER: "codex" }, "codex", "--write");
+    const toml = readFileSync(join(home, ".codex", "config.toml"), "utf8");
+    expect(toml).toContain(`"mcp", "--checker", "codex"]`);
+    // Only what cannot change a verdict is passed on from the environment.
+    expect(toml).toContain('env_vars = ["MARKSCHEME_RUNS_URL", "MARKSCHEME_RUNS_TOKEN"]');
+    setupWith({ MARKSCHEME_CHECKER: "codex" }, "gemini", "--write");
+    expect(read(join(home, ".gemini", "settings.json")).mcpServers.markscheme.args).toEqual([launcher.cli, "mcp", "--checker", "codex"]);
+  });
+
+  it("says which other variables the hook will not see, and refuses a checker it could not use", () => {
+    const { out } = setupWith({ MARKSCHEME_ALLOW_API_KEYS: "1", MARKSCHEME_CLAUDE_BIN: "/x/claude" }, "claude");
+    expect(out).toMatch(/MARKSCHEME_ALLOW_API_KEYS, MARKSCHEME_CLAUDE_BIN.*config\.yml/);
+    expect(setup("claude").out).not.toContain("MARKSCHEME_CLAUDE_BIN");
+    for (const bad of ["fake", "gtp", "codex:"]) expect(() => setup("claude", "--checker", bad), bad).toThrow(UsageError);
+  });
+
+  it("does not leave an old Codex server entry in place in silence when it lacks what was asked for", () => {
+    setup("codex", "--write");
+    const { code, err } = setup("codex", "--write", "--checker", "claude");
+    expect(code).toBe(1);
+    expect(err).toContain("--checker");
   });
 
   it("writes Codex hooks and appends the MCP table once", () => {

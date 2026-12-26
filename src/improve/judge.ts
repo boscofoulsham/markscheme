@@ -44,8 +44,11 @@ export interface CasePreference {
 }
 
 export type JudgeResult =
-  | { status: "ok"; judge: string; wins: number; losses: number; ties: number; p: number; prefers: "candidate" | "current" | "neither"; cases: CasePreference[] }
-  | { status: "skipped"; reason: string };
+  | { status: "ok"; judge: string; wins: number; losses: number; ties: number; lost: number; p: number; prefers: "candidate" | "current" | "neither"; cases: CasePreference[] }
+  | { status: "skipped"; reason: string; lost?: number };
+
+/** Past this share of comparisons lost, after one retry each, there is no verdict. */
+export const MAX_LOST_SHARE = 0.1;
 
 function judgePrompt(c: JudgedCase, a: string, b: string): string {
   return [
@@ -65,40 +68,68 @@ export async function blindJudge(cases: readonly JudgedCase[], judges: readonly 
   let next = 0;
   let used = "";
   let stopped: string | undefined;
+  let comparisons = 0;
+  let lost = 0;
+  let lostReason = "";
+  /** The judge's answer, or undefined when the comparison is lost: it failed, and failed again. */
+  const compare = async (prompt: string): Promise<{ winner: string; reason: string } | undefined> => {
+    for (let failures = 0; failures < 2 && !stopped; ) {
+      const judge = judges[next];
+      if (!judge) return undefined;
+      const result = await ask(judge, { prompt, tools: "none", schema: SCHEMA, timeoutMs });
+      if (result.status === "ok") {
+        used = agentName(judge);
+        return result.json as { winner: string; reason: string };
+      }
+      if (result.status === "error") {
+        failures++;
+        lostReason = result.reason;
+      } else {
+        if (judges[next] === judge) next++;
+        if (!judges[next]) stopped = `the judge could not run: ${result.reason}`;
+      }
+    }
+    return undefined;
+  };
   const results = await mapLimit(cases, 3, async (c, i): Promise<CasePreference> => {
     let score = 0;
+    let unsure = false;
     const reasons: string[] = [];
     for (let r = 0; r < c.current.length && !stopped; r++) {
       const current = c.current[r];
       const candidate = c.candidate[r];
-      if (current === undefined || candidate === undefined || current.trim() === candidate.trim()) continue;
-      const swapped = firstSwapped[i]! !== (r % 2 === 1);
-      const prompt = swapped ? judgePrompt(c, candidate, current) : judgePrompt(c, current, candidate);
-      let answer: { winner: string; reason: string } | undefined;
-      while (!answer && !stopped) {
-        const judge = judges[next];
-        if (!judge) break;
-        const result = await ask(judge, { prompt, tools: "none", schema: SCHEMA, timeoutMs });
-        if (result.status === "ok") {
-          answer = result.json as { winner: string; reason: string };
-          used = agentName(judge);
-        } else if (result.status === "skipped") {
-          if (judges[next] === judge) next++;
-          if (!judges[next]) stopped = `the judge could not run: ${result.reason}`;
-        } else stopped = `the judge failed: ${result.reason}`;
+      if (candidate === undefined) {
+        score--;
+        reasons.push("current preferred: the candidate gave no answer");
+        continue;
       }
-      if (!answer || answer.winner === "tie") continue;
+      if (current === undefined) {
+        unsure = true;
+        continue;
+      }
+      if (current.trim() === candidate.trim()) continue;
+      const swapped = firstSwapped[i]! !== (r % 2 === 1);
+      comparisons++;
+      const answer = await compare(swapped ? judgePrompt(c, candidate, current) : judgePrompt(c, current, candidate));
+      if (!answer) {
+        lost++;
+        unsure = true;
+        continue;
+      }
+      if (answer.winner === "tie") continue;
       const forCandidate = (answer.winner === "A") === swapped;
       score += forCandidate ? 1 : -1;
       // The reason names letters, so say which letter the preferred version had.
       reasons.push(`${forCandidate ? "candidate" : "current"} preferred (it was answer ${answer.winner}): ${answer.reason.slice(0, 300)}`);
     }
-    return { id: c.id, preference: score > 0 ? "candidate" : score < 0 ? "current" : "tie", reasons };
+    // A case with a lost comparison never counts for the candidate: the one not seen might have gone the other way.
+    return { id: c.id, preference: score > 0 && !unsure ? "candidate" : score < 0 ? "current" : "tie", reasons };
   });
-  if (stopped) return { status: "skipped", reason: stopped };
+  if (stopped) return { status: "skipped", reason: stopped, lost };
+  if (lost > comparisons * MAX_LOST_SHARE) return { status: "skipped", reason: `the judge lost ${lost} of ${comparisons} comparisons, after one retry each: ${lostReason}`, lost };
   const wins = results.filter((r) => r.preference === "candidate").length;
   const losses = results.filter((r) => r.preference === "current").length;
   const p = mcnemar(wins, losses).pValue;
   const prefers = wins > losses ? "candidate" : losses > wins ? "current" : "neither";
-  return { status: "ok", judge: used || "none needed", wins, losses, ties: results.length - wins - losses, p, prefers, cases: results };
+  return { status: "ok", judge: used || "none needed", wins, losses, ties: results.length - wins - losses, lost, p, prefers, cases: results };
 }

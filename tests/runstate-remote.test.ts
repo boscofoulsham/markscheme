@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { openRunStore, postVerdict } from "../src/runstate/index.ts";
+import { finalStatus, openRunStore, postVerdict } from "../src/runstate/index.ts";
 import { startFakeCommonplace, type FakeCommonplace, type FakeOptions } from "./fixtures/runstate/fake-commonplace.ts";
 import { result } from "./runstate-result.ts";
 import type { HandbackInput } from "../src/verify/types.ts";
@@ -105,6 +105,19 @@ describe("commonplace run store", () => {
       const posted = await postVerdict(store, undefined, result("verified"), input);
       expect(posted.warnings.join()).toMatch(/not posted/);
     }
+  });
+});
+
+describe("finalStatus", () => {
+  it("calls a run done only when the claims are true and the task is done", () => {
+    const status = (verdict: "verified" | "refuted" | "skipped", state?: "done" | "not_done" | "unknown", task = "t") =>
+      finalStatus({ ...input, task }, { ...result(verdict), ...(state ? { task_check: { state, claimed_whole: false, ...(state === "not_done" ? { gap: "no tax()" } : {}) } } : {}) });
+    expect(status("verified", "done")).toEqual({ status: "done" });
+    expect(status("verified", "not_done")).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining("no tax()") } });
+    expect(status("verified", "unknown").status).toBe("needs_you");
+    expect(status("verified", "unknown", "").status).toBe("done"); // no task was given, so the claims are all there is
+    expect(status("refuted").status).toBe("failed");
+    expect(status("skipped").status).toBe("needs_you");
   });
 });
 

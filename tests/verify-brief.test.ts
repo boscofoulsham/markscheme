@@ -49,6 +49,36 @@ describe("buildBrief", () => {
   });
 });
 
+describe("the whole task", () => {
+  const taskSchema = (schema: object) => (schema as { properties: { task: { properties: object } } }).properties.task.properties;
+
+  it("asks whether the builder claimed the whole task, only when there is a final message to read", () => {
+    const withMessage = buildBrief(input, { finalMessage: "I fixed one of the two." });
+    expect(taskSchema(withMessage.schema)).toHaveProperty("claimed_whole");
+    expect(withMessage.prompt).toContain('"claimed_whole"');
+    const plain = buildBrief(input);
+    expect(taskSchema(plain.schema)).not.toHaveProperty("claimed_whole");
+    expect(plain.prompt).not.toContain("claimed_whole");
+  });
+
+  it("reads the answer, and takes a missing one as not claimed", () => {
+    const task = { verdict: "not_done", reason: "r", proofs: [] };
+    const read = (extra: object, finalMessage?: string) => parseFindings({ claims: [], findings: [], task: { ...task, ...extra } }, input, finalMessage === undefined ? {} : { finalMessage }).claimedWhole;
+    expect(read({ claimed_whole: true }, "m")).toBe(true);
+    expect(read({ claimed_whole: false }, "m")).toBe(false);
+    expect(read({}, "m")).toBe(false);
+    // A plain handback is itself a report that the task is done.
+    expect(read({})).toBe(true);
+    expect(read({ claimed_whole: false })).toBe(true);
+  });
+
+  it("tells the checker to leave out statements about markscheme's own check", () => {
+    const { prompt } = buildBrief(input, { finalMessage: "verify_done verified all six claims." });
+    expect(prompt).toContain("verify_done");
+    expect(prompt).toMatch(/Leave out statements about an independent check/);
+  });
+});
+
 describe("parseFindings", () => {
   it("reads findings and the task answer, from an object or from fenced text", () => {
     const answer = { findings: [finding(0), finding(1, "refuted")], task: { verdict: "done", reason: "ok", proofs: [] } };

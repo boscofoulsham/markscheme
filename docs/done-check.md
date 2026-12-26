@@ -2,9 +2,11 @@
 
 `markscheme verify` takes an agent's handback: what it was asked, and what it says is now true. A second agent, the checker, tries to prove or refute each claim by running things. markscheme then runs the checker's proofs itself.
 
-It needs no API key. It uses a Claude Code, Codex or Gemini CLI that you have signed in to, and each check spends some of that subscription's usage. The design is in [V3.md](V3.md). The quick start is in the [README](../README.md#the-done-check-agents-say-done-when-it-isnt).
+It needs no API key. It uses a Claude Code, Codex, Antigravity or Gemini CLI that you have signed in to, and each check spends some of that subscription's usage. The design is in [V3.md](V3.md). The quick start is in the [README](../README.md#the-done-check-agents-say-done-when-it-isnt).
 
-**Run live so far: Claude only.** Codex and Gemini are **not run live**: see [Going live with Codex or Gemini](#going-live-with-codex-or-gemini).
+**Run live so far: Claude only.** Codex, Antigravity and Gemini are **not run live**: see [Going live with Codex or Gemini](#going-live-with-codex-or-gemini).
+
+**Which Google app?** A personal Google plan (free, AI Pro or Ultra) means Antigravity CLI (`agy`). Gemini CLI means an enterprise licence (Gemini Code Assist Standard or Enterprise): Google [stopped serving personal accounts there](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) on 18 June 2026.
 
 ## Benchmark on seeded lies
 
@@ -52,9 +54,9 @@ A verdict is stored under `~/.markscheme/verdicts`. The same claims on the same 
 ## The command
 
 ```text
-markscheme verify --handback <file.json | -> [--repo <dir>] [--checker auto|claude|codex|gemini|generic|none]
+markscheme verify --handback <file.json | -> [--repo <dir>] [--checker auto|claude|codex|gemini|antigravity|generic|none]
                   [--model <m>] [--effort <e>] [--builder-lab anthropic|openai|google|other] [--run-id <id>]
-                  [--timeout <seconds>] [--json]
+                  [--timeout <seconds>] [--fresh] [--json]
 ```
 
 From a clone, `markscheme` is `node src/cli.ts`. The whole check, checker and replays together, has 10 minutes by default. One proof command has 2 minutes.
@@ -74,21 +76,33 @@ One line fixes it, in `~/.markscheme/config.yml`:
 checker: claude:claude-haiku-5-5
 ```
 
-The order is `--checker`, then `MARKSCHEME_CHECKER`, then `checker:` in that file, then `auto`. The part after the colon is the model. Files in the repository never choose the checker, because the agent being checked can edit them.
+On the command line the order is `--checker`, then `MARKSCHEME_CHECKER`, then `checker:` in that file, then `auto`. The part after the colon is the model. Files in the repository never choose the checker, because the agent being checked can edit them.
 
 With no model named, the CLI's own default model is used, which may be a large one.
 
+A program inside the repository is never run as the checker, even when it comes first on `PATH`.
+
 ## Settings
+
+The stop hook and the MCP server ignore the variables that can change a verdict, and say so when one is set, because a repository can set variables for them. They read `~/.markscheme/config.yml` in your account's home, and the `--home` and `--checker` flags that `setup` writes. In the file:
+
+```yaml
+allow_api_keys: true            # the same as MARKSCHEME_ALLOW_API_KEYS=1
+programs:                       # full paths of CLIs that are not on PATH
+  claude: /opt/claude/bin/claude
+```
+
+On the command line, the variables outrank the file.
 
 | Variable | What it does |
 |---|---|
 | `MARKSCHEME_CHECKER` | The checker, as `codex` or `codex:gpt-6.3-astra`. `none` switches checking off |
-| `MARKSCHEME_ALLOW_API_KEYS` | `1` keeps API keys in the checker's environment, and accepts a sign-in billed by use. By default they are removed |
+| `MARKSCHEME_ALLOW_API_KEYS` | `1` keeps API keys in the checker's environment, and accepts a sign-in or gateway billed by use, such as `ANTHROPIC_AUTH_TOKEN` or an `ANTHROPIC_BASE_URL` that is not Anthropic's. By default keys are removed and gateways are refused |
 | `MARKSCHEME_HOME` | Where config, verdicts, hook state, loops and runs are kept. Default `~/.markscheme` |
 | `MARKSCHEME_GENERIC_COMMAND` | The command for the `generic` checker |
 | `MARKSCHEME_RUNS_URL` | Send run state to a commonplace server instead of local files. `https`, or `http` on localhost |
 | `MARKSCHEME_RUNS_TOKEN` | Bearer token for that server |
-| `MARKSCHEME_CLAUDE_BIN`, `MARKSCHEME_CODEX_BIN`, `MARKSCHEME_GEMINI_BIN` | Path to a CLI that is not on `PATH` |
+| `MARKSCHEME_CLAUDE_BIN`, `MARKSCHEME_CODEX_BIN`, `MARKSCHEME_GEMINI_BIN`, `MARKSCHEME_ANTIGRAVITY_BIN` | Path to a CLI that is not on `PATH` |
 | `MARKSCHEME_CHECKING` | Set by markscheme for checker processes and replays. The hook does nothing when it is set |
 
 ### Any other CLI: the generic checker
@@ -112,15 +126,18 @@ node src/cli.ts setup claude           # prints what it would add
 node src/cli.ts setup claude --write   # merges it in, with a backup of each changed file
 ```
 
-Use `codex` or `gemini` for the others. `--scope project` writes to this repository only. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
+Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes to this repository only. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
 
 | App | Files (user scope) | You also have to |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json`, `~/.claude.json` | Close it before `--write`, then restart it |
 | Codex | `~/.codex/hooks.json`, `~/.codex/config.toml` | Start `codex`, type `/hooks` and trust the Stop hook. An untrusted hook is skipped without a word |
 | Gemini CLI | `~/.gemini/settings.json` | Trust the folder (`/permissions`). In an untrusted folder Gemini turns MCP servers off |
+| Antigravity | `~/.gemini/config/mcp_config.json` | Ask the agent to call `verify_done`: this adds the MCP server only, there is no stop hook yet |
 
-For Codex, the MCP server is given only `MARKSCHEME_CHECKER`, `MARKSCHEME_RUNS_URL` and `MARKSCHEME_RUNS_TOKEN`. To use another setting there, add its name to `env_vars` in `config.toml`.
+`--home <dir>` and `--checker <spec>` are written into the hook and MCP commands. Without them, `MARKSCHEME_HOME` and `MARKSCHEME_CHECKER` are written if you have them set when you run `setup`.
+
+For Codex, the MCP server is given only `MARKSCHEME_RUNS_URL` and `MARKSCHEME_RUNS_TOKEN` from the environment. `setup` never changes a markscheme entry that is already in `config.toml`: it says when you have to replace one by hand.
 
 ## The stop hook
 
@@ -171,7 +188,7 @@ The result is marked `self-reported`, because markscheme cannot see who wrote th
 
 ## Going live with Codex or Gemini
 
-Both adapters have been run against the real CLIs signed out, and with stand-ins. Neither has completed a check. Each needs one sign-in by a person, then the same command as before.
+The adapters have been run against the real CLIs signed out, and with stand-ins. None has completed a check. Each needs one sign-in by a person, then the same command as before.
 
 **Codex**
 
@@ -182,7 +199,22 @@ codex login status   # should say: Logged in using ChatGPT
 node src/cli.ts verify --handback handback.json --repo . --checker codex
 ```
 
-**Gemini CLI**
+**Antigravity CLI** (a personal Google plan: free, AI Pro or Ultra)
+
+Install `agy` as [Google describes](https://github.com/google-antigravity/antigravity-cli). Version 1.5.28 or later is needed.
+
+```sh
+agy login            # sign in with your Google account
+agy login --status   # exits 0 when signed in
+node src/cli.ts verify --handback handback.json --repo . --checker antigravity
+```
+
+- Only Gemini models are used, although `agy` offers others, so that the checker's lab is known.
+- Purchased AI credits are not spent unless API keys are allowed.
+- `agy` cannot be told to skip your own rules, hooks and MCP servers in `~/.gemini`, so they are loaded in a check. The repository's are not. The checker may not call MCP tools.
+- Not confirmed: how `agy` words a spent plan, and whether `agy login --status` tells a pay-as-you-go Google Cloud sign-in from a personal one. If you signed in with a Cloud project, a check may bill it.
+
+**Gemini CLI** (an enterprise licence)
 
 ```sh
 npm install -g @google/gemini-cli
@@ -202,9 +234,9 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 
 | You see | What to do |
 |---|---|
-| `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, or run `gemini` |
-| `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `MARKSCHEME_ALLOW_API_KEYS=1` |
-| `reused the stored verdict` | Expected for unchanged work. Delete `~/.markscheme/verdicts` to force a new check |
+| `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, `agy login`, or run `gemini` |
+| `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `allow_api_keys: true` in `config.yml` |
+| `reused the stored verdict` | Expected for unchanged work. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
@@ -267,10 +299,10 @@ Each run is `~/.markscheme/runs/<id>.json`, with its events in `<id>.events.json
 
 `status` is `queued`, `running`, `needs_you`, `checking`, `done` or `failed`. `needs` is `null` or `{ question, options, url }`.
 
-A `verify` with no `run_id` finishes its own run: `done` if verified, otherwise `failed`. That includes a **skipped** check, so read the checks before you call the work failed. With a `run_id`, the run is left `running`. Under the hook, a run is `done` only after a verified check.
+A `verify` with no `run_id` ends its own run: `done` if the claims are verified and the task is done, `needs_you` if the check was skipped or the task is not known to be done, otherwise `failed`. With a `run_id`, the run is left `running`. Under the hook, a run is `done` only after a verified check.
 
 With `MARKSCHEME_RUNS_URL` set, markscheme calls the tools `run_start`, `run_update`, `run_finish` and `run_list` over MCP, and reads events from `GET /api/runs/:id`. The tool arguments are assumed, and this store has been tested against a fake server only. Posting never changes a verdict: a failure is a warning.
 
 ## Limits
 
-See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong, the copy is not a sandbox, and the hook can be removed by an agent that sets out to. Proof commands run with `bash`.
+See [Limits in the README](../README.md#limits-and-what-is-not-done). In short: the checker is a model and can be wrong, the copy is not a sandbox (the checker has a shell, which can read and write anywhere you can), and the hook can be removed by an agent that sets out to. Proof commands run with `bash`.

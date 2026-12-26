@@ -13,6 +13,7 @@ export const LOOP_HELP = `Usage: markscheme loop record   --loop <id> --round <f
        markscheme loop check    --loop <id> [--json]
        markscheme loop status   --loop <id> [--json]
        markscheme loop reset    --loop <id>
+--home <dir> names markscheme's own folder, for a loop that is not kept under ~/.markscheme.
 A round: {"failures": [{"text": "...", "kind": "optional"}], "cost": {"tokens": 0, "ms": 0, "usd": 0}, "value": 0}
 Exit codes: 0 continue or converged, 1 blocked, 2 usage error.
 `;
@@ -60,6 +61,7 @@ export const cmdLoop: CommandHandler = async (args, io) => {
         why: { type: "string" },
         change: { type: "string" },
         kind: { type: "string" },
+        home: { type: "string" },
         json: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
@@ -72,6 +74,7 @@ export const cmdLoop: CommandHandler = async (args, io) => {
     if (!action || !["record", "diagnose", "check", "status", "reset"].includes(action) || rest.length > 0) throw new LoopInputError("expected record, diagnose, check, status or reset");
     if (!values.loop) throw new LoopInputError("--loop <id> is needed");
     const id = checkLoopId(values.loop);
+    const env = values.home?.trim() ? { ...io.env, MARKSCHEME_HOME: resolve(io.cwd, values.home) } : io.env;
 
     if (action === "record") {
       if (!values.round) throw new LoopInputError("--round <file|-> is needed");
@@ -82,7 +85,7 @@ export const cmdLoop: CommandHandler = async (args, io) => {
         if (err instanceof LoopInputError) throw err;
         throw new LoopInputError(`cannot read the round: ${err instanceof SyntaxError ? "it is not JSON" : (err as Error).message}`);
       }
-      const { recorded, rounds, decision } = recordRound(io.env, id, parseRound(raw));
+      const { recorded, rounds, decision } = recordRound(env, id, parseRound(raw));
       if (!recorded) io.stderr("markscheme: round refused and not recorded.\n");
       return report(io, values.json, id, decision, rounds, { recorded });
     }
@@ -90,7 +93,7 @@ export const cmdLoop: CommandHandler = async (args, io) => {
       const { why, change, kind } = values;
       if (why === undefined || change === undefined || kind === undefined) throw new LoopInputError("--why, --change and --kind are needed");
       if (!["fix_cause", "redesign", "narrow_promise", "hand_over"].includes(kind)) throw new LoopInputError("--kind must be fix_cause, redesign, narrow_promise or hand_over");
-      const { refused, rounds, decision } = recordDiagnosis(io.env, id, { why, change, kind });
+      const { refused, rounds, decision } = recordDiagnosis(env, id, { why, change, kind });
       if (refused) {
         io.stderr(`markscheme: diagnosis refused: ${refused}\n`);
         if (values.json) report(io, true, id, decision, rounds, { refused });
@@ -100,10 +103,10 @@ export const cmdLoop: CommandHandler = async (args, io) => {
       return report(io, values.json, id, decision, rounds);
     }
     if (action === "reset") {
-      io.stdout(removeLoop(io.env, id) ? `Loop ${id} removed.\n` : `There was no loop called ${id}.\n`);
+      io.stdout(removeLoop(env, id) ? `Loop ${id} removed.\n` : `There was no loop called ${id}.\n`);
       return 0;
     }
-    const file = loadLoop(io.env, id);
+    const file = loadLoop(env, id);
     if (!file) throw new LoopInputError(`no loop called ${id}`);
     const decision = decideLoop(file);
     if (action === "status" && !values.json) {

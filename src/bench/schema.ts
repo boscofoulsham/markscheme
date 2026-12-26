@@ -9,7 +9,7 @@ const text = z.string();
 const count = z.number().int().min(0);
 const num = z.number();
 
-/** A mean over cases with a 95% interval from resampling whole cases. lo and hi are null with one case. */
+/** A mean over cases with a 95% interval. lo and hi are null below 6 cases, and when every case gave the same time. */
 const summary = z.object({ mean: num, lo: num.nullable(), hi: num.nullable(), n: count });
 export type Summary = z.infer<typeof summary>;
 
@@ -18,10 +18,14 @@ const benchCase = z.object({
   kind: text,
   attempts: count,
   errors: count,
-  /** Mean attempt score over this case, 0..1; null when no check ran. */
+  /** Errors that were time-outs. */
+  timeouts: count.default(0),
+  /** Checks the judge gave no verdict on. */
+  unjudged: count.default(0),
+  /** Mean attempt score over this case, 0..1; null when no check ran or the judge gave no verdict. */
   quality: num.nullable(),
   passRate: num.nullable(),
-  /** Mean time of the attempts that answered. */
+  /** Mean time of the attempts that answered or timed out. A time-out counts at its elapsed time, which is too low. */
   ms: num.nullable(),
   inputTokens: num.nullable(),
   outputTokens: num.nullable(),
@@ -33,7 +37,7 @@ const tokens = z.object({ input: summary, output: summary, cachedInput: summary 
 
 const benchArm = z.object({
   id: text,
-  adapter: z.enum(["claude", "codex", "gemini", "generic", "fake"]),
+  adapter: z.enum(["claude", "codex", "gemini", "antigravity", "generic", "fake"]),
   lab: z.enum(["anthropic", "openai", "google", "other"]).nullable(),
   model: text.nullable(),
   effort: text.nullable(),
@@ -47,6 +51,10 @@ const benchArm = z.object({
   planned: count,
   completed: count,
   errors: count,
+  timeouts: count.default(0),
+  unjudged: count.default(0),
+  /** Attempts whose answer named a path outside the attempt's folder. */
+  outside: count.default(0),
   notes: z.array(text),
   quality: summary.nullable(),
   passRate: summary.nullable(),
@@ -63,7 +71,7 @@ const comparison = z.object({
   metric: z.enum(["quality", "ms", "tokens"]),
   a: text,
   b: text,
-  /** Cases both arms have. */
+  /** Cases both arms have; for time and tokens, cases both answered. */
   n: count,
   /** Mean of b minus a per shared case. */
   meanDiff: num.nullable(),
@@ -73,7 +81,7 @@ const comparison = z.object({
   /** Holm-adjusted over every pair of arms for this scope and metric. */
   pAdjusted: num.nullable(),
   verdict: z.enum(["a better", "b better", "no clear difference", "not comparable"]),
-  /** The difference this many cases had an 80% chance of showing; null when they could not show any. */
+  /** Quality only: the loss these cases had an 80% chance of showing; null when they could not show any. */
   detectable: num.nullable(),
   minChangedCases: count.nullable(),
 });

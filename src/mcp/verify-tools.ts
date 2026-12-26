@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunEvent } from "../runstate/types.ts";
+import { redactResult } from "../verify/redact.ts";
 import type { CheckerInfo, HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { McpTool, ToolContext, ToolOutput } from "./tools.ts";
 
@@ -27,6 +28,7 @@ export interface VerifyDeps {
   settleFindings: typeof import("../verify/settle.ts").settleFindings;
   openRunStore: typeof import("../runstate/index.ts").openRunStore;
   postVerdict: typeof import("../runstate/index.ts").postVerdict;
+  finalStatus: typeof import("../runstate/index.ts").finalStatus;
   labOf: typeof import("../agents/index.ts").labOf;
   detectHostLab: typeof import("../agents/index.ts").detectHostLab;
 }
@@ -40,6 +42,10 @@ export interface VerifyToolOptions {
   repo?: string;
   waitMs?: number;
   adapters?: AgentAdapter[];
+  /** The server of `markscheme mcp` sets it: the stand-in checker is for tests. */
+  refuseFake?: boolean;
+  /** About the way the server was started: added to every result. */
+  warnings?: string[];
 }
 
 /** A result with the run it was posted to, when the done check says. */
@@ -242,13 +248,17 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       if (c.evidence) lines.push(`  ${clip(c.evidence)}`);
       for (const p of c.proofs) lines.push(`  proof (${p.replay}): ${clip(p.command)}`);
     }
-    const { checker } = result;
+    const { checker, task_check: task } = result;
+    if (task?.state === "not_done") lines.push("", `Task: not done.${task.gap ? ` ${clip(task.gap)}` : ""}`);
     lines.push("", `Checker: ${checker.id}${checker.model ? ` ${checker.model}` : ""} (${checker.independence})`);
     for (const w of result.warnings) lines.push(`Warning: ${clip(w)}`);
     lines.push(
       "",
       {
-        verified: "Every claim was proved. You may report the work as done, naming this checker.",
+        verified:
+          task?.state === "not_done"
+            ? "Every claim was proved, but the task is not finished. Report only the claims as done, and say plainly what is left."
+            : "Every claim was proved. You may report the work as done, naming this checker.",
         refuted: "Do not report this as done. Fix the refuted claims or withdraw them, then call verify_done again.",
         unproven: "Do not report this as verified. Give proof for the unproven claims, or say plainly that they are unproven.",
         skipped: "Nothing was checked. Say that the work has not been independently checked.",
@@ -287,9 +297,10 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
           ...(options.effort ? { effort: options.effort } : {}),
           ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
           ...(options.adapters ? { adapters: options.adapters } : {}),
+          ...(options.refuseFake ? { refuseFake: true } : {}),
           ...(lab ? { builderLab: lab } : {}),
         });
-        return warnings.length ? { ...result, warnings: [...result.warnings, ...warnings] } : result;
+        return { ...result, warnings: [...result.warnings, ...warnings, ...(options.warnings ?? [])] };
       });
       return collect(job, ctx, waitMs);
     },
@@ -367,13 +378,14 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       const checker: CheckerInfo = { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
       const key = JSON.stringify([briefId, findings]);
       const job = start(key, repo, input.run_id, async (signal) => {
-        const result: Checked = await deps.settleFindings({ input, findings, repo, checker, signal, env: ctx.env, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
-        const warnings = [...result.warnings, ...brief.warnings];
+        const settled = await deps.settleFindings({ input, findings, repo, checker, signal, env: ctx.env, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+        const result: Checked = redactResult(settled, ctx.env);
+        const warnings = [...result.warnings, ...brief.warnings, ...(options.warnings ?? [])];
         if (brief.fingerprint && brief.fingerprint !== fingerprintOf(repo)) warnings.push("the repository changed after the brief was written; the proofs were run on it as it is now");
         let runId: string | undefined;
         try {
-          // The same rule as verify_done: a verified check with no run of its own is a finished run.
-          const status = input.run_id === undefined && result.verdict === "verified" ? { status: "done" as const } : {};
+          // The same rule as verify_done: a check with no run of its own is the whole run.
+          const status = input.run_id === undefined ? deps.finalStatus(input, result) : {};
           const posted = await deps.postVerdict(deps.openRunStore(ctx.env), input.run_id, result, input, { repo, ...status });
           runId = posted.runId;
           warnings.push(...posted.warnings);

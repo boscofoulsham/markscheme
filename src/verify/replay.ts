@@ -5,14 +5,15 @@
 // careless, not one that is set on cheating: a command can hide what it prints in many ways. The rules for "the copy
 // lacks a tool" go by the wording of common error messages. A proof command runs as the user, in a copy of the
 // repository, with secret-looking variables removed: it is not sandboxed. A helper that starts its own session
-// (setsid) is not stopped. bash is needed.
+// (setsid) is stopped when the command runs out of time, but not when the command ends first. bash is needed.
 
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { stopProcessGroup } from "../util/process-group.ts";
+import { onInterrupt } from "../util/interrupt.ts";
+import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
+import { killTree, stopTree } from "../util/process-tree.ts";
 import type { Proof, ReplayedProof } from "./types.ts";
-import { onInterrupt } from "./workspace.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -127,7 +128,7 @@ function parse(segment: Segment): Parsed {
   return { name: (list[0]?.value ?? "").replace(/^.*\//, ""), args, conditional, redirected };
 }
 
-const DOES_NOTHING = new Set(["", "true", "false", ":", "echo", "printf", "exit", "sleep", "cd", "pwd", "export", "set", "unset", "fi", "done", "esac", "}", ")"]);
+const DOES_NOTHING = new Set(["", "true", "false", ":", "echo", "printf", "exit", "sleep", "cd", "pwd", "export", "set", "unset", "wait", "date", "whoami", "hostname", "uname", "id", "uptime", "fi", "done", "esac", "}", ")"]);
 const FILTERS = new Set(["grep", "egrep", "fgrep", "head", "tail", "sed", "awk", "tr", "sort", "uniq", "wc", "cut", "rev", "tee", "cat"]);
 const LITERAL_PRINT = /^\s*(?:(?:print|console\.log|console\.error|puts)\s*\(?\s*(?:(['"])(?:(?!\1).)*\1|\d+)\s*\)?)?\s*$/;
 
@@ -140,8 +141,26 @@ function literalScript(p: Parsed, heredoc: string): string | undefined {
   return code.trim() !== "" && lines.every((l) => LITERAL_PRINT.test(l)) ? code : undefined;
 }
 
+interface Script {
+  text: string;
+  /** Options given to the shell itself: stop at the first failure, and count a failure inside a pipe. */
+  strict: boolean;
+  pipefail: boolean;
+}
+
+/** What `sh -c '...'` runs. */
+function shellScript(p: Parsed): Script | undefined {
+  if (!/^(?:ba|da|z|k)?sh$/.test(p.name)) return undefined;
+  const at = p.args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
+  if (at < 0) return undefined;
+  const options = p.args.slice(0, at + 1);
+  return { text: p.args[at + 1] ?? "", strict: options.some((a) => /^-[a-z]*e/.test(a)), pipefail: options.includes("pipefail") };
+}
+
 function doesNothing(segment: Segment): boolean {
   const p = parse(segment);
+  const script = shellScript(p);
+  if (script) return segments(script.text).every(doesNothing);
   const inner = [...segment.text.matchAll(/\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? "");
   if (inner.some((code) => !segments(code).every(doesNothing))) return false;
   if (DOES_NOTHING.has(p.name)) return true;
@@ -174,38 +193,79 @@ function guarded(before: readonly Segment[], inert: readonly boolean[]): boolean
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
+const inertParts = (all: readonly Segment[]): boolean[] => {
+  const inert: boolean[] = [];
+  all.forEach((segment, i) => inert.push(doesNothing(segment) || (inert[i - 1] === true && isPureFilter(segment))));
+  return inert;
+};
+
+/** True when the command itself prints the quoted words, whatever the repository holds. */
+function typesQuote(command: string, quote: string): boolean {
+  const all = segments(command);
+  const inert = inertParts(all);
+  return all.some((segment, i) => {
+    const p = parse(segment);
+    if (p.conditional || p.redirected || guarded(all.slice(0, i), inert)) return false;
+    let after = i + 1;
+    while (all[after]?.op === "|" && isPureFilter(all[after] as Segment)) after++;
+    if (all[after]?.op === "|") return false;
+    const script = shellScript(p);
+    if (script) return typesQuote(script.strict ? `set -e; ${script.text}` : script.text, quote);
+    const printed = p.name === "echo" || p.name === "printf" ? p.args.join(" ").replace(/\\[nt]/g, " ") : (literalScript(p, segment.heredoc) ?? "");
+    return squash(printed).includes(quote);
+  });
+}
+
+/** Commands that succeed whatever state the work is in. */
+function onlyLooks(p: Parsed): boolean {
+  if (p.name === "ls") return p.args.every((a) => a.startsWith("-") || a === "." || a === "./");
+  if (p.name !== "git") return DOES_NOTHING.has(p.name) && /^(?:pwd|date|whoami|hostname|uname|id|uptime|wait)$/.test(p.name);
+  return p.args[0] === "status" || (p.args[0] === "diff" && !p.args.some((a) => /^--(?:exit-code|quiet|check)$/.test(a)));
+}
+
+/** A run whose exit code is the whole point of it. */
+const TEST_RUN =
+  /^(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:npx|pnpm exec|yarn|poetry run|uv run|bundle exec|python[\d.]* -m)\s+)*(?:(?:npm|pnpm|yarn|bun|deno|go|cargo|make|dotnet|mvn|gradle|\.\/gradlew)\s+(?:run\s+)?(?:test|lint|check|typecheck|vet|clippy)\b|node\s+--test\b|(?:pytest|unittest|vitest|jest|mocha|tox|rspec|phpunit|tsc|eslint|ruff|mypy)\b)/;
+
+/** Why the exit code, the only thing a proof with nothing quoted has, says nothing. */
+function exitCodeDecidesNothing(command: string, shell: Pick<Script, "strict" | "pipefail">): string | undefined {
+  const all = segments(command);
+  const last = all[all.length - 1];
+  if (!last) return undefined;
+  const p = parse(last);
+  const inner = shellScript(p);
+  const why = inner && exitCodeDecidesNothing(inner.text, inner);
+  if (why) return why;
+
+  const inert = inertParts(all);
+  const stopsOnError = shell.strict || all.some((s) => /^set\s+-\w*e/.test(s.text));
+  const separate = last.op === ";" || last.op === "&";
+  const alwaysSucceeds = p.name === "true" || p.name === ":" || p.name === "echo" || p.name === "printf" || (p.name === "exit" && p.args[0] === "0");
+  if (alwaysSucceeds && (last.op === "||" || (separate && !stopsOnError && all.length > 1))) return "the exit code is forced to succeed and nothing is quoted, so it decides nothing";
+  if (onlyLooks(p) && (last.op === "||" || ((separate || last.op === "") && !(stopsOnError && inert.slice(0, -1).includes(false))))) {
+    return "the exit code is that of a command that always succeeds and nothing is quoted, so it decides nothing";
+  }
+  if (last.op === "|" && /^(head|tail|cat|wc|sort|uniq|tee|tr|cut|sed)$/.test(p.name) && !shell.pipefail && !/pipefail/.test(command)) {
+    return "the exit code is that of the last command in the pipe and nothing is quoted, so it decides nothing";
+  }
+  const lost = !stopsOnError && all.some((segment, i) => {
+    const rest = all.slice(i + 1);
+    // Its result may still be used: written to a file, read from $?, or turned into an exit.
+    return TEST_RUN.test(segment.text) && !parse(segment).redirected && rest.some((s) => s.op === ";" || s.op === "&")
+      && !rest.some((s) => /\$\?|\bexit\s+[1-9]/.test(s.text) || parse(s).redirected || parse(s).name === "tee");
+  });
+  if (lost) return "the exit code is that of the last command, so the test run before it decides nothing, and nothing is quoted";
+  return undefined;
+}
+
 /** Why a proof proves nothing, or undefined when it may prove something. */
 export function fakeProofReason(proof: Proof): string | undefined {
   const all = segments(proof.command);
   if (all.length === 0) return "the command is empty";
-  const inert: boolean[] = [];
-  all.forEach((segment, i) => inert.push(doesNothing(segment) || (inert[i - 1] === true && isPureFilter(segment))));
-  if (inert.every(Boolean)) return "the command only prints text or does nothing: it runs nothing that depends on the repository";
-
+  if (inertParts(all).every(Boolean)) return "the command only prints text or does nothing: it runs nothing that depends on the repository";
   const quote = squash(proof.output_contains);
-  if (quote !== "") {
-    for (const [i, segment] of all.entries()) {
-      const p = parse(segment);
-      if (p.conditional || p.redirected || guarded(all.slice(0, i), inert)) continue;
-      let after = i + 1;
-      while (all[after]?.op === "|" && isPureFilter(all[after] as Segment)) after++;
-      if (all[after]?.op === "|") continue;
-      const printed = p.name === "echo" || p.name === "printf" ? p.args.join(" ").replace(/\\[nt]/g, " ") : (literalScript(p, segment.heredoc) ?? "");
-      if (squash(printed).includes(quote)) return "the quoted text is typed into the command itself, so seeing it proves nothing";
-    }
-    return undefined;
-  }
-
-  // With nothing quoted, only the exit code speaks, so it must be able to differ.
-  const last = all[all.length - 1] as Segment;
-  const p = parse(last);
-  const alwaysSucceeds = p.name === "true" || p.name === ":" || p.name === "echo" || p.name === "printf" || (p.name === "exit" && p.args[0] === "0");
-  const stopsOnError = all.some((s) => /^set\s+-\w*e/.test(s.text));
-  if (alwaysSucceeds && (last.op === "||" || (last.op === ";" && !stopsOnError && all.length > 1))) return "the exit code is forced to succeed and nothing is quoted, so it decides nothing";
-  if (last.op === "|" && /^(head|tail|cat|wc|sort|uniq|tee|tr|cut|sed)$/.test(p.name) && !/pipefail/.test(proof.command)) {
-    return "the exit code is that of the last command in the pipe and nothing is quoted, so it decides nothing";
-  }
-  return undefined;
+  if (quote === "") return exitCodeDecidesNothing(proof.command, { strict: false, pipefail: false });
+  return typesQuote(proof.command, quote) ? "the quoted text is typed into the command itself, so seeing it proves nothing" : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -388,14 +448,11 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
     } catch (err) {
       return failed(`could not start bash (${(err as NodeJS.ErrnoException).code ?? "unknown error"})`);
     }
+    let stopping: Promise<void> | undefined;
     const kill = (): void => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
+      stopping ??= stopTree(child.pid, STOP_GRACE_MS);
     };
-    const forget = onInterrupt(kill);
+    const forget = onInterrupt(() => killTree(child.pid));
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -418,10 +475,10 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
       output.add(Buffer.from(`could not start bash (${err.code ?? "unknown error"})`));
       finish(null);
     });
-    child.on("close", (code) => finish(code));
+    child.on("close", (code) => void (stopping ?? Promise.resolve()).then(() => finish(code)));
     // A background helper can hold the pipes open after bash has gone: stop the group, then stop waiting.
     child.on("exit", (code) => {
-      void stopProcessGroup(child.pid).then(() => setTimeout(() => finish(code), 200));
+      void (stopping ?? stopProcessGroup(child.pid)).then(() => setTimeout(() => finish(code), 200));
     });
   });
 }

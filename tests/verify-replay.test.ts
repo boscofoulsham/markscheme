@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -39,6 +39,21 @@ describe("fakeProofReason", () => {
     proof("npm test; echo finished"),
     proof("npm test | tail -5"),
     proof("grep -q x f && echo yes || echo no"),
+    proof("npm test; ls"),
+    proof("npm test\nls -la"),
+    proof("npm test; date"),
+    proof("npm test; git status --short"),
+    proof("npm test; cat package.json"),
+    proof("pytest -q & wait; npm run build"),
+    proof("date"),
+    proof("ls"),
+    proof("sh -c 'npm test || true'"),
+    proof("bash -c true"),
+    proof("bash -lc 'npm test; ls'"),
+    proof("cd app && bash -c \"npm test | tail -3\""),
+    proof("bash -c 'echo ok'", "ok"),
+    proof("npm test; sh -c 'echo 3 passed'", "3 passed"),
+    proof("bash -c \"sh -c 'echo ok'\"", "ok"),
   ])("rejects $command", (p) => { expect(fakeProofReason(p)).toBeTypeOf("string"); });
 
   it.each([
@@ -54,6 +69,20 @@ describe("fakeProofReason", () => {
     proof("set -o pipefail; npm test | tail -5"),
     proof("npm run build || true; test -f dist/out.js"),
     proof("echo \"version=$(node cli.js --version)\"", "version=1.2"),
+    proof("npm run build; ls dist/out.js"),
+    proof("npm test; ls", "3 passed"),
+    proof("set -e; npm test; ls"),
+    proof("npm test; test $? -eq 0"),
+    proof("npm test; code=$?; ls; exit $code"),
+    proof("cd app; npm test"),
+    proof("bash -c 'npm test'"),
+    proof("bash -ec 'npm test; ls'"),
+    proof("bash -o pipefail -c 'npm test | tail -3'"),
+    proof("bash -c 'node cli.js; echo end'", "1.2"),
+    proof("npm test; bash -c 'echo end'", "3 passed"),
+    proof("bash scripts/check.sh"),
+    proof("ls | grep -q out.js"),
+    proof("git diff --exit-code"),
   ])("accepts $command", (p) => { expect(fakeProofReason(p)).toBeUndefined(); });
 });
 
@@ -125,6 +154,17 @@ describe("runCommand", () => {
     expect(big.truncated).toBe(true);
     expect(big.output.length).toBeLessThan(700_000);
     expect(big.output).toContain("THE-END");
+  });
+
+  it.runIf(process.platform === "linux")("stops a helper with a session of its own on a time limit and on an abort", async () => {
+    for (const how of ["timeout", "abort"]) {
+      const stop = new AbortController();
+      if (how === "abort") setTimeout(() => stop.abort(), 500);
+      const out = await runCommand("setsid sh -c 'echo $$ > helper; exec sleep 60' & sleep 60", { ...opts, timeoutMs: how === "timeout" ? 500 : 20_000, signal: stop.signal });
+      expect(out.timedOut).toBe(how === "timeout");
+      const pid = readFileSync(join(repo, "helper"), "utf8").trim();
+      expect(existsSync(`/proc/${pid}`) && !readFileSync(`/proc/${pid}/status`, "utf8").includes("State:\tZ"), how).toBe(false);
+    }
   });
 
   it("kills the whole process group on a time limit, and background helpers after exit", async () => {

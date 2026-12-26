@@ -8,7 +8,13 @@ interface Op {
   line: string;
 }
 
-const linesOf = (s: string): string[] => (s === "" ? [] : s.replace(/\n$/, "").split("\n"));
+/** Marks a last line with no newline after it, so that it differs from the same line with one. */
+const NO_EOL = "\u0000";
+const linesOf = (s: string): string[] => {
+  if (s === "") return [];
+  return s.endsWith("\n") ? s.slice(0, -1).split("\n") : `${s}${NO_EOL}`.split("\n");
+};
+const printed = (o: Op): string => (o.line.endsWith(NO_EOL) ? `${o.tag}${o.line.slice(0, -1)}\n\\ No newline at end of file` : `${o.tag}${o.line}`);
 
 function operations(a: string[], b: string[]): Op[] {
   if ((a.length + 1) * (b.length + 1) > MAX_CELLS) return [...a.map((line): Op => ({ tag: "-", line })), ...b.map((line): Op => ({ tag: "+", line }))];
@@ -43,14 +49,16 @@ export function unifiedDiff(name: string, before: string, after: string, context
     if (last && i - context <= last[1]) last[1] = Math.min(ops.length, i + context + 1);
     else hunks.push([Math.max(0, i - context), Math.min(ops.length, i + context + 1)]);
   }
-  const out = [`--- a/${name}`, `+++ b/${name}`];
+  // A tab ends a file name that holds a space.
+  const end = name.includes(" ") ? "\t" : "";
+  const out = [`--- a/${name}${end}`, `+++ b/${name}${end}`];
   for (const [from, to] of hunks) {
     const startA = ops.slice(0, from).filter((o) => o.tag !== "+").length;
     const startB = ops.slice(0, from).filter((o) => o.tag !== "-").length;
     const part = ops.slice(from, to);
     const lenA = part.filter((o) => o.tag !== "+").length;
     const lenB = part.filter((o) => o.tag !== "-").length;
-    out.push(`@@ -${lenA ? startA + 1 : startA},${lenA} +${lenB ? startB + 1 : startB},${lenB} @@`, ...part.map((o) => `${o.tag}${o.line}`));
+    out.push(`@@ -${lenA ? startA + 1 : startA},${lenA} +${lenB ? startB + 1 : startB},${lenB} @@`, ...part.map(printed));
   }
   return `${out.join("\n")}\n`;
 }

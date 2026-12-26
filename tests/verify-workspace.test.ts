@@ -62,6 +62,23 @@ describe("copyRepo", () => {
     expect(existsSync(copy.root)).toBe(false);
   });
 
+  it("does not count a virtual environment's interpreter links as links pointing outside", async () => {
+    const repo = makeRepo();
+    mkdirSync(join(repo, ".venv", "bin"), { recursive: true });
+    writeFileSync(join(repo, ".venv", "pyvenv.cfg"), "home = /usr/bin\n");
+    symlinkSync(process.execPath, join(repo, ".venv", "bin", "python3.12"));
+    symlinkSync("python3.12", join(repo, ".venv", "bin", "python"));
+    symlinkSync("python3.12", join(repo, ".venv", "bin", "python3"));
+    const quiet = await copyRepo(repo);
+    await quiet.cleanup();
+    expect(quiet.warnings).toEqual([]);
+    symlinkSync(process.execPath, join(repo, ".venv", "bin", "helper"));
+    symlinkSync(process.execPath, join(repo, "python3"));
+    const loud = await copyRepo(repo);
+    await loud.cleanup();
+    expect(loud.warnings.join(" ")).toContain("2 symbolic link(s)");
+  });
+
   it("makes a git worktree self-contained", async () => {
     const repo = makeRepo();
     const tree = join(base, "tree");

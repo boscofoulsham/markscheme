@@ -54,8 +54,8 @@ Usage:
   markscheme --version | --help
 
 Agents that say "done" (v3; each prints its own help with --help):
-  markscheme verify --handback <file.json | -> [--repo .] [--checker auto|claude|codex|gemini|generic] [--json]
-  markscheme setup <claude|codex|gemini> [--write]    the MCP server and the stop hook for an app
+  markscheme verify --handback <file.json | -> [--repo .] [--checker auto|claude|codex|gemini|antigravity|generic] [--json]
+  markscheme setup <claude|codex|gemini|antigravity> [--write]    the MCP server and the stop hook for an app
   markscheme mcp                                      the MCP server (stdio)
   markscheme hook stop --app <claude|codex|gemini>    called by the app when an agent tries to finish
   markscheme runs [--json]                            live run state and verdicts

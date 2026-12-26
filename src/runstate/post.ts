@@ -48,6 +48,20 @@ export async function markChecking(store: RunStore, runId: string | undefined, i
   return run.id;
 }
 
+/**
+ * Where a check leaves a run that nobody will update again. "done" is about the task, not only about the claims: true
+ * claims about half a job do not finish it. Not checked is not failed: someone has to sign a checker in or accept it.
+ */
+export function finalStatus(input: HandbackInput, result: VerifyResult): Pick<PostOptions, "status" | "needs"> {
+  const ask = (question: string, options: string[]): Pick<PostOptions, "status" | "needs"> => ({ status: "needs_you", needs: { question, options, url: null } });
+  if (result.verdict === "skipped") return ask(result.summary, ["Sign in to a checker and run it again", "Accept it unchecked"]);
+  if (result.verdict !== "verified") return { status: "failed" };
+  const task = input.task.trim() === "" ? undefined : result.task_check;
+  if (task?.state === "not_done") return ask(cap(`The claims are true, but the task is not done: ${task.gap ?? "no reason was given"}`, 1000), ["Carry on with it", "Accept it as it is"]);
+  if (task?.state === "unknown") return ask("The claims are true, but the check could not tell whether the whole task is done.", ["Look at it", "Accept it as done"]);
+  return { status: "done" };
+}
+
 export async function postVerdict(
   store: RunStore,
   runId: string | undefined,
@@ -62,6 +76,9 @@ export async function postVerdict(
   if (status === "done" && result.verdict !== "verified") {
     status = "running";
     warnings.push(`run not set to done: the check was ${result.verdict}`);
+  } else if (status === "done" && result.task_check?.state === "not_done") {
+    status = "running";
+    warnings.push("run not set to done: the task is not done");
   }
 
   let id: string;

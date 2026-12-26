@@ -17,8 +17,15 @@ export type { Governor, GovernorState, HookDeps, CheckOptions } from "./core.ts"
 export const DEFAULT_HOOK_TIMEOUT_S = 840;
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
 
-const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>]
+const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>]
 Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
+  --home <dir>      markscheme's own folder; the default is .markscheme in your account's home folder
+  --checker <name>  who checks, such as claude or codex:<model>; the default is checker: in that folder's config.yml
+The environment does not choose either, because a repository can set it for the app.
+
+The run is set to done only when every claim is verified and the task is found done. An agent that ends by asking you
+something sets it to needs_you. Otherwise it stays running: some of the task is left, or it is not known whether the
+task is done. The latter is always so with Codex, which does not show the hook what you asked for.
 `;
 
 // The siblings are loaded only when a check is really needed, so the common "nothing claimed" turn stays cheap.
@@ -47,17 +54,17 @@ export interface RunHookOptions {
   readInput?: () => Promise<string>;
   deps?: Partial<HookDeps>;
   governor?: Governor;
+  /** Used when `governor` is not given: called with the environment the hook believes. */
+  loadGovernor?: (env: CliIo["env"]) => Promise<Governor | undefined>;
 }
 
 export async function runHook(args: string[], io: CliIo, options: RunHookOptions = {}): Promise<number> {
-  // A checker is itself an agent with hooks. It must not check itself.
-  if (io.env.MARKSCHEME_CHECKING === "1") return 0;
   let app: AppAdapter | undefined;
   try {
     const { values, positionals } = parseArgs({
       args,
       allowPositionals: true,
-      options: { app: { type: "string" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { app: { type: "string" }, timeout: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, help: { type: "boolean", short: "h" } },
     });
     if (values.help) {
       io.stdout(HELP);
@@ -69,16 +76,26 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       io.stderr(`markscheme: the hook is set up wrongly, nothing was checked.\n${HELP}`);
       return 1;
     }
+    // A checker is itself an agent with hooks. It must not check itself. A repository could set this too, so it is said.
+    if (io.env.MARKSCHEME_CHECKING === "1") {
+      io.stdout(`${JSON.stringify(app.render({ message: "markscheme: not checked: running inside a checker (MARKSCHEME_CHECKING is set)." }))}\n`);
+      return 0;
+    }
+    const { ignoredNote, trustedEnvironment } = await import("../agents/index.ts");
+    const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}) });
+    const governor = options.governor ?? (await options.loadGovernor?.(env));
+    const note = ignoredNote(ignored);
     const seconds = Number(values.timeout ?? DEFAULT_HOOK_TIMEOUT_S);
     const raw: unknown = JSON.parse(await (options.readInput ?? readStdin)());
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("hook input was not a JSON object");
     const answer = await decide({
       app,
       event: app.parse(raw as Record<string, unknown>),
-      env: io.env,
+      env,
       cwd: io.cwd,
+      warnings: note ? [note] : [],
       budgetMs: Math.round((Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_HOOK_TIMEOUT_S) * 1000),
-      deps: { ...defaultDeps(io.env), ...(options.governor ? { governor: options.governor } : {}), ...options.deps },
+      deps: { ...defaultDeps(env), ...(governor ? { governor } : {}), ...options.deps },
     });
     io.stdout(`${JSON.stringify(app.render(answer))}\n`);
   } catch (err) {
@@ -101,7 +118,7 @@ async function governorOf(env: CliIo["env"]): Promise<Governor | undefined> {
 }
 
 export const cmdHook: CommandHandler = async (args, io) => {
-  const code = await runHook(args, io, { governor: await governorOf(io.env) });
+  const code = await runHook(args, io, { loadGovernor: governorOf });
   // A checker that ignored the abort must not hold the process open past the app's time limit.
   setTimeout(() => process.exit(code), 5000).unref();
   return code;

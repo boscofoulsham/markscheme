@@ -10,7 +10,7 @@ import { parseAnswer, schemaInstruction, type Schema } from "./answer.ts";
 import { clip, failure, refusal, spawnCall, withCall, type Call, type Env } from "./common.ts";
 import { loadUserConfig } from "./config.ts";
 import { childEnvironment } from "./env.ts";
-import { findBinary } from "./process.ts";
+import { programNamed } from "./program.ts";
 import { repairPrompt } from "./repair.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, SignIn } from "./types.ts";
 
@@ -48,19 +48,20 @@ async function ask(call: Call, args: string[], env: NodeJS.ProcessEnv, prompt: s
   return { text };
 }
 
-export function createGenericAdapter(env: Env): GenericAdapter {
+export function createGenericAdapter(env: Env, avoid: readonly string[] = []): GenericAdapter {
   const config = loadUserConfig(env);
   const generic = config.generic;
+  const program = programNamed(NAME, generic?.command[0] ?? "", env, avoid);
 
   async function signIn(): Promise<SignIn> {
     if (!generic) return { state: "not_installed", reason: config.error ?? NOT_CONFIGURED };
-    if (!findBinary(generic.command[0]!, env)) return { state: "not_installed", reason: `${NAME} was not found` };
+    if (!program.find()) return program.missing();
     return { state: "ready" };
   }
 
   async function run(req: AgentRequest): Promise<AgentResult> {
     if (!generic) return { status: "skipped", reason: config.error ?? NOT_CONFIGURED };
-    return withCall(NAME, generic.command[0]!, env, req, async (call) => {
+    return withCall(NAME, program, env, req, async (call) => {
       const refused = refusal(await signIn());
       if (refused) return refused;
       const args = fillCommand(generic.command, { model: req.model, effort: req.effort, tools: req.tools, cwd: req.cwd });

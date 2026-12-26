@@ -1,10 +1,11 @@
 // Picks one arm for one kind of job from bench.json.
 
 import { mean } from "../stats/index.ts";
-import { ALPHA, caseValue, comparePairs, measured, tokensComparable } from "./analyse.ts";
-import type { Bench, BenchArm, BenchCase } from "./schema.ts";
+import { ALPHA, allPairs, caseValue, comparePairs, measured, tokensComparable, type Metric } from "./analyse.ts";
+import { isPlaceholderModel } from "./arms.ts";
+import type { Bench, BenchArm, BenchCase, BenchComparison } from "./schema.ts";
 
-/** Fewer shared cases of a kind than this is too little to choose on. */
+/** Fewer cases of a kind than this is too little to choose on. */
 export const MIN_KIND_CASES = 3;
 export const DEFAULT_MIN_QUALITY = 0.8;
 
@@ -21,6 +22,7 @@ export interface Alternative {
   adapter: string;
   model: string | null;
   effort: string | null;
+  skill: string | null;
   quality: number | null;
   ms: number | null;
   reason: string;
@@ -41,40 +43,50 @@ export interface Choice {
 }
 
 interface Candidate {
+  /** Holds only the cases of the kind asked for. */
   arm: BenchArm;
-  cases: BenchCase[];
   quality: number;
   ms: number | null;
-  tokens: number | null;
+  /** Attempts that ended in an error, time-outs included. */
+  errors: number;
 }
 
-const average = (cases: readonly BenchCase[], metric: "quality" | "ms" | "tokens") => mean(cases.flatMap((c) => caseValue(c, metric) ?? []));
 const show = (x: number) => x.toFixed(2);
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function modelOf(arm: BenchArm): string | null {
+  const reported = arm.modelsReported.filter((m) => !isPlaceholderModel(m));
+  return arm.model ?? (reported.length === 1 ? reported[0]! : null);
+}
 
 function alternative(arm: BenchArm, reason: string, quality: number | null, ms: number | null): Alternative {
-  return { arm: arm.id, adapter: arm.adapter, model: arm.model, effort: arm.effort, quality, ms, reason };
+  return { arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, quality, ms, reason };
 }
 
-function against(best: Candidate, others: readonly Candidate[], metric: "quality" | "ms" | "tokens") {
-  const onCommon = (c: Candidate) => ({ ...c.arm, cases: c.cases });
-  return comparePairs(others.map((o) => ({ a: onCommon(best), b: onCommon(o) })), metric, "all");
-}
+/** True when `rows` show x as clearly better than y. */
+const beats = (rows: readonly BenchComparison[], x: string, y: string): boolean =>
+  rows.some((r) => (r.a === x && r.b === y && r.verdict === "a better") || (r.a === y && r.b === x && r.verdict === "b better"));
 
-type Cost = { metric: "weighted" | "ms" | "tokens"; value: (c: Candidate) => number; words: string };
+type Cost = { metric: "weighted" | "ms" | "tokens"; of: Map<Candidate, number>; words: string; caveat: string };
 
-/** What "cheaper or faster" means for this set of arms, from what can honestly be compared. */
-function costOf(set: readonly Candidate[], prefer: "quality" | "speed" | "tokens"): Cost & { caveat: string } {
-  const all = <T>(f: (c: Candidate) => T | null) => set.every((c) => f(c) !== null);
-  const time: Cost = { metric: "ms", value: (c) => c.ms ?? Infinity, words: "fastest" };
-  if (prefer === "speed") return { ...time, caveat: "" };
-  if (all((c) => c.arm.tokenWeight) && all((c) => c.tokens)) {
-    return { metric: "weighted", value: (c) => c.tokens! * c.arm.tokenWeight!, words: "cheapest by your token weights", caveat: "" };
+/** What "cheaper or faster" means for this set of arms, from what can honestly be compared: cases they all answered. */
+function costOf(set: readonly Candidate[], prefer: "quality" | "speed" | "tokens"): Cost {
+  const answeredBy = (c: Candidate) => new Set(c.arm.cases.filter((x) => x.errors < x.attempts).map((x) => x.caseId));
+  const common = set.map(answeredBy).reduce((a, b) => new Set([...a].filter((id) => b.has(id))));
+  const average = (c: Candidate, metric: Metric): number | null => {
+    const values = c.arm.cases.filter((x) => common.has(x.caseId)).map((x) => caseValue(x, metric));
+    return values.includes(null) ? null : mean(values as number[]);
+  };
+  const time: Cost = { metric: "ms", of: new Map(set.map((c) => [c, average(c, "ms") ?? Infinity])), words: "fastest", caveat: "" };
+  if (prefer === "speed") return time;
+  const tokens = new Map(set.map((c) => [c, average(c, "tokens")]));
+  const counted = [...tokens.values()].every((t) => t !== null);
+  if (counted && set.every((c) => c.arm.tokenWeight !== null)) {
+    return { metric: "weighted", of: new Map(set.map((c) => [c, tokens.get(c)! * c.arm.tokenWeight!])), words: "cheapest by your token weights", caveat: "" };
   }
-  if (prefer === "tokens") {
-    if (all((c) => c.tokens) && set.every((c) => tokensComparable(c.arm, set[0]!.arm))) return { metric: "tokens", value: (c) => c.tokens!, words: "lowest in tokens", caveat: "" };
-    return { ...time, caveat: " Token counts are missing or not comparable between labs, so time was used instead." };
-  }
-  return { ...time, caveat: "" };
+  if (prefer === "quality") return time;
+  if (counted && set.every((c) => tokensComparable(c.arm, set[0]!.arm))) return { metric: "tokens", of: tokens as Map<Candidate, number>, words: "lowest in tokens", caveat: "" };
+  return { ...time, caveat: " Token counts are missing or not comparable between labs, so time was used instead." };
 }
 
 export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
@@ -83,67 +95,78 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   const out: Alternative[] = [];
   const none = (reason: string): Choice => ({ schema: "markscheme.choice/v1", kind: opts.kind, arm: null, adapter: null, model: null, effort: null, skill: null, reason, confidence: "none", alternatives: out });
 
-  const eligible: Array<{ arm: BenchArm; cases: BenchCase[] }> = [];
+  const known: Array<{ id: string; kind: string }> = [...bench.cases, ...bench.arms.flatMap((a) => a.cases.map((c) => ({ id: c.caseId, kind: c.kind })))];
+  const total = new Set(known.filter((c) => c.kind === opts.kind).map((c) => c.id)).size;
+  if (total === 0) return none(`This bench has no cases of kind "${opts.kind}". It has: ${[...new Set(known.map((c) => c.kind))].sort().join(", ") || "no kinds"}.`);
+  if (total < MIN_KIND_CASES) return none(`This bench has only ${plural(total, "case")} of kind "${opts.kind}", too few to choose on.`);
+
+  const candidates: Candidate[] = [];
   for (const arm of bench.arms) {
-    const cases = arm.cases.filter((c) => c.kind === opts.kind && c.quality !== null);
+    const cases = arm.cases.filter((c: BenchCase) => c.kind === opts.kind);
+    const scores = cases.flatMap((c) => c.quality ?? []);
     let why: string | undefined;
     if (!measured(arm)) why = `${arm.status}${arm.reason ? `: ${arm.reason}` : ""}`;
     else if (opts.available && !opts.available.includes(arm.adapter)) why = "not in --available";
     else if (opts.notLab !== undefined && arm.lab === opts.notLab) why = `from the excluded lab ${opts.notLab}`;
-    else if (cases.length < MIN_KIND_CASES) why = `only ${cases.length} case${cases.length === 1 ? "" : "s"} of this kind`;
-    if (why === undefined) eligible.push({ arm, cases });
-    else out.push(alternative(arm, why, null, null));
+    else if (scores.length < total) why = `has a score on ${scores.length} of the ${total} cases of this kind, so it lacks ${total - scores.length}${arm.reason ? ` (${arm.reason})` : ""}`;
+    if (why !== undefined) out.push(alternative(arm, why, null, null));
+    else {
+      candidates.push({ arm: { ...arm, cases }, quality: mean(scores)!, ms: mean(cases.flatMap((c) => c.ms ?? [])), errors: cases.reduce((n, c) => n + c.errors, 0) });
+    }
   }
-  if (eligible.length === 0) return none(`No arm has results on ${MIN_KIND_CASES} or more cases of kind "${opts.kind}" within the limits given.`);
-
-  // Every candidate is judged on the same cases, so an arm that stopped early is not flattered by easy ones.
-  const common = eligible.map((e) => new Set(e.cases.map((c) => c.caseId))).reduce((a, b) => new Set([...a].filter((id) => b.has(id))));
-  if (common.size < MIN_KIND_CASES) return none(`The arms share only ${common.size} case(s) of kind "${opts.kind}", too few to choose between them.`);
-  const candidates: Candidate[] = eligible.map((e) => {
-    const cases = e.cases.filter((c) => common.has(c.caseId));
-    return { arm: e.arm, cases, quality: average(cases, "quality")!, ms: average(cases, "ms"), tokens: average(cases, "tokens") };
-  });
+  if (candidates.length === 0) return none(`No arm has a score on all ${total} cases of kind "${opts.kind}" within the limits given.`);
   const drop = (c: Candidate, why: string) => out.push(alternative(c.arm, why, c.quality, c.ms));
 
   const pool = candidates.filter((c) => c.quality >= minQuality - 1e-9);
   for (const c of candidates) if (!pool.includes(c)) drop(c, `quality ${show(c.quality)} is below the minimum of ${minQuality}`);
-  if (pool.length === 0) return none(`No arm reached quality ${minQuality} on the ${common.size} cases of kind "${opts.kind}".`);
+  if (pool.length === 0) return none(`No arm reached quality ${minQuality} on the ${total} cases of kind "${opts.kind}".`);
 
-  const best = [...pool].sort((a, b) => b.quality - a.quality || (a.ms ?? Infinity) - (b.ms ?? Infinity))[0]!;
-  const rest = pool.filter((c) => c !== best);
-  const versusBest = against(best, rest, "quality");
-  const contenders = [best, ...rest.filter((_, i) => versusBest[i]!.verdict !== "a better")];
-  for (const c of rest) if (!contenders.includes(c)) drop(c, `clearly worse on quality than ${best.arm.id} (${show(c.quality)})`);
+  // What the report shows counts too: over all kinds as well, unless this kind clearly shows the opposite.
+  const reported = (scope: string) => bench.comparisons.filter((r) => r.metric === "quality" && r.scope === scope);
+  const pairs = allPairs(candidates.map((c) => c.arm));
+  const here = [...comparePairs(pairs, "quality", "all"), ...reported(opts.kind)];
+  const overall = reported("all");
+  const betterThan = (y: Candidate) =>
+    candidates.find((x) => x !== y && (beats(here, x.arm.id, y.arm.id) || (beats(overall, x.arm.id, y.arm.id) && !beats(here, y.arm.id, x.arm.id))));
+  const contenders = pool.filter((c) => {
+    const winner = betterThan(c);
+    if (winner) drop(c, `clearly worse on quality than ${winner.arm.id} (${show(c.quality)})`);
+    return !winner;
+  });
+  if (contenders.length === 0) return none(`Every arm is clearly worse on quality than another, over this kind or over all cases, so there is no safe pick for kind "${opts.kind}".`);
 
-  const pick = (chosen: Candidate, confidence: "clear" | "weak", reason: string, others: string): Choice => {
-    for (const c of contenders) if (c !== chosen) drop(c, others);
-    const reported = chosen.arm.modelsReported;
-    return {
-      schema: "markscheme.choice/v1",
-      kind: opts.kind,
-      arm: chosen.arm.id,
-      adapter: chosen.arm.adapter,
-      model: chosen.arm.model ?? (reported.length === 1 ? reported[0]! : null),
-      effort: chosen.arm.effort,
-      skill: chosen.arm.skill?.path ?? null,
-      reason,
-      confidence,
-      alternatives: out,
-    };
+  const pick = (chosen: Candidate, confidence: "clear" | "weak", reason: string): Choice => {
+    for (const c of contenders) if (c !== chosen) drop(c, "not clearly worse on quality, but not the one preferred");
+    const { arm } = chosen;
+    return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence, alternatives: out };
   };
-  const basis = `${common.size} cases of kind "${opts.kind}"`;
+  const basis = `${total} cases of kind "${opts.kind}"`;
+  const erred = contenders.filter((c) => c.errors > 0).map((c) => ` ${c.arm.id} had ${c.errors === 1 ? "1 error or time-out" : `${c.errors} errors or time-outs`}.`).join("");
 
-  if (pool.length === 1) return pick(best, "weak", `${best.arm.id} is the only arm that qualifies (quality ${show(best.quality)} on ${basis}); there is nothing to compare it with.`, "");
-  if (prefer === "quality" && contenders.length === 1) {
-    return pick(best, "clear", `${best.arm.id} is clearly better on quality (${show(best.quality)}) than every other qualifying arm on ${basis}.`, "");
+  if (contenders.length === 1) {
+    const [only] = contenders as [Candidate];
+    if (pool.length === 1) return pick(only, "weak", `${only.arm.id} is the only arm that qualifies (quality ${show(only.quality)} on ${basis}); there is nothing to compare it with.${erred}`);
+    if (pool.every((c) => c === only || beats(here, only.arm.id, c.arm.id))) {
+      return pick(only, "clear", `${only.arm.id} is clearly better on quality (${show(only.quality)}) than every other qualifying arm on ${basis}.${erred}`);
+    }
+    return pick(only, "weak", `${only.arm.id} is the only arm not clearly worse on quality than another on ${basis}, but it is not clearly better than each of them.${erred}`);
   }
 
   const cost = costOf(contenders, prefer);
-  const chosen = [...contenders].sort((a, b) => cost.value(a) - cost.value(b) || b.quality - a.quality || a.arm.id.localeCompare(b.arm.id))[0]!;
-  if (contenders.length === 1) return pick(chosen, "weak", `${chosen.arm.id} is the only arm not clearly worse on quality on ${basis}.${cost.caveat}`, "");
+  const byCost = (a: Candidate, b: Candidate) => cost.of.get(a)! - cost.of.get(b)! || 0;
+  const byQuality = (a: Candidate, b: Candidate) => (Math.abs(a.quality - b.quality) < 1e-9 ? 0 : b.quality - a.quality);
+  const order = prefer === "quality" ? [byQuality, byCost] : [byCost, byQuality];
+  const chosen = [...contenders].sort((a, b) => order[0]!(a, b) || order[1]!(a, b) || a.errors - b.errors || a.arm.id.localeCompare(b.arm.id))[0]!;
   const others = contenders.filter((c) => c !== chosen);
-  // "clear" only for a speed or token preference, and only when the difference in that measure is itself clear.
-  const clear = prefer !== "quality" && cost.metric !== "weighted" && against(chosen, others, cost.metric).every((c) => c.verdict === "a better");
-  const reason = `Quality is a tie between ${contenders.map((c) => `${c.arm.id} (${show(c.quality)})`).join(", ")}: no difference is clear at p < ${ALPHA} on ${basis}, which does not show they are equal. ${chosen.arm.id} is the ${cost.words} of them.${cost.caveat}`;
-  return pick(chosen, clear ? "clear" : "weak", reason, "not clearly worse on quality, but not the one preferred");
+  const tie = `Quality is a tie between ${contenders.map((c) => `${c.arm.id} (${show(c.quality)})`).join(", ")}: no difference is clear at p < ${ALPHA} on ${basis}, which does not show they are equal.`;
+  if (prefer === "quality") {
+    const top = contenders.filter((c) => byQuality(c, chosen) === 0);
+    const why = top.length === 1 ? `${chosen.arm.id} has the highest score, but the lead is not clear, so this is a weak pick.` : `${chosen.arm.id} is the ${cost.words} of the ${top.length} arms that share the highest score, so this is a weak pick.`;
+    return pick(chosen, "weak", `${tie} ${why}${erred}`);
+  }
+  // A lead in time or tokens is clear only when it is itself tested as clear, and not bought with more errors.
+  const { metric } = cost;
+  const rows = metric === "weighted" ? [] : comparePairs(allPairs(contenders.map((c) => c.arm)), metric, "all");
+  const clear = others.every((c) => beats(rows, chosen.arm.id, c.arm.id) && chosen.errors <= c.errors);
+  return pick(chosen, clear ? "clear" : "weak", `${tie} ${chosen.arm.id} is the ${cost.words} of them on the cases they all answered.${cost.caveat}${erred}`);
 }

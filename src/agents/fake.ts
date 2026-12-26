@@ -4,10 +4,9 @@
 import { readFile } from "node:fs/promises";
 import { parseAnswer, validate } from "./answer.ts";
 import type { AdapterId, AgentAdapter, AgentRequest, AgentResult, Lab, SignIn } from "./types.ts";
+import { FAKE_FIXTURE_VARIABLE } from "./variables.ts";
 
 type Env = Record<string, string | undefined>;
-
-export const FAKE_FIXTURE_VARIABLE = "MARKSCHEME_FAKE_FIXTURE";
 
 /** A string is the answer's text, any other object its JSON, and a whole AgentResult is returned as it is. */
 export type FakeAnswer = string | object | AgentResult;

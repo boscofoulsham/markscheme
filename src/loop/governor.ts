@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import type { Governor } from "../hook/core.ts";
+import { markschemeHome } from "../runstate/home.ts";
 import { decideLoop, syncRounds, type Env } from "./store.ts";
 import type { LoopRound } from "./types.ts";
 
@@ -25,7 +26,7 @@ export function governorFor(env: Env): Governor {
         }),
       ),
     );
-    const decision = decideLoop(file);
+    const decision = decideLoop(file, { home: markschemeHome(env) });
     // A hook cannot refuse a round that has happened. Carrying on past a request for a diagnosis, and failing the
     // same way again, ends the loop instead.
     if (decision.action === "diagnose" || decision.action === "redesign") {

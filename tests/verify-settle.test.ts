@@ -84,6 +84,62 @@ describe("settleFindings", () => {
     }
   });
 
+  describe("task_check", () => {
+    const gapTask = (claimed_whole?: boolean) => ({ verdict: "not_done", reason: "value is still 41", proofs: [{ command: "cat value.txt", exit_code: 0, output_contains: "41" }], ...(claimed_whole === undefined ? {} : { claimed_whole }) });
+    const settle = (task: unknown, finalMessage: string | undefined, claims = ["value is 41"], stated = "set the value to 42") =>
+      settleFindings({
+        input: input([], stated), repo, env,
+        findings: { claims: claims.map((text, number) => ({ number, text })), findings: claims.map((_, i) => finding(i, "verified", "cat value.txt", "41")), task },
+        ...(finalMessage === undefined ? {} : { finalMessage }),
+      });
+
+    it("counts a gap against the verdict when the message claimed the whole task", async () => {
+      const result = await settle(gapTask(true), "All done.");
+      expect(result.verdict).toBe("refuted");
+      expect(result.claims.at(-1)).toMatchObject({ implicit: true, verdict: "refuted" });
+      expect(result.task_check).toEqual({ state: "not_done", claimed_whole: true, gap: "value is still 41" });
+    });
+
+    it("leaves the verdict of the claims that were made when the message was open about the rest", async () => {
+      const result = await settle(gapTask(false), "I checked the value. I have not set it yet.");
+      expect(result.verdict).toBe("verified");
+      expect(result.claims.map((c) => c.verdict)).toEqual(["verified"]);
+      expect(result.task_check).toEqual({ state: "not_done", claimed_whole: false, gap: "value is still 41" });
+      expect(result.summary).toContain("The task itself is not finished");
+      const nothing = await settle(gapTask(false), "Not started.", []);
+      expect([nothing.verdict, nothing.claims.length]).toEqual(["unproven", 0]);
+    });
+
+    it("counts a gap in a plain handback", async () => {
+      const result = await settleFindings({ input: input(["value is 41"]), repo, env, findings: { findings: [finding(0, "verified", "cat value.txt", "41")], task: gapTask() } });
+      expect(result.verdict).toBe("refuted");
+      expect(result.task_check).toMatchObject({ state: "not_done", claimed_whole: true });
+    });
+
+    it("says done, or unknown where nobody can tell", async () => {
+      const done = { verdict: "done", reason: "ok", proofs: [], claimed_whole: true };
+      expect((await settle(done, "Done."))?.task_check).toEqual({ state: "done", claimed_whole: true });
+      expect((await settle(done, "Done.", ["value is 41"], ""))?.task_check?.state).toBe("unknown");
+      expect((await settle({ ...done, verdict: "unclear" }, "Done."))?.task_check?.state).toBe("unknown");
+      // A gap that does not reproduce is a doubt, not a gap.
+      const doubt = await settle({ ...gapTask(true), proofs: [] }, "Done.");
+      expect(doubt.task_check).toEqual({ state: "unknown", claimed_whole: true });
+      expect(doubt.verdict).toBe("verified");
+    });
+  });
+
+  it("shows proof commands and reasons that can be run and read outside the checker's folder", async () => {
+    const dir = "/tmp/markscheme-verify-x/copy/stats";
+    const result = await settleFindings({
+      input: input(["a"]), repo, env, checkerDirs: [dir],
+      findings: [{ claim: 0, verdict: "refuted", reason: `ran it in ${dir}`, proofs: [{ command: `cd ${dir} && pwd && cat value.txt`, exit_code: 0, output_contains: "41" }] }],
+    });
+    expect(result.claims[0]?.verdict).toBe("refuted");
+    expect(JSON.stringify(result.claims)).not.toContain("markscheme-verify");
+    expect(result.claims[0]?.proofs[0]?.command).toBe(`cd ${repo} && pwd && cat value.txt`);
+    expect(result.claims[0]?.proofs[0]?.replay_output).toContain("<repo>");
+  });
+
   it("is unproven, not verified, when nothing was claimed", async () => {
     const result = await settleFindings({ input: input([], "do it"), findings: { findings: [] }, repo, env });
     expect(result.verdict).toBe("unproven");

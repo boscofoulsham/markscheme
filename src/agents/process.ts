@@ -1,14 +1,13 @@
-// Runs one child program: no shell, its own process group, a timeout that kills the whole group, capped output.
+// Runs one child program: no shell, its own process group, a timeout that stops all it started, capped output.
 // Every adapter goes through here, so these rules hold for every lab's CLI alike.
 //
-// Limits: POSIX process groups. A grandchild that starts a session of its own (setsid) leaves the group and is not
-// killed. On Windows only the direct child is killed, and .cmd shims cannot be started without a shell.
+// Limits: see process-tree.ts for what counts as started by the child. What the CLI put in a session of its own is
+// found only while the CLI still runs, so not after an exit of its own. On Windows only the direct child is killed,
+// and .cmd shims cannot be started without a shell.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
-
-type Env = Record<string, string | undefined>;
+import { onInterrupt } from "../util/interrupt.ts";
+import { killTree, stopTree } from "../util/process-tree.ts";
 
 export interface ProcessOptions {
   cwd: string;
@@ -34,79 +33,6 @@ const MAX_STDERR = 64 * 1024;
 const DRAIN_MS = 1000;
 /** setTimeout overflows above this and fires at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-
-function isExecutableFile(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The absolute path of a program, or undefined. Only absolute PATH entries are searched: with "." or a relative
- * entry on PATH, a repo under check could otherwise supply its own "claude" and write its own verdict.
- */
-export function findBinary(name: string, env: Env): string | undefined {
-  if (name.includes("/")) {
-    const path = isAbsolute(name) ? name : resolve(name);
-    return isExecutableFile(path) ? path : undefined;
-  }
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!isAbsolute(dir)) continue;
-    const path = join(dir, name);
-    if (isExecutableFile(path)) return path;
-  }
-  return undefined;
-}
-
-/** Process groups still running, so an interrupted markscheme does not leave an agent spending usage. */
-const live = new Set<ChildProcess>();
-const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-function killGroup(child: ChildProcess): void {
-  if (child.pid !== undefined && process.platform !== "win32") {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-      return;
-    } catch {
-      // The group is already gone; fall back to the direct child.
-    }
-  }
-  child.kill("SIGKILL");
-}
-
-function killAll(): void {
-  for (const child of live) killGroup(child);
-}
-
-function onSignal(signal: NodeJS.Signals): void {
-  killAll();
-  unhook();
-  // With nobody else listening, a handler would swallow the signal, so send it again and die as usual.
-  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-}
-
-function hook(): void {
-  process.on("exit", killAll);
-  for (const signal of SIGNALS) process.on(signal, onSignal);
-}
-
-function unhook(): void {
-  process.off("exit", killAll);
-  for (const signal of SIGNALS) process.off(signal, onSignal);
-}
-
-function track(child: ChildProcess): void {
-  if (live.size === 0) hook();
-  live.add(child);
-}
-
-function untrack(child: ChildProcess): void {
-  if (live.delete(child) && live.size === 0) unhook();
-}
 
 /** Keeps at most `max` bytes: the newest ones. */
 function tailBuffer(max: number): { push(chunk: Buffer): void; text(): string } {
@@ -134,42 +60,45 @@ export function runProcess(bin: string, args: string[], opts: ProcessOptions): P
       // spawn throws at once for some failures, E2BIG among them.
       return done(startFailed(err as NodeJS.ErrnoException));
     }
-    track(child);
+    // An interrupted markscheme must not leave an agent spending usage.
+    const forget = onInterrupt(() => killTree(child.pid));
     const max = opts.maxStdoutBytes ?? DEFAULT_MAX_STDOUT;
     const stdout = tailBuffer(max);
     const stderr = tailBuffer(MAX_STDERR);
     let size = 0;
     let settled = false;
     let drain: NodeJS.Timeout | undefined;
-    const finish = (result: ProcessResult): void => {
+    const finish = async (result: ProcessResult): Promise<void> => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(drain);
       opts.signal?.removeEventListener("abort", onAbort);
-      // Also after a normal exit: anything the agent left running in the background goes with it.
-      killGroup(child);
-      untrack(child);
+      // Stopped by us: the CLI gets a moment to stop its own children first. After an exit of its own, anything it
+      // left running in the background goes with it.
+      if (result.kind === "exited") killTree(child.pid);
+      else await stopTree(child.pid);
+      forget();
       child.stdin?.destroy();
       child.stdout?.destroy();
       child.stderr?.destroy();
       done(result);
     };
     const exited = (code: number | null): ProcessResult => ({ kind: "exited", code, stdout: stdout.text(), stderr: stderr.text() });
-    const onAbort = (): void => finish({ kind: "aborted" });
-    const timer = setTimeout(() => finish({ kind: "timeout" }), Math.min(Math.max(opts.timeoutMs, 1), MAX_TIMER_MS));
+    const onAbort = (): void => void finish({ kind: "aborted" });
+    const timer = setTimeout(() => void finish({ kind: "timeout" }), Math.min(Math.max(opts.timeoutMs, 1), MAX_TIMER_MS));
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > max && (opts.overflow ?? "fail") === "fail") return finish({ kind: "failed", reason: "output was too large" });
+      if (size > max && (opts.overflow ?? "fail") === "fail") return void finish({ kind: "failed", reason: "output was too large" });
       stdout.push(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-    child.on("error", (err: NodeJS.ErrnoException) => finish(startFailed(err)));
+    child.on("error", (err: NodeJS.ErrnoException) => void finish(startFailed(err)));
     child.on("exit", (code) => {
-      drain = setTimeout(() => finish(exited(code)), DRAIN_MS);
+      drain = setTimeout(() => void finish(exited(code)), DRAIN_MS);
     });
-    child.on("close", (code) => finish(exited(code)));
+    child.on("close", (code) => void finish(exited(code)));
     // A program that exits early closes stdin; that shows in the exit code, not here.
     child.stdin?.on("error", () => {});
     child.stdin?.end(opts.stdin);

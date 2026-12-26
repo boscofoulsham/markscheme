@@ -1,6 +1,7 @@
 // One way in to every lab's agent CLI. Code outside src/agents/ uses only this and types.ts.
 
 import { UsageError } from "../errors.ts";
+import { createAntigravityAdapter } from "./antigravity.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
 import { loadUserConfig } from "./config.ts";
@@ -14,28 +15,31 @@ import type { CheckerInfo } from "../verify/types.ts";
 export { createFakeAdapter, type FakeAdapter, type FakeAnswer, type FakeOptions } from "./fake.ts";
 export { loadUserConfig } from "./config.ts";
 export { detectHostLab, labOf } from "./lab.ts";
+export { accountHome, ignoredNote, trustedEnvironment } from "./trusted.ts";
 export type * from "./types.ts";
 
 type Env = Record<string, string | undefined>;
 
-const FACTORIES: Record<AdapterId, (env: Env) => AgentAdapter> = {
+const FACTORIES: Record<AdapterId, (env: Env, avoid?: readonly string[]) => AgentAdapter> = {
   claude: createClaudeAdapter,
   codex: createCodexAdapter,
   gemini: createGeminiAdapter,
+  antigravity: createAntigravityAdapter,
   generic: createGenericAdapter,
   fake: fakeFromEnvironment,
 };
 
-export function getAdapter(id: string, env: Env): AgentAdapter {
+/** Nothing inside the folders in `avoid` is ever run as the checker: pass the repository under check. */
+export function getAdapter(id: string, env: Env, avoid: readonly string[] = []): AgentAdapter {
   if (!Object.hasOwn(FACTORIES, id)) throw new UsageError(`unknown checker "${id.slice(0, 40)}"; use one of ${Object.keys(FACTORIES).join(", ")}`);
-  return FACTORIES[id as AdapterId](env);
+  return FACTORIES[id as AdapterId](env, avoid);
 }
 
 /** The adapters to choose from: every lab's, and the generic one when the user has set it up. */
-export function createAdapters(env: Env): AgentAdapter[] {
+export function createAdapters(env: Env, avoid: readonly string[] = []): AgentAdapter[] {
   const config = loadUserConfig(env);
-  const ids: AdapterId[] = ["claude", "codex", "gemini", ...(config.generic || config.error ? (["generic"] as const) : [])];
-  return ids.map((id) => getAdapter(id, env));
+  const ids: AdapterId[] = ["claude", "codex", "gemini", "antigravity", ...(config.generic || config.error ? (["generic"] as const) : [])];
+  return ids.map((id) => getAdapter(id, env, avoid));
 }
 
 /** "codex" or "codex:gpt-6.3-astra". The model is everything after the first colon, which may hold more colons. */
@@ -66,9 +70,8 @@ export interface PickedCheckers {
  * "other-lab" only when both labs are known and differ. Otherwise the weaker "same-lab-fresh-session", which also
  * stands for a builder or checker whose lab is not known: independence is never claimed on a guess.
  */
-function independenceOf(adapter: AgentAdapter, builder: Lab | undefined): CheckerInfo["independence"] {
-  const known = !("labKnown" in adapter) || adapter.labKnown === true;
-  return builder && known && builder !== adapter.lab ? "other-lab" : "same-lab-fresh-session";
+export function independenceOf(checker: { lab: Lab; labKnown?: boolean }, builder: Lab | undefined): CheckerInfo["independence"] {
+  return builder && checker.labKnown !== false && builder !== checker.lab ? "other-lab" : "same-lab-fresh-session";
 }
 
 async function signInOf(adapter: AgentAdapter): Promise<SignIn> {
@@ -79,7 +82,19 @@ async function signInOf(adapter: AgentAdapter): Promise<SignIn> {
   }
 }
 
-export async function pickCheckers(opts: { env: Env; spec?: string; builderLab?: Lab; adapters?: AgentAdapter[] }): Promise<PickedCheckers> {
+export interface PickOptions {
+  env: Env;
+  spec?: string;
+  builderLab?: Lab;
+  /** Used instead of the real ones, by tests. */
+  adapters?: AgentAdapter[];
+  /** Folders whose programs are never run as the checker. */
+  avoid?: readonly string[];
+  /** Set by the stop hook and the MCP server: there the stand-in checker would only ever be a way to cheat. */
+  refuseFake?: boolean;
+}
+
+export async function pickCheckers(opts: PickOptions): Promise<PickedCheckers> {
   const { env } = opts;
   // "auto" defers to what the user configured, so a caller that passes it by default does not hide that setting.
   const asked = [opts.spec, env.MARKSCHEME_CHECKER].map((s) => s?.trim()).find((s) => s && s !== "auto");
@@ -95,7 +110,8 @@ export async function pickCheckers(opts: { env: Env; spec?: string; builderLab?:
 
   if (chosen !== "auto") {
     const { id, model } = parseCheckerSpec(chosen);
-    const adapter = opts.adapters ? opts.adapters.find((a) => a.id === id) : getAdapter(id, env);
+    if (id === "fake" && opts.refuseFake && !opts.adapters) return { candidates: [], skipped: [{ id, reason: "the fake checker is for tests and is refused here" }] };
+    const adapter = opts.adapters ? opts.adapters.find((a) => a.id === id) : getAdapter(id, env, opts.avoid);
     if (!adapter) return { candidates: [], skipped: [{ id, reason: "this checker is not available here" }] };
     const signIn = await signInOf(adapter);
     if (signIn.state === "not_installed" || signIn.state === "not_signed_in") return { candidates: [], skipped: [{ id, reason: signIn.reason }] };
@@ -103,7 +119,7 @@ export async function pickCheckers(opts: { env: Env; spec?: string; builderLab?:
     return { candidates: [{ adapter, ...(use ? { model: use } : {}), independence: independenceOf(adapter, builder) }], skipped: [] };
   }
 
-  const adapters = opts.adapters ?? createAdapters(env);
+  const adapters = opts.adapters ?? createAdapters(env, opts.avoid);
   const checked = await Promise.all(adapters.map(async (adapter) => ({ adapter, signIn: await signInOf(adapter) })));
   const skipped: PickedCheckers["skipped"] = [];
   const usable: (CheckerCandidate & { rank: number[] })[] = [];

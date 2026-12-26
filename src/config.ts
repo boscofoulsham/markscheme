@@ -22,6 +22,8 @@ export const ASSERTION_TYPES = [
   "json-schema",
   "max-length",
   "min-length",
+  "max-words",
+  "min-words",
   "exit-code",
   "no-em-dash",
   "british-english",
@@ -195,7 +197,7 @@ const assertionSchema = z
       }
     } else if (a.type === "equals") {
       if (a.value === undefined) bad(`"equals" needs a value`);
-    } else if (a.type === "max-length" || a.type === "min-length") {
+    } else if (a.type === "max-length" || a.type === "min-length" || a.type === "max-words" || a.type === "min-words") {
       if (typeof a.value !== "number" || !Number.isInteger(a.value) || a.value < 0) {
         bad(`"${a.type}" needs a whole number value of 0 or more`);
       }

@@ -2,7 +2,7 @@
 // Owner: lead. verify, evals, improve and bench use only this interface, never a lab's CLI directly.
 
 export type Lab = "anthropic" | "openai" | "google" | "other";
-export type AdapterId = "claude" | "codex" | "gemini" | "generic" | "fake";
+export type AdapterId = "claude" | "codex" | "gemini" | "antigravity" | "generic" | "fake";
 
 /**
  * What the agent may do. "none": answer only. "read": read files under cwd. "run": read and run shell commands

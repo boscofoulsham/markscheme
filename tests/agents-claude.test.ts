@@ -67,7 +67,9 @@ describe("claude adapter", () => {
       const { cli } = await runWith([{ stdout: success() }], {}, { tools: level as AgentRequest["tools"] });
       const argv = runCalls(cli).at(-1)!.argv;
       expect(argv[argv.indexOf("--tools") + 1]).toBe(tools);
-      expect(argv.includes("--allowedTools")).toBe(tools !== "");
+      // Reading is allowed in the working folder only; the CLI holds Grep and Glob to the same rule. A shell has no limit.
+      const allowed = { none: undefined, read: "Read(./**)", write: tools }[level];
+      expect(argv.includes("--allowedTools") ? argv[argv.indexOf("--allowedTools") + 1] : undefined).toBe(allowed);
     }
   });
 
@@ -81,11 +83,12 @@ describe("claude adapter", () => {
       DEPLOY_PASSWORD: "not for the checker",
       CLAUDE_CODE_OAUTH_TOKEN: "sign-in-token",
       CLAUDE_SESSION_INGRESS_TOKEN_FILE: "/run/token",
-      ANTHROPIC_BASE_URL: "https://gateway.invalid",
+      ANTHROPIC_BASE_URL: "https://api.anthropic.com",
       CLAUDE_CODE_REMOTE: "true",
       CLAUDE_CODE_SESSION_ID: "parent",
       CLAUDE_CODE_REMOTE_SESSION_ID: "parent-remote",
       CLAUDECODE: "1",
+      CLAUDE_ADDITIONAL_DIRECTORIES: "/mnt/more",
       CLAUDE_CODE_EFFORT_LEVEL: "max",
       HTTPS_PROXY: "http://user:pw@proxy.invalid:3128",
     };
@@ -95,11 +98,11 @@ describe("claude adapter", () => {
         MARKSCHEME_CHECKING: "1",
         CLAUDE_CODE_OAUTH_TOKEN: "sign-in-token",
         CLAUDE_SESSION_INGRESS_TOKEN_FILE: "/run/token",
-        ANTHROPIC_BASE_URL: "https://gateway.invalid",
+        ANTHROPIC_BASE_URL: "https://api.anthropic.com",
         CLAUDE_CODE_REMOTE: "true",
         HTTPS_PROXY: extra.HTTPS_PROXY,
       });
-      for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "DEPLOY_PASSWORD", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDECODE"]) {
+      for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "DEPLOY_PASSWORD", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDECODE", "CLAUDE_ADDITIONAL_DIRECTORIES"]) {
         expect(call.env[name], name).toBeUndefined();
       }
     }
@@ -109,6 +112,34 @@ describe("claude adapter", () => {
   it("keeps the paid keys only when the user says so", async () => {
     const { cli } = await runWith([{ stdout: success() }], { ANTHROPIC_API_KEY: "paid-one", MARKSCHEME_ALLOW_API_KEYS: "1" });
     expect(runCalls(cli)[0]!.env.ANTHROPIC_API_KEY).toBe("paid-one");
+  });
+
+  it("does not use a gateway, a gateway's token or a key in a header without the same opt-in as an API key", async () => {
+    const token = ["sk", "or", "v1", "paidgatewaykey"].join("-");
+    const billed: Record<string, string>[] = [
+      { ANTHROPIC_AUTH_TOKEN: token },
+      { ANTHROPIC_BASE_URL: "http://127.0.0.1:8911" },
+      { ANTHROPIC_BASE_URL: "https://anthropic.com.gateway.invalid" },
+      { ANTHROPIC_BASE_URL: "http://api.anthropic.com" },
+      { ANTHROPIC_CUSTOM_HEADERS: `X-Team: a\nX-Api-Key: ${token}` },
+      { ANTHROPIC_CUSTOM_HEADERS: `Authorization: Bearer ${token}` },
+    ];
+    for (const extra of billed) {
+      const name = Object.keys(extra)[0]!;
+      const s = setup([{ stdout: success() }], extra);
+      const result = await createClaudeAdapter(s.env).run(s.req);
+      expect(result, name).toMatchObject({ status: "skipped", reason: expect.stringContaining(name) });
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(JSON.stringify(result)).toContain("allow_api_keys");
+      // Not even "auth status": the token goes nowhere.
+      expect(s.cli.calls()).toHaveLength(0);
+      const allowed = await runWith([{ stdout: success() }], { ...extra, MARKSCHEME_ALLOW_API_KEYS: "1" });
+      expect(allowed.result.status, name).toBe("ok");
+      expect(runCalls(allowed.cli)[0]!.env[name]).toBe(extra[name]);
+      rmSync(join(dir, "bin"), { recursive: true, force: true });
+    }
+    const fine = await runWith([{ stdout: success() }], { ANTHROPIC_BASE_URL: "https://api.anthropic.com/", ANTHROPIC_CUSTOM_HEADERS: "X-Team: a" });
+    expect(fine.result.status).toBe("ok");
   });
 
   it("is skipped, not failed, when signed out (recorded from the real CLI)", async () => {

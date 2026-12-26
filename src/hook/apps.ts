@@ -16,6 +16,8 @@ export interface StopEvent {
   /** The user's request, where the app gives it. */
   prompt?: string;
   model?: string;
+  /** When the session began, in milliseconds, where its transcript shows it. */
+  startedAt?: number;
 }
 
 export interface HookAnswer {
@@ -81,12 +83,34 @@ export function readTranscript(path: string): { prompt?: string; finalMessage?: 
   return { ...(prompt ? { prompt } : {}), ...(finalMessage ? { finalMessage } : {}) };
 }
 
+/** All three apps name a transcript. Its first time stamp, or else the file's own age, is when the session began. */
+function startOf(path: string | undefined): number | undefined {
+  if (!path) return undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const info = fstatSync(fd);
+    if (!info.isFile()) return undefined;
+    const buffer = Buffer.alloc(Math.min(info.size, 64 * 1024));
+    readSync(fd, buffer, 0, buffer.length, 0);
+    const stamp = /"(?:timestamp|startTime)"\s*:\s*"([^"]{10,40})"/.exec(buffer.toString("utf8"))?.[1];
+    const time = stamp ? Date.parse(stamp) : NaN;
+    return Number.isFinite(time) ? time : info.birthtimeMs || undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function common(raw: Record<string, unknown>, finalMessage: string | undefined): StopEvent {
+  const startedAt = startOf(str(raw.transcript_path));
   return {
     sessionId: str(raw.session_id) ?? "",
     cwd: str(raw.cwd) ?? "",
     active: raw.stop_hook_active === true,
     ...(finalMessage ? { finalMessage } : {}),
+    ...(startedAt === undefined ? {} : { startedAt }),
     ...(str(raw.model) ? { model: str(raw.model) } : {}),
   };
 }

@@ -1,11 +1,14 @@
 // What every adapter does the same way: checking the request, finding the program, and telling "this checker could
 // not run" (skipped) apart from "it ran and went wrong" (error).
 
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redactText, secretValues } from "../secrets.ts";
-import { findBinary, runProcess, type ProcessOptions, type ProcessResult } from "./process.ts";
+import { onInterrupt } from "../util/interrupt.ts";
+import { launchPath, type Program } from "./program.ts";
+import { runProcess, type ProcessOptions, type ProcessResult } from "./process.ts";
 import type { AgentRequest, AgentResult, SignIn } from "./types.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -50,6 +53,7 @@ export interface Call {
   /** Name used in messages. */
   name: string;
   bin: string;
+  program: Program;
   env: Env;
   req: AgentRequest;
   started: number;
@@ -61,7 +65,7 @@ export interface Call {
  */
 export async function withCall(
   name: string,
-  binName: string,
+  program: Program,
   env: Env,
   req: AgentRequest,
   body: (call: Call, folder: string) => Promise<AgentResult>,
@@ -69,22 +73,31 @@ export async function withCall(
   const started = Date.now();
   const bad = badRequest(req);
   if (bad) return { status: "error", reason: bad, ms: 0 };
-  const bin = findBinary(binName, env);
-  if (!bin) return { status: "skipped", reason: `${name} is not installed` };
+  const bin = program.find();
+  if (!bin) return { status: "skipped", reason: program.missing().reason };
   if (!(await stat(req.cwd).catch(() => undefined))?.isDirectory()) return { status: "error", reason: "the working folder does not exist", ms: 0 };
   let folder: string | undefined;
+  let forget: (() => void) | undefined;
   try {
-    folder = await mkdtemp(join(tmpdir(), "markscheme-agent-"));
-    return await body({ name, bin, env, req, started }, folder);
+    const made = mkdtempSync(join(tmpdir(), "markscheme-agent-"));
+    folder = made;
+    forget = onInterrupt(() => rmSync(made, { recursive: true, force: true }));
+    return await body({ name, bin, program, env, req, started }, folder);
   } catch (err) {
     return { status: "error", reason: `${name} could not be run (${(err as NodeJS.ErrnoException).code ?? "unknown error"})`, ms: Date.now() - started };
   } finally {
     if (folder) await rm(folder, { recursive: true, force: true });
+    forget?.();
   }
 }
 
 export function timeLeft(call: Call): number {
   return (call.req.timeoutMs ?? DEFAULT_TIMEOUT_MS) - (Date.now() - call.started);
+}
+
+function withLaunchPath(bin: string, env: NodeJS.ProcessEnv, program: Program): NodeJS.ProcessEnv {
+  const path = launchPath(bin, env, program.avoid);
+  return path === undefined ? env : { ...env, PATH: path };
 }
 
 /** Runs the CLI for a call. Returns its output, or the AgentResult that says why there is none. */
@@ -93,7 +106,8 @@ export async function spawnCall(
   args: string[],
   opts: Pick<ProcessOptions, "env" | "stdin" | "overflow"> & { cwd?: string },
 ): Promise<{ exit: Extract<ProcessResult, { kind: "exited" }> } | { result: AgentResult }> {
-  const ran = await runProcess(call.bin, args, { ...opts, cwd: opts.cwd ?? call.req.cwd, timeoutMs: timeLeft(call), signal: call.req.signal });
+  const env = withLaunchPath(call.bin, opts.env, call.program);
+  const ran = await runProcess(call.bin, args, { ...opts, env, cwd: opts.cwd ?? call.req.cwd, timeoutMs: timeLeft(call), signal: call.req.signal });
   const ms = Date.now() - call.started;
   switch (ran.kind) {
     case "exited": return { exit: ran };
@@ -105,12 +119,12 @@ export async function spawnCall(
 }
 
 /** Runs a CLI's own "am I signed in" command. Costs no usage. Undefined when it did not answer. */
-export async function askSignIn(bin: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
-  const ran = await runProcess(bin, args, { cwd: tmpdir(), env, stdin: "", timeoutMs: SIGN_IN_TIMEOUT_MS });
+export async function askSignIn(program: Program, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string } | undefined> {
+  const bin = program.find();
+  if (!bin) return undefined;
+  const ran = await runProcess(bin, args, { cwd: tmpdir(), env: withLaunchPath(bin, env, program), stdin: "", timeoutMs: SIGN_IN_TIMEOUT_MS });
   return ran.kind === "exited" ? ran : undefined;
 }
-
-export const notInstalled = (name: string): SignIn => ({ state: "not_installed", reason: `${name} is not installed` });
 
 /** Why run() must not go ahead: known not to be usable, which includes being set up to bill an API account. */
 export function refusal(signIn: SignIn): AgentResult | undefined {

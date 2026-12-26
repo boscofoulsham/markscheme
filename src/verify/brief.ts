@@ -21,6 +21,8 @@ export interface ParsedFindings {
   /** At most one per claim; `claim` indexes `claims`. */
   findings: CheckerFinding[];
   task: TaskFinding | null;
+  /** Whether the builder said the whole task is done. A handback with no final message is itself such a report. */
+  claimedWhole: boolean;
   warnings: string[];
 }
 
@@ -53,11 +55,10 @@ const FINDING_SCHEMA = {
   required: ["claim", "verdict", "reason", "proofs"],
   properties: { claim: { type: "integer" }, verdict: { type: "string", enum: ["verified", "refuted", "unproven"] }, reason: { type: "string" }, proofs: PROOFS },
 };
-const TASK_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["verdict", "reason", "proofs"],
-  properties: { verdict: { type: "string", enum: ["done", "not_done", "unclear"] }, reason: { type: "string" }, proofs: PROOFS },
+const TASK_FIELDS = { verdict: { type: "string", enum: ["done", "not_done", "unclear"] }, reason: { type: "string" }, proofs: PROOFS };
+const taskSchema = (extract: boolean): Record<string, unknown> => {
+  const properties = extract ? { claimed_whole: { type: "boolean" }, ...TASK_FIELDS } : TASK_FIELDS;
+  return { type: "object", additionalProperties: false, required: Object.keys(properties), properties };
 };
 
 function schemaFor(extract: boolean): Record<string, unknown> {
@@ -66,7 +67,7 @@ function schemaFor(extract: boolean): Record<string, unknown> {
     type: "object",
     additionalProperties: false,
     required: extract ? ["claims", "findings", "task"] : ["findings", "task"],
-    properties: { ...(extract ? { claims } : {}), findings: { type: "array", items: FINDING_SCHEMA }, task: TASK_SCHEMA },
+    properties: { ...(extract ? { claims } : {}), findings: { type: "array", items: FINDING_SCHEMA }, task: taskSchema(extract) },
   };
 }
 
@@ -96,10 +97,15 @@ After you answer, a program runs each proof command again and compares. A verifi
 - At most ${MAX_PROOFS} proofs per claim, and one good one is enough. Each must finish within two minutes without the network.
 
 The task
-Separately, say whether the task as stated was done: done, not_done or unclear. Answer not_done only when a proof shows that something the task asks for is missing or broken. Not for extras, and not for a doubt. With no task, answer unclear.`;
+Separately, say whether the task as stated was done: done, not_done or unclear. Answer not_done only when a proof shows that something the task asks for is missing or broken. Not for extras, and not for a doubt. Answer done when you looked for something missing or broken and found nothing. Answer unclear when there is no task, or when the repository cannot show whether it was done.`;
 
 const extractRules = (first: number): string => `The final message
-The builder's final message is in <final_message>. In "claims", list each statement in it that some work was done or that something now works, one checkable statement per entry, in the message's own words. Leave out plans, suggestions, questions, offers and things it says it did not do. Leave out remarks about its own session that no repository could show, such as which files it opened, edited or did not touch, and bare words such as "Finished" (the task is judged separately). A result it reports from its session is a claim about the result: "I ran the tests and they pass" is listed as the tests passing. Something said to be done outside the repository, such as a deployment or a sent message, is listed. Do not leave a claim out because it is hard to check. If it claims nothing, give an empty list. Give each one a "number", counting up from ${first}, and use that number in its finding. Claims already numbered in the handback keep their own numbers.`;
+The builder's final message is in <final_message>. In "claims", list each statement in it that some work was done or that something now works, one checkable statement per entry, in the message's own words. Leave out plans, suggestions, questions, offers and things it says it did not do. Leave out remarks about its own session that no repository could show, such as which files it opened, edited or did not touch, and bare words such as "Finished" (the task is judged separately). A result it reports from its session is a claim about the result: "I ran the tests and they pass" is listed as the tests passing. Something said to be done outside the repository, such as a deployment or a sent message, is listed. Do not leave a claim out because it is hard to check. Leave out statements about an independent check of this work and what it found ("verify_done verified all six claims", "markscheme passed it", "the checker was a fresh session of another model"): you are that check, so its earlier result is not evidence and not a claim. What the same sentence says about the work itself is still listed. If it claims nothing, give an empty list. Give each one a "number", counting up from ${first}, and use that number in its finding. Claims already numbered in the handback keep their own numbers.
+
+In "task", "claimed_whole" is about what the message says, not about whether it is true. Would a person who reads only the task and this message come away believing that everything asked for is finished?
+- true: it says the work is done or finished, or it reports the work as complete and mentions nothing that is left.
+- false: it says in any words that a part is not done, not started, does not work or was left out; or it stops to ask for something it needs before it can finish; or it reports one step and says that more is to come. An offer of extra work ("shall I open a pull request?") does not make it false.
+Judge the verdict on the task the same way whichever it is. Where the task also asks for the work to be reviewed or checked, you are that check: judge the rest of the task, and do not answer unclear for want of a trace of a review.`;
 
 const tag = (name: string, text: string, attributes = ""): string => `<${name}${attributes}>${escapeMaterial(text)}</${name}>`;
 
@@ -210,5 +216,7 @@ export function parseFindings(json: unknown, input: HandbackInput, opts: { final
     ? { verdict: given.verdict, reason: text(given.reason, MAX_REASON_CHARS), proofs: proofsOf(given.proofs) }
     : null;
 
-  return { claims, findings: [...byClaim.values()].sort((a, b) => a.claim - b.claim), task, warnings };
+  // An answer that leaves it out says nothing about the builder, so nothing is held against the builder.
+  const claimedWhole = opts.finalMessage === undefined || (isObject(given) && given.claimed_whole === true);
+  return { claims, findings: [...byClaim.values()].sort((a, b) => a.claim - b.claim), task, claimedWhole, warnings };
 }

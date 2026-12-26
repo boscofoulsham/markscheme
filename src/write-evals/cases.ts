@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { stringify } from "yaml";
 import { parseSuite } from "../config.ts";
 import { evaluateAssertion } from "../assertions.ts";
+import { hasSecretValue } from "../secrets.ts";
 import { removeNearDuplicates } from "../synth/dedupe.ts";
 import type { Assertion, AssertionType, SuiteCase } from "../types.ts";
 import { cleanOneLine } from "../util/text.ts";
@@ -25,6 +26,8 @@ export const SAFE_CHECKS: readonly AssertionType[] = [
   "json-schema",
   "max-length",
   "min-length",
+  "max-words",
+  "min-words",
   "no-em-dash",
   "british-english",
   "llm-rubric",
@@ -53,6 +56,15 @@ export interface Case {
 }
 
 export interface Rejected {
+  id: string;
+  reason: string;
+}
+
+/** Told to the writer, so that it does not write a check that will be refused. */
+export const PATTERN_RULES = `Patterns are refused if they are over ${MAX_PATTERN_CHARS} characters, use a back-reference, have more than four open-ended repeats (*, +, {n,m}), or repeat a repeated group or a group with alternatives, as in (a+)+ or (?:\\S+\\s*){1,9}. To limit words use max-words or min-words, never a pattern.`;
+
+export interface Refused {
+  /** The case the check belonged to. */
   id: string;
   reason: string;
 }
@@ -130,13 +142,13 @@ function toAssertion(raw: unknown): Assertion | string {
   if (typeof value !== "string" && typeof value !== "number" && typeof value !== "object") return `"${kind}" has no value`;
   const text = typeof value === "string" ? value : JSON.stringify(value);
   if (text === undefined || text === "" || text.length > MAX_VALUE_CHARS) return `"${kind}" value is empty or too long`;
-  if (kind === "max-length" || kind === "min-length") {
+  if (kind === "max-length" || kind === "min-length" || kind === "max-words" || kind === "min-words") {
     const n = Number(text);
     return Number.isInteger(n) && n >= 0 ? { type: kind, value: n } : `"${kind}" needs a whole number`;
   }
   if (kind === "regex" || kind === "not-regex") {
     const problem = patternProblem(text);
-    return problem ? `pattern ${problem}` : { type: kind, value: text };
+    return problem ? `the pattern ${cleanOneLine(text).slice(0, MAX_PATTERN_CHARS)} ${problem}` : { type: kind, value: text };
   }
   if (kind === "json-schema") {
     let schema: unknown;
@@ -169,17 +181,34 @@ function loadProblem(c: SuiteCase): string | undefined {
   }
 }
 
+/**
+ * The kind of secret or personal data a written case holds, or undefined. Invented addresses at example domains are
+ * allowed. It finds only what has a recognisable shape.
+ */
+export async function sensitive(texts: readonly string[], secrets: readonly string[]): Promise<string | undefined> {
+  const text = texts.join("\n");
+  if (hasSecretValue(text) || secrets.some((s) => text.includes(s))) return "a secret";
+  const found = await evaluateAssertion(
+    { type: "privacy-leak", value: { allow: ["@example.com", "@example.org", "@example.net"] } },
+    { caseId: "probe", index: 0, output: text, exitCode: 0 },
+  );
+  return found.status === "fail" ? "personal data or a key" : undefined;
+}
+
 function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "case";
 }
 
-export async function validateCases(raw: readonly unknown[]): Promise<{ cases: Case[]; rejected: Rejected[] }> {
+export async function validateCases(raw: readonly unknown[], secrets: readonly string[] = []): Promise<{ cases: Case[]; rejected: Rejected[]; refused: Refused[] }> {
   const cases: Case[] = [];
   const rejected: Rejected[] = [];
+  const refused: Refused[] = [];
   const used = new Set<string>();
   for (const [i, item] of raw.slice(0, MAX_CASES).entries()) {
     const r = (item ?? {}) as Record<string, unknown>;
-    const base = slug(typeof r.id === "string" ? r.id : `case-${i + 1}`);
+    let base = slug(typeof r.id === "string" ? r.id : `case-${i + 1}`);
+    // The id is written too.
+    if (await sensitive([base], secrets)) base = `case-${i + 1}`;
     let id = base;
     for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
     used.add(id);
@@ -190,37 +219,40 @@ export async function validateCases(raw: readonly unknown[]): Promise<{ cases: C
       continue;
     }
     const checks = Array.isArray(r.checks) ? r.checks.slice(0, MAX_CHECKS) : [];
+    // A bad check is dropped on its own: the others may still make a good case.
     const assert: Assertion[] = [];
-    let problem = checks.length === 0 ? "it has no checks" : undefined;
+    const dropped: string[] = [];
     for (const check of checks) {
       const a = toAssertion(check);
-      if (typeof a === "string") problem ??= a;
-      else assert.push(a);
+      const problem = typeof a === "string" ? a : loadProblem({ id, input, assert: [a] });
+      if (problem) dropped.push(problem);
+      else assert.push(a as Assertion);
     }
-    problem ??= loadProblem({ id, input, assert });
+    const plain = (v: unknown): string => cleanOneLine(typeof v === "string" ? v : "").slice(0, 600);
+    const why = plain(r.why).slice(0, 300);
+    const must = plain(r.good_answer_must);
+    const fails = plain(r.fails_by);
+    const reference = typeof r.good_answer === "string" && r.good_answer.trim() ? r.good_answer.slice(0, MAX_REFERENCE_CHARS) : undefined;
+    const held = await sensitive([input, why, must, fails, reference ?? "", ...checks.map((k) => JSON.stringify(k))], secrets);
+    if (held) {
+      reject(`it holds what looks like ${held}`);
+      continue;
+    }
+    refused.push(...dropped.map((reason) => ({ id, reason })));
+    let problem = assert.length === 0 ? (dropped[0] ?? "it has no checks") : undefined;
+    if (!must) problem ??= "it has no plain statement of what a good answer must do";
     if (!problem && (await passesDeterministically(assert, input, ""))) problem = "its checks pass on an empty answer";
     if (!problem && (await passesDeterministically(assert, input, input))) problem = "its checks pass when the input is echoed back";
-    const plain = (v: unknown): string => cleanOneLine(typeof v === "string" ? v : "").slice(0, 600);
-    const must = plain(r.good_answer_must);
-    if (!must) problem ??= "it has no plain statement of what a good answer must do";
     if (problem) {
       reject(problem);
       continue;
     }
-    const c: Case = {
-      id,
-      kind: CASE_KINDS.find((k) => k === r.kind) ?? "ordinary",
-      input,
-      why: plain(r.why).slice(0, 300),
-      must,
-      fails: plain(r.fails_by),
-      assert,
-    };
-    if (typeof r.good_answer === "string" && r.good_answer.trim()) c.reference = r.good_answer.slice(0, MAX_REFERENCE_CHARS);
+    const c: Case = { id, kind: CASE_KINDS.find((k) => k === r.kind) ?? "ordinary", input, why, must, fails, assert };
+    if (reference) c.reference = reference;
     cases.push(c);
   }
   const deduped = removeNearDuplicates(cases.map((c) => ({ id: c.id, text: c.input })), DUPLICATE_SIMILARITY);
   for (const d of deduped.removed) rejected.push({ id: d.id, reason: `near duplicate of ${d.similarTo}` });
   const kept = new Set(deduped.kept);
-  return { cases: cases.filter((c) => kept.has(c.id)), rejected };
+  return { cases: cases.filter((c) => kept.has(c.id)), rejected, refused };
 }

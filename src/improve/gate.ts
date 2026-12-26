@@ -1,5 +1,5 @@
-// The gate: is the candidate really better on the held-out cases? A paired sign-flip test on per-case pass rates,
-// at alpha divided by the number of looks ever taken at this held-out set.
+// The gate: is the candidate really better on the held-out cases? A paired sign-flip test on per-case pass rates.
+// Look k at a held-out set is tested at alpha / (k (k + 1)), and those sum to alpha over any number of looks.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pairedBootstrap, signFlipTest } from "../stats/index.ts";
@@ -33,6 +33,8 @@ export function logLook(path: string, record: Record<string, unknown>): void {
   appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`);
 }
 
+export const thresholdFor = (alpha: number, look: number): number => alpha / (look * (look + 1));
+
 /** How many cases must all move the same way before the sign-flip test can reach the threshold: p = 2^(1-m). */
 export function casesNeeded(threshold: number): number {
   return Math.max(1, Math.ceil(1 - Math.log2(threshold) - 1e-9));
@@ -53,14 +55,14 @@ export interface GateResult {
   difference: number;
   interval: [number, number];
   p: number;
-  /** The smallest mean difference in pass rate that could have passed: whole cases going from fail to pass. */
-  smallestDetectable: number;
+  /** The fewest cases that must differ between the versions for the test to be able to pass at all. */
+  needed: number;
   /** Cases that always passed before and now always fail. */
   broken: string[];
 }
 
 export function judgePairs(pairs: readonly CasePair[], alpha: number, look: number): GateResult {
-  const threshold = alpha / look;
+  const threshold = thresholdFor(alpha, look);
   const diffs = pairs.map((p) => p.candidate - p.current);
   const test = signFlipTest(diffs, { iterations: 100_000 });
   const boot = pairedBootstrap(pairs.map((p) => p.current), pairs.map((p) => p.candidate));
@@ -90,7 +92,7 @@ export function judgePairs(pairs: readonly CasePair[], alpha: number, look: numb
     difference,
     interval: [boot.lo, boot.hi],
     p: test.pTwoSided,
-    smallestDetectable: Math.min(1, casesNeeded(threshold) / pairs.length),
+    needed: casesNeeded(threshold),
     broken,
   };
 }

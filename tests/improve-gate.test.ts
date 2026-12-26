@@ -14,10 +14,10 @@ describe("gate", () => {
   it("knows how many cases the test needs", () => {
     expect([casesNeeded(0.05), casesNeeded(0.025), casesNeeded(0.05 / 4)]).toEqual([6, 7, 8]);
   });
-  it("keeps six of six, but not on a second look", () => {
-    const six = pairs(...Array.from({ length: 6 }, (): [number, number] => [0, 1]));
-    expect(judgePairs(six, 0.05, 1)).toMatchObject({ verdict: "keep", difference: 1, p: 0.03125 });
-    expect(judgePairs(six, 0.05, 2)).toMatchObject({ verdict: "not enough evidence", threshold: 0.025 });
+  it("keeps seven of seven, but not on a second look", () => {
+    const seven = pairs(...Array.from({ length: 7 }, (): [number, number] => [0, 1]));
+    expect(judgePairs(seven, 0.05, 1)).toMatchObject({ verdict: "keep", difference: 1, p: 0.015625, threshold: 0.025 });
+    expect(judgePairs(seven, 0.05, 2)).toMatchObject({ verdict: "not enough evidence", threshold: 0.05 / 6 });
   });
   it("rejects a case that always passed and now always fails, however good the rest", () => {
     const r = judgePairs(pairs(...Array.from({ length: 12 }, (): [number, number] => [0, 1]), [1, 0]), 0.05, 1);
@@ -88,7 +88,7 @@ describe("check wording", () => {
 });
 
 describe("the two held-out tests together", () => {
-  const six = judgePairs(pairs(...Array.from({ length: 6 }, (): [number, number] => [0, 1])), 0.05, 1);
+  const six = judgePairs(pairs(...Array.from({ length: 7 }, (): [number, number] => [0, 1])), 0.05, 1);
   const none = judgePairs(pairs([1, 1]), 0.05, 1);
   const judge = (wins: number, losses: number, p: number, prefers: string) => ({ status: "ok" as const, wins, losses, ties: 0, p, prefers });
   it("keeps only when both pass", () => {

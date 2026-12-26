@@ -101,16 +101,16 @@ describe("improve", () => {
     const { fake, deps: d } = deps(GOOD);
     const t = io(dir);
     expect(await cmdImprove(args(dir), t, d)).toBe(1);
-    expect(t.out()).toMatch(/at least 6/);
+    expect(t.out()).toMatch(/at least 7/);
     expect(fake.requests).toHaveLength(0);
   });
 
   it("raises the bar with every look at the same held-out set", async () => {
-    const dir = project(HELD.slice(0, 6));
+    const dir = project(HELD.slice(0, 7));
     await cmdImprove(args(dir), io(dir), deps(GOOD).deps);
     const t = io(dir);
-    expect(await cmdImprove(args(dir), t, deps(GOOD).deps)).toBe(1);
-    expect(t.out()).toMatch(/at least 7/);
+    expect(await cmdImprove(args(dir, "--force"), t, deps(GOOD).deps)).toBe(1);
+    expect(t.out()).toMatch(/at least 8/);
   });
 
   it("does not test a candidate that drops a safety rule", async () => {
@@ -147,7 +147,7 @@ describe("improve", () => {
     writeFileSync(join(dir, "l.jsonl"), label);
     for (const failures of ["r.json", "l.jsonl"]) {
       const { fake, deps: d } = deps((n) => `# Shed\nAnswer members.\nTry number ${n}.\n`);
-      await cmdImprove(args(dir, "--failures", join(dir, failures)), io(dir), d);
+      await cmdImprove(args(dir, "--failures", join(dir, failures), "--force"), io(dir), d);
       for (const p of proposerPrompts(fake)) {
         expect(p.prompt.toLowerCase()).not.toMatch(/purple/);
         expect(p.prompt).toContain("It does not ask about the drill");

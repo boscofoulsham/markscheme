@@ -26,7 +26,7 @@ Exit codes: `bench` 0, or 1 when no arm could be measured. `choose` 0 with a cho
 ```yaml
 arms:
   - id: haiku                      # unique
-    adapter: claude                # claude | codex | gemini | generic | fake
+    adapter: claude                # claude | codex | gemini | antigravity | generic | fake
     model: claude-haiku-5-5        # optional; the app's default otherwise
     effort: low                    # optional
     skill: skills/check-the-answer # optional: a SKILL.md or its folder, relative to this file

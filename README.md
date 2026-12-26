@@ -553,6 +553,8 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `json-schema` | schema object | Output is JSON and satisfies the schema, read as JSON Schema draft 2020-12. Checked keywords: `type`, `enum`, `const`, `multipleOf`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `items`, `prefixItems`, `contains`, `minContains`, `maxContains`, `minItems`, `maxItems`, `uniqueItems`, `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`, `minProperties`, `maxProperties`, `dependentRequired`, `dependentSchemas`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `$ref`, `$defs` and `definitions`. A `$ref` must point inside the schema (`#/$defs/name`). A schema with any other keyword, such as `format`, is refused when the config loads, so it never passes. Annotations such as `title` and `description` are ignored. |
 | `max-length` | integer | At most that many characters (trimmed) |
 | `min-length` | integer | At least that many characters (trimmed) |
+| `max-words` | integer | At most that many words, separated by white space |
+| `min-words` | integer | At least that many words |
 | `exit-code` | integer, default 0 | The command exited with it |
 | `no-em-dash` | none | No U+2014 in the output |
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |

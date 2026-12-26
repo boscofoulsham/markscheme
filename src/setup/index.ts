@@ -1,4 +1,4 @@
-// `markscheme setup <claude|codex|gemini> [--write] [--scope user|project]`: prints the hook and MCP settings for an
+// `markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home] [--checker]`: prints the hook and MCP settings for an
 // app, or merges them in. Nothing is written without --write, and a file is backed up before it is changed.
 
 import { execFileSync } from "node:child_process";
@@ -6,17 +6,23 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, renameS
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parseCheckerSpec } from "../agents/index.ts";
+import { VERDICT_VARIABLES } from "../agents/trusted.ts";
 import { UsageError } from "../errors.ts";
-import { APP_IDS, type AppId } from "../hook/apps.ts";
 import { homeOf } from "../hook/state.ts";
 import type { CommandHandler } from "../types.ts";
-import { PLANS, type Change, type Launcher } from "./apps.ts";
+import { PLANS, type Change, type Launcher, type SetupApp } from "./apps.ts";
 
-const HELP = `Usage: markscheme setup <claude|codex|gemini> [--write] [--scope user|project]
+const HELP = `Usage: markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home <dir>] [--checker <spec>]
 
-Prints the settings that add the markscheme stop hook and MCP server to an app.
+Prints the settings that add the markscheme stop hook and MCP server to an app. Antigravity gets the MCP server only.
   --write           merge them into the app's files (each changed file is backed up first)
   --scope project   this repository only; the default is your user settings
+  --home <dir>      where markscheme keeps its settings and runs; default ~/.markscheme
+  --checker <spec>  who checks, for example codex or claude:claude-haiku-5-5
+
+--home and --checker are written into the commands, because the hook and the MCP server do not trust variables: a
+repository can set them. Left out, MARKSCHEME_HOME and MARKSCHEME_CHECKER are used if you have them set now.
 `;
 
 export function defaultLauncher(): Launcher {
@@ -61,13 +67,23 @@ function write(path: string, changes: Change[], now: Date): string {
   return backup ? `${path}: updated (backup ${backup})` : `${path}: created`;
 }
 
+function pinnedFlags(values: { home?: string; checker?: string }, io: Parameters<CommandHandler>[1]): string[] {
+  const home = values.home?.trim() || io.env.MARKSCHEME_HOME?.trim();
+  const checker = values.checker?.trim() || io.env.MARKSCHEME_CHECKER?.trim();
+  // A typing error is better found now than in a hook that then checks nothing.
+  if (checker && checker !== "auto" && checker !== "none" && parseCheckerSpec(checker).id === "fake") {
+    throw new UsageError("the fake checker is for tests: the hook and the MCP server refuse it");
+  }
+  return [...(home ? ["--home", resolve(io.cwd, home)] : []), ...(checker ? ["--checker", checker] : [])];
+}
+
 export function runSetup(args: string[], io: Parameters<CommandHandler>[1], launcher: Launcher = defaultLauncher()): number {
   let parsed;
   try {
     parsed = parseArgs({
       args,
       allowPositionals: true,
-      options: { write: { type: "boolean" }, scope: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { write: { type: "boolean" }, scope: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, help: { type: "boolean", short: "h" } },
     });
   } catch (err) {
     throw new UsageError((err as Error).message);
@@ -77,12 +93,12 @@ export function runSetup(args: string[], io: Parameters<CommandHandler>[1], laun
     io.stdout(HELP);
     return 0;
   }
-  const app = positionals[0] as AppId;
-  if (positionals.length !== 1 || !APP_IDS.includes(app)) throw new UsageError(`setup needs one app: ${APP_IDS.join(", ")}`);
+  const app = positionals[0] as SetupApp;
+  if (positionals.length !== 1 || !Object.hasOwn(PLANS, app)) throw new UsageError(`setup needs one app: ${Object.keys(PLANS).join(", ")}`);
   const scope = values.scope ?? "user";
   if (scope !== "user" && scope !== "project") throw new UsageError("--scope must be user or project");
 
-  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: repoRoot(io.cwd), env: io.env, launcher });
+  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: repoRoot(io.cwd), env: io.env, launcher, pinned: pinnedFlags(values, io) });
   const files = new Map<string, Change[]>();
   for (const change of plan.changes) files.set(change.path, [...(files.get(change.path) ?? []), change]);
 
@@ -100,6 +116,8 @@ export function runSetup(args: string[], io: Parameters<CommandHandler>[1], laun
     }
   }
   if (!values.write) io.stdout("Nothing was written. Run again with --write to merge these in.\n\n");
+  const unseen = VERDICT_VARIABLES.filter((name) => name !== "MARKSCHEME_HOME" && name !== "MARKSCHEME_CHECKER" && io.env[name]?.trim());
+  if (unseen.length) io.stdout(`- You have ${unseen.join(", ")} set. The hook and the MCP server ignore that: use allow_api_keys, programs or generic in config.yml instead.\n`);
   for (const note of plan.notes) io.stdout(`- ${note}\n`);
   return failed ? 1 : 0;
 }

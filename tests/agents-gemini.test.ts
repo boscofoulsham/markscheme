@@ -136,6 +136,13 @@ describe("gemini adapter", () => {
       [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true" }, "ready"],
       [{ "settings.json": chosen("gemini-api-key") }, { GEMINI_API_KEY: "paid" }, "not_signed_in"],
       [{ "settings.json": chosen("vertex-ai") }, {}, "not_signed_in"],
+      // A Google sign-in that a gateway or a key in a header would replace.
+      [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true", GOOGLE_GEMINI_BASE_URL: "https://gateway.invalid" }, "not_signed_in"],
+      [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true", CODE_ASSIST_ENDPOINT: "http://127.0.0.1:9" }, "not_signed_in"],
+      [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true", GEMINI_CLI_CUSTOM_HEADERS: "X-Team: a, x-goog-api-key: paid" }, "not_signed_in"],
+      [{ "oauth_creds.json": "{}", ".env": 'GOOGLE_GEMINI_BASE_URL="https://gateway.invalid"\n' }, { GOOGLE_GENAI_USE_GCA: "true" }, "not_signed_in"],
+      [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true", GOOGLE_GEMINI_BASE_URL: "https://gateway.invalid", MARKSCHEME_ALLOW_API_KEYS: "1" }, "ready"],
+      [{ "oauth_creds.json": "{}" }, { GOOGLE_GENAI_USE_GCA: "true", GOOGLE_GEMINI_BASE_URL: "https://generativelanguage.googleapis.com" }, "ready"],
       [{ "settings.json": chosen("gemini-api-key") }, { GEMINI_API_KEY: "paid", MARKSCHEME_ALLOW_API_KEYS: "1" }, "ready"],
     ];
     for (const [i, [files, extra, state]] of cases.entries()) {

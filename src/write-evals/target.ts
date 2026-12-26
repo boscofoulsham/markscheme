@@ -15,6 +15,8 @@ const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "coverage", ".markscheme"]);
 const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa).*|credentials(\.json)?)$/i;
 
+const GENERATED = new Set(["dev.yml", "flagged.yml", "sidecar.json", "manifest.json", "looks.jsonl"]);
+
 export interface Target {
   kind: "file" | "skill" | "repo";
   path: string;
@@ -68,6 +70,10 @@ export function copyTarget(target: Target, dest: string, exclude: readonly strin
     if (from !== target.path && isFile(join(from, "heldout.yml"))) return;
     for (const name of readdirSync(from).sort()) {
       const source = join(from, name);
+      // Beside a held-out file, everything markscheme wrote there stays out too.
+      if (GENERATED.has(name) && isFile(join(from, "heldout.yml"))) continue;
+      // Backups that improve made are not part of the target.
+      if (/\.bak-\d{4}-\d\d-\d\dT/.test(name)) continue;
       if (name === "heldout.yml" || hidden.some((h) => source === h || source.startsWith(h + sep))) continue;
       const stat = lstatSync(source);
       if (stat.isDirectory()) {

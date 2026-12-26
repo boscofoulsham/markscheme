@@ -23,16 +23,24 @@ export interface SessionState {
   /** Set when the loop governor said stop: no more blocking in this session. */
   stopped: boolean;
   lastVerdict?: Verdict;
-  /** The first claim the last check did not verify, until a later check clears it. */
-  open?: { verdict: "refuted" | "unproven"; claim: string };
+  /** What the last check did not verify, until a later check clears it. `claims` leaves out the task itself. */
+  open?: { verdict: "refuted" | "unproven"; claim: string; claims?: string[] };
   claimsSeen: string[];
   task?: string;
+  /** The last prompt taken into `task`. */
+  prompt?: string;
+  /** The question the agent last ended on, while the run waits for the answer. */
+  asked?: string;
+  /** The files as they were at the last stop, and in which repository. */
+  files?: { repo: string; state: string };
+  /** Hashes of the handback files already checked in this session. */
+  handbacks: string[];
   runId?: string;
   runFinished?: boolean;
   rounds: Round[];
 }
 
-export const emptyState = (): SessionState => ({ blocks: 0, unprovenAsked: false, stopped: false, claimsSeen: [], rounds: [] });
+export const emptyState = (): SessionState => ({ blocks: 0, unprovenAsked: false, stopped: false, claimsSeen: [], handbacks: [], rounds: [] });
 
 export const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -68,17 +76,9 @@ export function loadState(env: Record<string, string | undefined>, app: string, 
 export function saveState(env: Record<string, string | undefined>, app: string, sessionId: string, state: SessionState): void {
   state.rounds = state.rounds.slice(-20);
   state.claimsSeen = state.claimsSeen.slice(-100);
+  state.handbacks = state.handbacks.slice(-50);
   writeJson(dirOf(env), sessionFile(app, sessionId), state);
 }
 
-const repoFile = (repo: string): string => `repo-${sha(repo).slice(0, 32)}.json`;
-
-/** The handback file last checked for this repo, so an old one does not start a check in every new session. */
-export function lastHandbackHash(env: Record<string, string | undefined>, repo: string): string | undefined {
-  const hash = readJson(join(dirOf(env), repoFile(repo)))?.handback;
-  return typeof hash === "string" ? hash : undefined;
-}
-
-export function saveHandbackHash(env: Record<string, string | undefined>, repo: string, hash: string): void {
-  writeJson(dirOf(env), repoFile(repo), { handback: hash });
-}
+/** The handback file that belongs to one session, so that no other session is judged by it. */
+export const handbackName = (sessionId: string): string => `handback-${sha(sessionId).slice(0, 8)}.json`;

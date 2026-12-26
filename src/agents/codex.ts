@@ -3,16 +3,18 @@
 //
 // Limits: not run live in this project, as no sign-in was available. The sandbox is codex's own: "read-only" or
 // "workspace-write", with no network for commands. It has no way to turn its shell off, so "none" runs read-only.
+// "read-only" stops writing, not reading: the agent can read any file the user can. Codex documents permission profiles
+// with rules for reading, but --sandbox outranks them, and they could not be tried here, so they are not used.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { dropNulls, parseAnswer, schemaInstruction, toStrictSchema, validate } from "./answer.ts";
-import { askSignIn, failure, notInstalled, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
-import { allowsApiKeys, childEnvironment } from "./env.ts";
-import { findBinary } from "./process.ts";
+import { askSignIn, failure, refusal, rememberReady, spawnCall, withCall, type Env } from "./common.ts";
+import { allowsApiKeys, childEnvironment, HOW_TO_ALLOW, isGateway } from "./env.ts";
+import { labProgram } from "./program.ts";
 import type { AgentAdapter, AgentRequest, AgentResult, AgentUsage, SignIn } from "./types.ts";
+import { CODEX_BIN_VARIABLE } from "./variables.ts";
 
-export const CODEX_BIN_VARIABLE = "MARKSCHEME_CODEX_BIN";
 const NAME = "codex CLI";
 /** The access token of a workspace sign-in. */
 const SIGN_IN_VARIABLES = ["CODEX_ACCESS_TOKEN"];
@@ -83,27 +85,28 @@ function readEvents(stdout: string): Events {
   return events;
 }
 
-export function createCodexAdapter(env: Env): AgentAdapter {
-  const binName = env[CODEX_BIN_VARIABLE]?.trim() || "codex";
+export function createCodexAdapter(env: Env, avoid: readonly string[] = []): AgentAdapter {
+  const program = labProgram(NAME, "codex", CODEX_BIN_VARIABLE, env, avoid);
   const childEnv = (): NodeJS.ProcessEnv => childEnvironment(env, SIGN_IN_VARIABLES);
 
   const signIn = rememberReady(async (): Promise<SignIn> => {
-    const bin = findBinary(binName, env);
-    if (!bin) return notInstalled(NAME);
+    if (!program.find()) return program.missing();
+    const gateway = isGateway(env.OPENAI_BASE_URL, ["openai.com"]);
+    if (gateway && !allowsApiKeys(env)) return { state: "not_signed_in", reason: `${NAME} is set by OPENAI_BASE_URL to use a gateway, not a subscription; ${HOW_TO_ALLOW}` };
     if (allowsApiKeys(env) && env.CODEX_API_KEY) return { state: "ready" };
-    const status = await askSignIn(bin, ["login", "status"], childEnv());
+    const status = await askSignIn(program, ["login", "status"], childEnv());
     const text = status ? `${status.stdout}\n${status.stderr}` : "";
     if (/not logged in/i.test(text)) return { state: "not_signed_in", reason: `${NAME} is not signed in; run "codex login"` };
     const how = /logged in using ([^\r\n]*)/i.exec(text)?.[1];
     if (how === undefined || status?.code !== 0) return { state: "unknown", reason: `${NAME} did not say whether it is signed in` };
     if (!allowsApiKeys(env) && /api key|bedrock/i.test(how)) {
-      return { state: "not_signed_in", reason: `${NAME} is signed in with an API key, not a subscription; MARKSCHEME_ALLOW_API_KEYS=1 allows it` };
+      return { state: "not_signed_in", reason: `${NAME} is signed in with an API key, not a subscription; ${HOW_TO_ALLOW}` };
     }
     return { state: "ready" };
   });
 
   async function run(req: AgentRequest): Promise<AgentResult> {
-    return withCall(NAME, binName, env, req, async (call, folder) => {
+    return withCall(NAME, program, env, req, async (call, folder) => {
       const refused = refusal(await signIn());
       if (refused) return refused;
       const files: { lastMessage: string; schema?: string } = { lastMessage: join(folder, "last-message.txt") };

@@ -22,13 +22,16 @@ function arm(id: string, quality: number[], ms: number, extra: Partial<BenchArm>
     planned: quality.length,
     completed: quality.length,
     errors: 0,
+    timeouts: 0,
+    unjudged: 0,
+    outside: 0,
     notes: [],
     quality: null,
     passRate: null,
     ms: null,
     tokens: null,
     kinds: {},
-    cases: quality.map((q, i) => ({ caseId: `c${i}`, kind: "sort", attempts: 1, errors: 0, quality: q, passRate: q === 1 ? 1 : 0, ms: ms + i, inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 })),
+    cases: quality.map((q, i) => ({ caseId: `c${i}`, kind: "sort", attempts: 1, errors: 0, timeouts: 0, unjudged: 0, quality: q, passRate: q === 1 ? 1 : 0, ms: ms + i, inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 })),
     ...extra,
   };
 }
@@ -93,6 +96,60 @@ describe("choose", () => {
     expect(c).toMatchObject({ model: "model-a", confidence: "weak" });
   });
 
+  it("leaves out an arm that lacks some of the cases, and judges the rest on all of theirs", () => {
+    const partial = arm("partial", ones(3), 500, { status: "incomplete" });
+    const bad = arm("bad", [...ones(6), ...zeros(6)], 100);
+    const c = chooseArm(bench(arm("good", ones(12), 900), bad, partial), { kind: "sort" });
+    expect(c.arm).toBe("good");
+    expect(c.alternatives.find((a) => a.arm === "partial")!.reason).toMatch(/3 of the 12 cases.*lacks 9/);
+    expect(c.alternatives.find((a) => a.arm === "bad")!.reason).toMatch(/0\.50 is below/);
+  });
+
+  it("never picks an arm the report shows as clearly worse than another candidate", () => {
+    const b = bench(arm("top", [...ones(8), 0.9], 900), arm("mid", [...ones(8), 0.8], 500), arm("low", [...ones(8), 0.7], 100));
+    b.comparisons = [{ scope: "all", metric: "quality", a: "mid", b: "low", n: 9, meanDiff: -0.1, lo: null, hi: null, p: 0.001, pAdjusted: 0.01, verdict: "a better", detectable: null, minChangedCases: 6 }];
+    const c = chooseArm(b, { kind: "sort", prefer: "speed" });
+    expect(c.arm).toBe("mid");
+    expect(c.alternatives.find((a) => a.arm === "low")!.reason).toMatch(/clearly worse on quality than mid/);
+  });
+
+  it("does not take an arm for faster because it timed out on the slow case", () => {
+    const steady = arm("steady", ones(10), 5000);
+    const hang = arm("hang", [0, ...ones(9)], 4000);
+    steady.cases[0]!.ms = 60_000;
+    Object.assign(hang.cases[0]!, { errors: 1, timeouts: 1, ms: 30_000 });
+    const c = chooseArm(bench(steady, hang), { kind: "sort", prefer: "speed" });
+    expect(c.confidence).toBe("weak");
+    expect(c.reason).toMatch(/hang had 1 error/);
+    hang.cases.forEach((x) => (x.ms = x.caseId === "c0" ? 30_000 : 5000 + Number(x.caseId.slice(1))));
+    expect(chooseArm(bench(steady, hang), { kind: "sort" }).arm).toBe("steady");
+    // The same lead with no error on either side is clear.
+    const quick = arm("quick", ones(10), 4000);
+    quick.cases[0]!.ms = 30_000;
+    expect(chooseArm(bench(steady, quick), { kind: "sort", prefer: "speed" })).toMatchObject({ arm: "quick", confidence: "clear" });
+  });
+
+  it("prefers the higher score within a tie on quality, and says it is weak", () => {
+    const b = bench(arm("higher", ones(8), 900), arm("faster", [...ones(7), 0], 100));
+    const c = chooseArm(b, { kind: "sort" });
+    expect(c).toMatchObject({ arm: "higher", confidence: "weak" });
+    expect(c.reason).toMatch(/highest score.*weak/);
+    expect(chooseArm(b, { kind: "sort", prefer: "speed" }).arm).toBe("faster");
+  });
+
+  it("gives null for a placeholder model, and the skill of every alternative", () => {
+    const plain = arm("plain", ones(8), 100, { adapter: "generic", lab: "other", model: null, modelsReported: ["generic-default"] });
+    const skilled = arm("skilled", ones(8), 900, { skill: { path: "skills/x", sha256: "0" } });
+    const c = chooseArm(bench(plain, skilled), { kind: "sort" });
+    expect(c).toMatchObject({ arm: "plain", model: null });
+    expect(c.alternatives[0]).toMatchObject({ arm: "skilled", skill: "skills/x" });
+    expect(chooseArm(bench(arm("a", ones(8), 1, { model: null, modelsReported: ["real-1"] })), { kind: "sort" }).model).toBe("real-1");
+  });
+
+  it("lists the kinds there are when the one asked for is not among them", () => {
+    expect(chooseArm(bench(arm("a", ones(8), 1)), { kind: "debug" }).reason).toMatch(/no cases of kind "debug".*sort/);
+  });
+
   it("is a command that reads bench.json", async () => {
     const p = project(`arms:\n  - id: a\n    adapter: claude\n    model: m1\n`);
     await cmdBench(["--suite", p.suite, "--arms", p.arms, "--out", "out"], io(p.dir), fakes({ claude: { lab: "anthropic" } }));
@@ -102,6 +159,7 @@ describe("choose", () => {
     const u = io(p.dir);
     expect(await cmdChoose(["--bench", "out/bench.json", "--kind", "nope"], u)).toBe(1);
     expect(u.out()).toContain("none");
+    expect(u.out()).toMatch(/count, sort/);
     writeFileSync(join(p.dir, "bad.json"), "{}");
     await expect(cmdChoose(["--bench", "bad.json", "--kind", "sort"], u)).rejects.toThrow(/bench/);
     await expect(cmdChoose(["--kind", "sort"], u)).rejects.toThrow(/--bench/);

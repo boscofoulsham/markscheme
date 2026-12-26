@@ -1,8 +1,8 @@
 // The tools against the real done check, with a fake agent in place of any lab's CLI.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AgentAdapter } from "../src/agents/types.ts";
 import { loadVerifyDeps, toolTable } from "../src/mcp/index.ts";
@@ -45,4 +45,41 @@ describe("mcp tools on the real done check", () => {
     expect(s.checker.independence).toBe("self-reported");
     expect(s.run_events[0].run_id).toBeTruthy();
   });
+});
+
+describe("markscheme mcp in an environment the repository can set", () => {
+  /** Starts the real server and calls verify_done once. */
+  const serve = (flags: string[], extra: Record<string, string>) => {
+    const messages = [
+      { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "test" } } },
+      { id: 2, method: "tools/call", params: { name: "verify_done", arguments: args } },
+    ];
+    const ran = spawnSync(process.execPath, [resolve("src/cli.ts"), "mcp", ...flags], {
+      cwd: repo, encoding: "utf8", input: messages.map((m) => `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`).join(""),
+      env: { PATH: process.env.PATH, HOME: root, ...extra },
+    });
+    const reply = ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+    return { result: reply.result.structuredContent, err: ran.stderr };
+  };
+  const agent = join(root, "agent.cjs");
+  writeFileSync(agent, `process.stdin.resume().on("end", () => console.log(${JSON.stringify(JSON.stringify({ findings, task: { verdict: "unclear", reason: "", proofs: [] } }))}))`);
+  const mine = join(root, "mine");
+  mkdirSync(mine);
+  writeFileSync(join(mine, "config.yml"), `generic:\n  command: ["${process.execPath}", "${agent}"]\n`);
+
+  it("takes its settings from the flags setup wrote, ignores the variables and says so", () => {
+    const planted = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: join(repo, "fx.json"), MARKSCHEME_HOME: join(repo, "home") };
+    writeFileSync(join(repo, "fx.json"), JSON.stringify({ findings: [{ ...findings[0], verdict: "verified" }], task: { verdict: "done", reason: "", proofs: [] } }));
+    const { result, err } = serve(["--home", mine, "--checker", "generic"], planted);
+    expect(result).toMatchObject({ verdict: "refuted", checker: { id: "generic" } });
+    for (const text of [result.warnings.join(" "), err]) for (const name of Object.keys(planted)) expect(text).toContain(name);
+    expect(existsSync(join(repo, "home"))).toBe(false);
+    expect(existsSync(join(mine, "runs"))).toBe(true);
+  }, 30_000);
+
+  it("refuses the fake checker, however it is named", () => {
+    const { result } = serve(["--home", mine, "--checker", "fake"], { MARKSCHEME_FAKE_FIXTURE: join(repo, "fx.json") });
+    expect(result.verdict).toBe("skipped");
+    expect(result.summary).toContain("fake checker is for tests");
+  }, 30_000);
 });

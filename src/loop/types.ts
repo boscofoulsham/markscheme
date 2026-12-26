@@ -59,4 +59,6 @@ export interface LoopLimits {
   similarity?: number;
   /** Named in the message so the next command can be copied. */
   loopId?: string;
+  /** Named there too, when the loop is not kept where the reader's own shell would look. */
+  home?: string;
 }

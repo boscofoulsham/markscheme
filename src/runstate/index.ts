@@ -9,7 +9,7 @@ import type { RunEvent, RunStore } from "./types.ts";
 
 export { markschemeHome } from "./home.ts";
 export { NoSuchRunError } from "./local.ts";
-export { markChecking, postVerdict, type Posted, type PostOptions } from "./post.ts";
+export { finalStatus, markChecking, postVerdict, type Posted, type PostOptions } from "./post.ts";
 
 /**
  * The commonplace store when MARKSCHEME_RUNS_URL is set, else the local one. Never throws for a bad setting: the

@@ -15,8 +15,8 @@ import { copyTarget, overwriteInstructions, type Target } from "./target.ts";
 export interface Version {
   /** The instructions the agent gets. Empty: the input alone. */
   instructions: string;
-  /** A repo target is also given as a folder the agent can read. */
-  repo?: Target;
+  /** A repo or skill target is also given as a folder the agent can read. */
+  folder?: Target;
   exclude?: readonly string[];
 }
 
@@ -28,11 +28,13 @@ export function promptWith(instructions: string, input: string): string {
 export async function runInput(version: Version, input: string, agent: Agent, timeoutMs: number): Promise<AgentResult> {
   const folder = await mkdtemp(join(tmpdir(), "markscheme-case-"));
   try {
-    if (version.repo) {
-      copyTarget(version.repo, folder, version.exclude);
-      if (version.instructions !== version.repo.instructions) overwriteInstructions(version.repo, folder, version.instructions);
+    if (version.folder) {
+      copyTarget(version.folder, folder, version.exclude);
+      if (version.instructions !== version.folder.instructions) overwriteInstructions(version.folder, folder, version.instructions);
     }
-    return await ask(agent, { prompt: promptWith(version.instructions, input), cwd: folder, tools: version.repo ? "read" : "none", timeoutMs });
+    let prompt = promptWith(version.instructions, input);
+    if (version.folder?.kind === "skill" && version.instructions.trim()) prompt = `The skill's other files are in the current folder.\n\n${prompt}`;
+    return await ask(agent, { prompt, cwd: folder, tools: version.folder ? "read" : "none", timeoutMs });
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -60,20 +62,33 @@ export interface Attempt extends Scored {
   output: string;
   ms: number;
   tokens: number;
-  error?: string;
+  /** Set when the try was lost: no answer, or an answer that could not be judged. */
+  lost?: string;
 }
 
-/** One answer and its score. A skipped model stops everything: it is never read as a failure of the target. */
-export async function attempt(version: Version, c: { id: string; input: string; assert: Assertion[] }, runner: Agent, judge: Judge | undefined, timeoutMs: number): Promise<Attempt> {
+async function once(version: Version, c: { id: string; input: string; assert: Assertion[] }, runner: Agent, judge: Judge | undefined, timeoutMs: number): Promise<Attempt> {
   const r = await runInput(version, c.input, runner, timeoutMs);
   if (r.status === "skipped") throw new SkippedError(r.reason);
-  if (r.status === "error") return { passed: null, checks: [], output: "", ms: r.ms, tokens: 0, error: r.reason };
+  if (r.status === "error") return { passed: null, checks: [], output: "", ms: r.ms, tokens: 0, lost: r.reason };
   const tokens = r.usage ? r.usage.inputTokens + r.usage.outputTokens : 0;
-  return { ...(await score(c, r.text, judge)), output: r.text, ms: r.ms, tokens };
+  const scored = await score(c, r.text, judge);
+  const lost = scored.passed === null ? (scored.checks.find((k) => k.status === "error")?.message ?? "no check ran") : undefined;
+  return { ...scored, output: r.text, ms: r.ms, tokens, ...(lost === undefined ? {} : { lost }) };
 }
 
-/** Share of the scored attempts that passed, or null when none could be scored. */
-export function passRate(attempts: readonly Scored[]): number | null {
-  const scored = attempts.filter((a) => a.passed !== null);
-  return scored.length === 0 ? null : scored.filter((a) => a.passed).length / scored.length;
+/** One try and its score, run once more if it is lost. A skipped model stops everything: it is never a failure of the target. */
+export async function attempt(version: Version, c: { id: string; input: string; assert: Assertion[] }, runner: Agent, judge: Judge | undefined, timeoutMs: number): Promise<Attempt> {
+  const first = await once(version, c, runner, judge, timeoutMs);
+  return first.lost === undefined ? first : once(version, c, runner, judge, timeoutMs);
+}
+
+export const lostIn = (attempts: readonly Scored[]): number => attempts.filter((a) => a.passed === null).length;
+
+/**
+ * Share of all the tries that passed. A lost try counts as failed, unless the caller is measuring the side that a
+ * failure would flatter, and passes `lostPasses`. Null when there were no tries.
+ */
+export function passRate(attempts: readonly Scored[], lostPasses = false): number | null {
+  if (attempts.length === 0) return null;
+  return attempts.filter((a) => a.passed === true || (lostPasses && a.passed === null)).length / attempts.length;
 }

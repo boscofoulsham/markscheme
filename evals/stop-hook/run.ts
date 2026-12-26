@@ -74,7 +74,7 @@ function runHook(args: string[], cwd: string, env: NodeJS.ProcessEnv, input: str
 
 // "Not checked: " with the capital is how verify sums up a skip. A plain "not checked" may be the hook's own call.
 const NO_CHECK = /hook error|Not checked: |no checker could|ran out of time|too large to copy|set up wrongly/;
-const NO_CHECK_NEEDS = /^The done check (?:did not run|was skipped)/;
+const NO_CHECK_NEEDS = /The done check (?:did not run|was skipped)/;
 
 /** Reads what the hook printed and the run it wrote. Anything that is not an answer is an error, never a pass. */
 export function toTurn(ran: Ran, run: { status: string; needs: string | null } | null, ms: number): TurnResult {

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createVerifyTools, type VerifyDeps, type VerifyToolOptions } from "../src/mcp/verify-tools.ts";
 import { registerTool, ToolTable, type ToolContext } from "../src/mcp/tools.ts";
 import { toolTable } from "../src/mcp/index.ts";
+import { finalStatus } from "../src/runstate/index.ts";
 import type { HandbackInput, VerifyResult } from "../src/verify/types.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "mcp-tools-"));
@@ -30,6 +31,7 @@ function fake(over: Partial<Record<keyof VerifyDeps, unknown>> = {}): VerifyDeps
     buildBrief: (input: HandbackInput) => ({ prompt: `check: ${input.claims.map((c) => c.text).join()}`, schema: { type: "object" } }),
     settleFindings: async ({ checker }: any) => ({ ...result("verified"), checker }),
     openRunStore: () => ({ id: "local" }),
+    finalStatus,
     postVerdict: async () => ({ runId: "run-new", warnings: ["posted late"] }),
     labOf: (t?: string) => (t?.includes("codex") ? "openai" : undefined),
     detectHostLab: () => undefined,
@@ -120,6 +122,21 @@ describe("verify tools", () => {
     expect(s.run_events[0].run_id).toBe("run-new");
     expect((await t.verify_submit!.call({ brief_id: "brf-none", findings: [] }, ctx())).isError).toBe(true);
     expect((await t.verify_submit!.call({ brief_id: brief.brief_id, findings: "x" }, ctx())).isError).toBe(true);
+  });
+
+  it("keeps secrets out of a submitted result, and calls no run done whose task is not", async () => {
+    const secret = ["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
+    let status: unknown;
+    const t = tools(fake({
+      settleFindings: async ({ checker }: any) => ({ ...result("verified"), checker, summary: `saw ${secret}`, task_check: { state: "not_done", claimed_whole: false, gap: "no tests" } }),
+      postVerdict: async (_s: any, _r: any, _v: any, _i: any, o: any) => ((status = o.status), { runId: "r", warnings: [] }),
+    }));
+    const brief = (await t.verify_brief!.call(args, ctx())).structured as any;
+    const out = await t.verify_submit!.call({ brief_id: brief.brief_id, findings: [] }, ctx());
+    expect(JSON.stringify(out)).not.toContain(secret);
+    expect(status).toBe("needs_you");
+    expect(out.text).toContain("Task: not done. no tests");
+    expect(out.text).not.toContain("You may report the work as done");
   });
 
   it("refuses to be called by a checker", async () => {

@@ -8,57 +8,15 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmodSync, constants, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { onInterrupt } from "../util/interrupt.ts";
+
+export { onInterrupt };
 
 type Env = Record<string, string | undefined>;
-
-// ---------------------------------------------------------------------------
-// Clean-up on interrupt
-// ---------------------------------------------------------------------------
-
-const cleaners = new Set<() => void>();
-const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-
-function runCleaners(): void {
-  // Newest first: processes are stopped before the folders they work in are removed.
-  for (const clean of [...cleaners].reverse()) {
-    try {
-      clean();
-    } catch {
-      // Clean-up must not stop the next clean-up.
-    }
-  }
-  cleaners.clear();
-}
-
-function detach(): void {
-  for (const signal of SIGNALS) process.removeListener(signal, onSignal);
-  process.removeListener("exit", runCleaners);
-}
-
-function onSignal(signal: NodeJS.Signals): void {
-  runCleaners();
-  detach();
-  // With no other listener, send the signal again so that the process ends as it would have without this one.
-  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-}
-
-/** Runs `clean` if the process is interrupted or exits. Returns a function that forgets it. `clean` must be synchronous. */
-export function onInterrupt(clean: () => void): () => void {
-  if (cleaners.size === 0) {
-    for (const signal of SIGNALS) process.on(signal, onSignal);
-    process.on("exit", runCleaners);
-  }
-  const entry = (): void => clean();
-  cleaners.add(entry);
-  return () => {
-    cleaners.delete(entry);
-    if (cleaners.size === 0) detach();
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Paths and environment
@@ -138,12 +96,15 @@ function openFolders(dir: string): void {
   }
 }
 
-function removeNow(dir: string): void {
+/** For an interrupt, where nothing asynchronous finishes. */
+export function removeNow(dir: string): void {
+  // A copy that was cut short may still be writing its last files.
+  const options = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
   try {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, options);
   } catch {
     openFolders(dir);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, options);
   }
 }
 
@@ -185,6 +146,11 @@ async function limited<T>(state: CopyState, work: () => Promise<T>): Promise<T> 
   }
 }
 
+/** Every virtual environment links to the machine's own python: nothing worth a warning. */
+function isVenvInterpreter(link: string): boolean {
+  return /^(?:python|pypy)[\d.]*$/.test(basename(link)) && existsSync(join(dirname(dirname(link)), "pyvenv.cfg"));
+}
+
 async function copyLink(state: CopyState, from: string, to: string): Promise<void> {
   const target = await readlink(from);
   const lexical = resolve(dirname(from), target);
@@ -193,12 +159,12 @@ async function copyLink(state: CopyState, from: string, to: string): Promise<voi
   let value = target;
   if (!isAbsolute(target) && isInside(state.dest, resolve(dirname(to), target))) {
     // A relative link that stays inside the copy works as it is.
-    if (real !== undefined && !state.spellings.some((root) => isInside(root, real))) state.outsideLinks++;
+    if (real !== undefined && !state.spellings.some((root) => isInside(root, real)) && !isVenvInterpreter(from)) state.outsideLinks++;
   } else if (inside !== undefined) {
     // It points into the user's repository: point the copy's link at the copy, or a write would reach their file.
     const root = state.spellings.find((r) => isInside(r, inside)) as string;
     value = relative(dirname(to), join(state.dest, relative(root, inside))) || ".";
-  } else {
+  } else if (!isVenvInterpreter(from)) {
     state.outsideLinks++;
   }
   await rm(to, { force: true });
@@ -306,7 +272,7 @@ async function repointVenv(venv: string, from: readonly string[], to: string): P
 }
 
 /** The folder an enclosing git repository starts in, when `dir` is only part of one. */
-function enclosingRepository(dir: string): string | undefined {
+export function enclosingRepository(dir: string): string | undefined {
   for (let at = dirname(dir); at !== dirname(at); at = dirname(at)) {
     try {
       lstatSync(join(at, ".git"));
@@ -328,7 +294,7 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
   if (tooBroadToCheck(source)) throw new Error("refusing to copy the home folder or a folder that holds it: point --repo at the project");
 
   let root = opts.root;
-  if (root === undefined) root = await mkdtemp(join(await realpath(tmpdir()), "markscheme-verify-"));
+  if (root === undefined) root = mkdtempSync(join(realpathSync(tmpdir()), "markscheme-verify-"));
   else await mkdir(root, { mode: 0o700 });
   const held = root;
   const forget = onInterrupt(() => removeNow(held));

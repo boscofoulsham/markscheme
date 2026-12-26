@@ -96,6 +96,18 @@ describe("governorFor", () => {
     expect(governor(state([["all tests pass"], ["all tests pass"], ["all tests pass"]])).action).toBe("stop");
     expect(readdirSync(join(dir, "home", "loops"))).toHaveLength(1);
   });
+  it("prints a command that runs as it stands, in a shell that knows nothing of the hook's home", () => {
+    const governor = governorFor({ MARKSCHEME_HOME: join(dir, "it's home") });
+    governor(state([["all tests pass"]]));
+    const { message } = governor(state([["all tests pass"], ["all tests pass"]]));
+    expect(message).toContain("loop_check");
+    const line = message.split("\n").find((l) => l.includes("loop diagnose")) as string;
+    const command = line
+      .replace('--why "..."', '--why "The suite was never run after the last edit"')
+      .replace('--change "..."', '--change "Run the suite from a script before handing back"')
+      .replace(/--kind .*/, "--kind fix_cause");
+    expect(execFileSync("bash", ["-c", command], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, MARKSCHEME_HOME: join(dir, "other") }, encoding: "utf8" })).toContain("continue");
+  });
   it("sees a diagnosis recorded between checks", async () => {
     const governor = governorFor(env);
     governor(state([["all tests pass"]]));

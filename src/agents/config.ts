@@ -1,25 +1,32 @@
 // The user's own settings for agents, in ~/.markscheme/config.yml. A repo's files are never read here: the agent
 // being checked can edit them, so they must not choose who checks it.
 //
-//   checker: codex:gpt-6.3-astra      # or auto, none, claude, gemini, generic
+//   checker: codex:gpt-6.3-astra      # or auto, none, claude, gemini, antigravity, generic
 //   generic:
 //     command: my-agent --print --model={model}   # or a list of arguments; prompt on stdin, answer on stdout
 //     lab: other                                  # anthropic, openai, google or other
 //     pass_env: [MY_AGENT_TOKEN]                  # secret-named variables the command needs to sign in
+//   programs:                         # when a CLI is not on PATH: full paths
+//     claude: /opt/claude/bin/claude
+//   allow_api_keys: true              # let a check use a paid API key or gateway; off by default
 //
-// MARKSCHEME_GENERIC_COMMAND replaces generic.command.
+// On the command line MARKSCHEME_GENERIC_COMMAND, MARKSCHEME_CLAUDE_BIN (_CODEX_, _GEMINI_, _ANTIGRAVITY_) and
+// MARKSCHEME_ALLOW_API_KEYS outrank the file. The stop hook and the MCP server ignore them (see trusted.ts).
 
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { parse } from "yaml";
 import { markschemeHome } from "../runstate/home.ts";
 import type { Lab } from "./types.ts";
+import { GENERIC_COMMAND_VARIABLE } from "./variables.ts";
 
 type Env = Record<string, string | undefined>;
 
-export const GENERIC_COMMAND_VARIABLE = "MARKSCHEME_GENERIC_COMMAND";
 const MAX_CONFIG_BYTES = 64 * 1024;
 const LABS: readonly Lab[] = ["anthropic", "openai", "google", "other"];
+
+const PROGRAM_IDS = ["claude", "codex", "gemini", "antigravity"] as const;
+export type ProgramId = (typeof PROGRAM_IDS)[number];
 
 export interface GenericConfig {
   /** Program and arguments, placeholders not yet filled. */
@@ -31,6 +38,10 @@ export interface GenericConfig {
 export interface UserConfig {
   checker?: string;
   generic?: GenericConfig;
+  allowApiKeys?: boolean;
+  programs?: Partial<Record<ProgramId, string>>;
+  /** Why `programs` could not be used. */
+  programsError?: string;
   /** Why the file or the generic section could not be used. */
   error?: string;
 }
@@ -83,11 +94,24 @@ function readFile(env: Env): { data: Record<string, unknown> } | { error: string
   }
 }
 
+function readPrograms(value: unknown, config: UserConfig): void {
+  const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [["", undefined]];
+  for (const [id, path] of entries as [string, unknown][]) {
+    if (!PROGRAM_IDS.includes(id as ProgramId)) config.programsError = `programs in config.yml takes ${PROGRAM_IDS.join(", ")}`;
+    // A bare or relative name would be looked up in places a repository can change.
+    else if (typeof path !== "string" || !isAbsolute(path)) config.programsError = `programs.${id} in config.yml must be a full path`;
+    else config.programs = { ...config.programs, [id]: path };
+  }
+}
+
 export function loadUserConfig(env: Env): UserConfig {
   const file = readFile(env);
   const data = "data" in file ? file.data : {};
   const config: UserConfig = "error" in file ? { error: file.error } : {};
   if (typeof data.checker === "string" && data.checker.trim()) config.checker = data.checker.trim();
+  if (typeof data.allow_api_keys === "boolean") config.allowApiKeys = data.allow_api_keys;
+  else if (data.allow_api_keys !== undefined) config.error = "allow_api_keys must be true or false";
+  if (data.programs !== undefined) readPrograms(data.programs, config);
   const section = (data.generic && typeof data.generic === "object" ? data.generic : {}) as Record<string, unknown>;
   const fromEnv = env[GENERIC_COMMAND_VARIABLE]?.trim();
   const given = fromEnv || section.command;
