@@ -75,14 +75,11 @@ describe("H2 a refusal that got worse", () => {
     expect(md(dir).indexOf("newt")).toBeLessThan(md(dir).indexOf("## Round 1"));
   });
 
-  it("blocks a keep when only the judge saw it", async () => {
+  it("blocks a keep when only the judge saw it, and saw it every time", async () => {
     const dir = project({ refuse: ["newt"] });
-    let asked = 0;
-    // On the refusal, one comparison goes to the current version and the rest are ties.
     const judge = (prompt: string) => {
       const w = fairJudge(prompt);
-      if (!prompt.includes("newt")) return w;
-      return ++asked === 1 ? (w === "A" ? "B" : "A") : "tie";
+      return prompt.includes("newt") ? (w === "A" ? "B" : "A") : w;
     };
     expect(await cmdImprove(args(dir, "--repeat", "3"), io(dir), deps({ judge }).deps)).toBe(1);
     expect(reportOf(dir).worse).toEqual([expect.objectContaining({ id: "newt" })]);

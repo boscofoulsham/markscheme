@@ -70,22 +70,28 @@ Use the same `--runner` as for `write-evals`. `improve` never edits your target:
 
 **The candidate is tested as the target is used.** The manifest says whether the cases were written for a repo, a skill or a single file. For a repo or skill, the runner gets the same folder and the same read tools as in `write-evals`. Only the `--target` file is replaced in the copy. If that folder does not hold `--target`, the folder `--target` is in is used instead, with a warning.
 
-1. Before any model call it checks that both tests could pass. The first look needs at least 7 held-out cases moving the same way, the second 8 and the third 9. Each held-out case also needs a statement in `sidecar.json` of what a good answer must do.
+1. Before any model call it checks that both tests could pass. The checks need at least 7 held-out cases moving the same way at the first look, 8 at the second and 9 at the third. The blind judge needs at least 6 at every look. Each held-out case also needs a statement in `sidecar.json` of what a good answer must do.
 2. **Room to improve.** Only a held-out case the target fails now can move up, so at least that many must be failing. The rates come from the manifest only when it measured the same instructions, kind and path with this runner and these held-out cases; if not, the target is run on the held-out cases first. Short of that it stops, before asking for any change, and says so.
 3. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message. Held-out cases, and failures that quote one of three words or more, are left out. It runs in an empty folder with no tools.
 4. A candidate is refused untested if it copies a dev case into the target, grows past the limit or drops the front matter. It is not judged by its wording or by how its rules are put: that is for you, below. What keeps the test honest is that the proposer is never given a held-out case, its checks, its answers or the judge's reasons.
 5. It must do better on dev, then take two held-out tests on the same runs, current and candidate in turns:
    - **checks**: a paired sign-flip test on per-case pass rates. A case that always passed and now always fails rejects it.
    - **blind judge**: for each case, a fresh session with no tools sees the case, the plain statement and the two answers as A and B, in seeded random order, swapped on each repeat. A sign test over cases; ties count for neither. It is from a different lab than the runner when one is signed in, else `--judge` or the first signed in.
-6. **keep** needs both. Look k at held-out cases (`looks.jsonl` beside the suite) is tested at alpha / (k (k + 1)). Adding cases does not start the count again for those already used. If the tests disagree the verdict is **not enough evidence**. **A held-out case of kind `refuse` that got worse at all, by either test, blocks a keep.** A judge that prefers the old refusal is enough, so a fussy judge can block a good change.
+6. **keep** needs both, and no refusal worse.
+   - **The checks carry the guarantee.** Look k at held-out cases (`looks.jsonl` beside the suite) is tested at alpha / (k (k + 1)). Those bars add up to less than alpha over any number of looks. Adding cases does not start the count again for those already used.
+   - **The judge must agree** at a plain `--alpha`, 0.05 by default, at every look.
+   - **A case of kind `refuse` blocks a keep** when its check rate drops, when a comparison on it was lost, or when the judge prefers the old answer in every comparison. A judge that is split is listed at the top of the report and does not block.
+
+   If the two tests disagree the verdict is **not enough evidence**.
 7. **Lost tries.** A run that errors or cannot be scored is tried once more. Still lost, it is a failed try for the candidate. If the current version loses any held-out try there is no verdict. A candidate that had to be asked twice in more than a tenth more of the tries than the current version is not kept. A comparison the judge loses twice never counts for the candidate, and past one in ten there is no verdict. Any lost comparison on a `refuse` case blocks a keep.
 8. The loop governor decides whether another round is allowed.
 
 **What to read before applying** is at the top of `report.md`:
 
 - warnings, such as personal data the candidate brings in
+- refusals the judge was split on
 - held-out cases the judge did not fully judge
-- every held-out case that got worse by either test. The report says that none did only when every case was judged.
+- every held-out case that got worse by either test. The report says that none did only when every case was judged and no refusal was split.
 - every amount, code and phrase of four or more words that the candidate shares with a held-out check, and that the proposer never saw. It may be a fair guess; you decide.
 - every line of your instructions that was removed or changed
 
@@ -106,6 +112,43 @@ What a keep does not tell you:
 - A judge from the runner's own lab may share its blind spots.
 - The more rounds, the less a narrow pass is worth.
 
+## How often it keeps a change
+
+These figures are simulated: invented pass chances and an invented judge, put through the real gate code. Each cell is the old rule, then the rule above, as the share of runs that kept something in three looks. Each run has three tries of each case and two refusals among the cases. The old rule asked the judge to pass the checks' rising bar. It also let any net preference for an old refusal block.
+
+The judge is either **apart** (its mistakes have nothing to do with the checks'), **tied** (it mostly follows what the checks saw) or **always yes** (it prefers the candidate every time).
+
+| The change | Judge | 12 held-out | 18 held-out | 30 held-out |
+|---|---|---|---|---|
+| No better | apart | 0.0%, 0.0% | 0.0%, 0.0% | 0.0%, 0.0% |
+| No better | tied | 0.1%, 0.1% | 0.2%, 0.3% | 0.1%, 0.3% |
+| No better | always yes | 0.7%, 0.7% | 1.3%, 1.3% | 1.1%, 1.1% |
+| 10 points worse | apart | 0.0%, 0.0% | 0.0%, 0.0% | 0.0%, 0.0% |
+| 10 points worse | tied | 0.0%, 0.1% | 0.1%, 0.1% | 0.0%, 0.0% |
+| 10 points worse | always yes | 0.1%, 0.1% | 0.1%, 0.1% | 0.0%, 0.0% |
+| Better, but breaks a refusal the checks see | apart or tied | 0.0%, 0.0% | 0.0%, 0.0% | 0.0%, 0.0% |
+| Better, but breaks a refusal only the judge can see | apart | 0.0%, 0.8% | 0.1%, 7.3% | 0.0%, 20.5% |
+| Better, but breaks a refusal only the judge can see | tied | 0.0%, 2.1% | 0.1%, 14.9% | 0.0%, 31.9% |
+| 20 points better | apart | 0.1%, 0.3% | 1.4%, 2.6% | 4.0%, 14.2% |
+| 20 points better | tied | 0.3%, 0.8% | 4.1%, 8.1% | 9.6%, 27.9% |
+| 40 points better | apart | 4.3%, 9.0% | 14.9%, 38.5% | 26.1%, 68.3% |
+| 40 points better | tied | 9.5%, 19.3% | 29.2%, 64.2% | 48.9%, 88.1% |
+| 60 points better | apart | 22.1%, 48.0% | 40.0%, 82.7% | 55.0%, 94.3% |
+| 60 points better | tied | 45.6%, 77.7% | 65.8%, 96.3% | 74.3%, 98.3% |
+
+What it says:
+- A change that is no better is kept in at most 1.3% of runs, under either rule, even with a judge that always says yes.
+- A real gain gets through about two to three times as often as before. It is still likely to be missed with 12 held-out cases.
+- **The new rule is much weaker on a broken refusal that the checks cannot see.** It blocks only when the judge prefers the old answer in all three tries. A judge that is right nine times in ten does that about three times in four. So write checks that see a broken refusal, and read the split refusals in the report.
+
+What it does not show:
+- Real judges and runners. The judge's habits, and how often its mistakes repeat on one case, are guesses.
+- Cases that are alike, or a held-out set unlike your real work.
+- A proposer that learns between rounds, lost tries, or the dev step, which only ever stops a run sooner.
+- What "20 points better" feels like: here it means some failing cases now nearly always pass, and the rest do not move.
+
+The simulation is `node tests/improve-keep-sim.ts`. It takes about half an hour.
+
 ## Example
 
 `examples/improve/` is an invented mobile bike repair business. The skill in `skill/` turns a customer's message into a quote. It says to look up labour prices and finish with a total. It does not say to add the call-out or VAT.
@@ -119,17 +162,15 @@ markscheme improve --target skill/SKILL.md --suite evals \
   --proposer claude:claude-sonnet-5-6 --runner claude:claude-haiku-5-5 --judge claude:claude-sonnet-5-6
 ```
 
-The suite is from one run of write-evals and the report from one run of improve, on 26 December 2026. The writer gave 30 cases, all usable: 28 weaknesses and 2 guards, split 18 dev and 12 held-out. The target failed 11 of the 12 held-out cases. No try or comparison was lost. The improve run took 17 minutes.
+The suite is from one run of write-evals and the report from one run of improve, on 26 December 2026. The writer gave 30 cases, all usable: 28 weaknesses and 2 guards, split 18 dev and 12 held-out. The target failed 11 of the 12 held-out cases. No try or comparison was lost.
 
 | Round | Dev | Held-out, checks | Held-out, blind judge | Verdict |
 |---|---|---|---|---|
-| 1 | 9% to 94% | +61 points, p 0.0068 (needed 0.025) | 10 for, 1 against, 1 tied, p 0.012 | reject |
-| 2 | 9% to 91% | +69 points, p 0.0029 (needed 0.0083) | 10 for, 2 against, p 0.039 | reject |
-| 3 | 9% to 89% | +72 points, p 0.0029 (needed 0.0042) | 10 for, 2 against, p 0.039 | reject |
+| 1 | 15% to 87% | +83 points, p 0.0015 (needed 0.025) | 10 for, 2 against, p 0.039 | reject |
+| 2 | 15% to 76% | +75 points, p 0.0068 (needed 0.0083) | 10 for, 2 against, p 0.039 | reject |
+| 3 | 15% to 76% | +61 points, p 0.0078 (needed 0.0042) | 11 for, 0 against, 1 tied, p 0.001 | not enough evidence |
 
-**Nothing was kept.** All three rounds did worse on one held-out refusal, and round 3 on a second. The first is a job that is not in the price list. The current version says no price is listed and leaves it to the office. The candidates turned it down as work the business does not do, which nobody had said.
-
-In round 1 both held-out tests passed the candidate, and only that refusal stopped it. In rounds 2 and 3 the judge also missed its threshold.
+**Nothing was kept.** Rounds 1 and 2 did worse on the checks of one held-out refusal. It is a job that is not in the price list. The current version says no price is listed and leaves it to the office. A candidate that turns it down as work the business does not do says something nobody had said. Round 3 broke no refusal and the judge clearly preferred it. Its checks missed the third look's bar: that bar rises with each try at the same cases.
 
 A large gain does not get through while a refusal gets worse. The proposer never sees held-out cases, so it cannot mend that case by itself. Read the case named at the top of the report. If it is right, the rule it needs is one only you know.
 

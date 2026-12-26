@@ -43,6 +43,29 @@ export interface CasePreference {
   reasons: string[];
   /** A comparison on this case was lost, so nothing says it is no worse. */
   unjudged?: true;
+  /** Comparisons that preferred the current version, out of those made. */
+  against: number;
+  compared: number;
+}
+
+/** What one try of one case came to. A try with identical answers is no comparison and has no vote. */
+export type Vote = Preference | "lost";
+
+/** A case with a lost comparison never counts for the candidate: the one not seen might have gone the other way. */
+export function caseVerdict(id: string, votes: readonly Vote[], reasons: string[]): CasePreference {
+  const count = (v: Vote) => votes.filter((x) => x === v).length;
+  const unsure = count("lost") > 0;
+  const score = count("candidate") - count("current");
+  return { id, preference: score > 0 && !unsure ? "candidate" : score < 0 ? "current" : "tie", reasons, ...(unsure ? { unjudged: true as const } : {}), against: count("current"), compared: votes.length };
+}
+
+/** The sign test over cases; ties count for neither. */
+export function tally(judge: string, cases: CasePreference[], lost: number): Extract<JudgeResult, { status: "ok" }> {
+  const wins = cases.filter((r) => r.preference === "candidate").length;
+  const losses = cases.filter((r) => r.preference === "current").length;
+  const p = mcnemar(wins, losses).pValue;
+  const prefers = wins > losses ? "candidate" : losses > wins ? "current" : "neither";
+  return { status: "ok", judge, wins, losses, ties: cases.length - wins - losses, lost, p, prefers, cases };
 }
 
 /** Comparisons the judge has answered, by case and try, so that a run stopped part way asks only for the rest. */
@@ -98,19 +121,18 @@ export async function blindJudge(cases: readonly JudgedCase[], judges: readonly 
     return undefined;
   };
   const results = await mapLimit(cases, 3, async (c, i): Promise<CasePreference> => {
-    let score = 0;
-    let unsure = false;
+    const votes: Vote[] = [];
     const reasons: string[] = [];
     for (let r = 0; r < c.current.length; r++) {
       const current = c.current[r];
       const candidate = c.candidate[r];
       if (candidate === undefined) {
-        score--;
+        votes.push("current");
         reasons.push("current preferred: the candidate gave no answer");
         continue;
       }
       if (current === undefined) {
-        unsure = true;
+        votes.push("lost");
         continue;
       }
       if (current.trim() === candidate.trim()) continue;
@@ -123,23 +145,21 @@ export async function blindJudge(cases: readonly JudgedCase[], judges: readonly 
         answered[key] = answer;
       } else {
         lost++;
-        unsure = true;
+        votes.push("lost");
         continue;
       }
-      if (answer.winner === "tie") continue;
+      if (answer.winner === "tie") {
+        votes.push("tie");
+        continue;
+      }
       const forCandidate = (answer.winner === "A") === swapped;
-      score += forCandidate ? 1 : -1;
+      votes.push(forCandidate ? "candidate" : "current");
       // The reason names letters, so say which letter the preferred version had.
       reasons.push(`${forCandidate ? "candidate" : "current"} preferred (it was answer ${answer.winner}): ${answer.reason.slice(0, 300)}`);
     }
-    // A case with a lost comparison never counts for the candidate: the one not seen might have gone the other way.
-    return { id: c.id, preference: score > 0 && !unsure ? "candidate" : score < 0 ? "current" : "tie", reasons, ...(unsure ? { unjudged: true as const } : {}) };
+    return caseVerdict(c.id, votes, reasons);
   });
   if (stopped) return { status: "skipped", reason: stopped, lost, stopped: true };
   if (lost > comparisons * MAX_LOST_SHARE) return { status: "skipped", reason: `the judge lost ${lost} of ${comparisons} comparisons, after one retry each: ${lostReason}`, lost };
-  const wins = results.filter((r) => r.preference === "candidate").length;
-  const losses = results.filter((r) => r.preference === "current").length;
-  const p = mcnemar(wins, losses).pValue;
-  const prefers = wins > losses ? "candidate" : losses > wins ? "current" : "neither";
-  return { status: "ok", judge: used || "none needed", wins, losses, ties: results.length - wins - losses, lost, p, prefers, cases: results };
+  return tally(used || "none needed", results, lost);
 }

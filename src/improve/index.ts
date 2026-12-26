@@ -17,7 +17,7 @@ import { attempt, lostIn, passRate, type Attempt, type Version } from "../write-
 import { checkOutFiles, countAdvice, countFor, DEV_FILE, EVAL_FILES, HELDOUT_FILE, MANIFEST_FILE, readSidecar, shellQuote, SIDECAR_FILE, wroteIt, writeAtomic } from "../write-evals/suite.ts";
 import { copyTarget, hidden, loadTarget, MAX_INSTRUCTION_CHARS, sha256, type Target } from "../write-evals/target.ts";
 import { MAX_FAILURES, mentions, normalise, readFailures, withoutHeldout, type Failure } from "./failures.ts";
-import { casesNeeded, combine, countLooks, judgePairs, logLook, LOOKS_FILE, thresholdFor, type CasePair, type GateResult, type Verdict } from "./gate.ts";
+import { casesNeeded, countLooks, heldoutVerdict, logLook, LOOKS_FILE, thresholdFor, type CasePair, type GateResult, type Verdict } from "./gate.ts";
 import { DEFAULT_MAX_GROWTH, GROWTH_SLACK, guardCandidate, MAX_TARGET_CHARS } from "./guards.ts";
 import { blindJudge, pickJudges, type Answered, type JudgedCase, type JudgeResult } from "./judge.ts";
 import { removedLines, unifiedDiff } from "./patch.ts";
@@ -44,8 +44,9 @@ markscheme improve --apply <report folder>
   A second step, after you have read the report. It backs up the target and puts the kept candidate in its place,
   and refuses if the target has changed since. improve never edits the target in the run that made the change.
 
-Keep needs both: the checks on the held-out cases, and the blind judge preferring the candidate. A held-out case
-of kind refuse that got worse at all blocks it, and so does one the judge did not fully judge. The judge needs the plain statements in the suite's sidecar.json.
+Keep needs both: the checks on the held-out cases passing this look's bar, and the blind judge preferring the
+candidate at --alpha. A held-out case of kind refuse blocks it when its checks drop, when a comparison on it was
+lost, or when the judge prefers the old answer every time. A split judge is listed for you to read. The judge needs the plain statements in the suite's sidecar.json.
 
 Exit 0 keep or applied, 1 reject, not enough evidence or not applied, 2 usage, 3 no model ran,
 4 stopped part way (finished rounds are saved; a limit while judging can be resumed).
@@ -68,6 +69,10 @@ interface Round {
   worse?: Worse[];
   removed?: string[];
   warnings?: string[];
+  /** The p the blind judge had to reach. */
+  judgeBar?: number;
+  /** Refusals where the judge preferred the old answer some times and not others. Listed, not blocking. */
+  split?: Array<{ id: string; against: number; compared: number; reason: string }>;
   /** Held-out cases with a comparison the judge did not give. */
   unjudged?: Array<{ id: string; kind: string }>;
   /** Amounts, codes and long phrases of held-out checks that the candidate holds and the proposer never saw. */
@@ -121,8 +126,10 @@ interface Heldout {
   judge?: JudgeResult;
   worse: Worse[];
   unjudged: NonNullable<Round["unjudged"]>;
+  split: NonNullable<Round["split"]>;
   verdict: Verdict;
   reason: string;
+  disagree?: boolean;
   /** Set when no judge could run any more and the verdict still hangs on one. */
   held?: Held;
 }
@@ -169,7 +176,7 @@ export async function evaluateHeldout(
   const retried = { current: retriedBy("current"), candidate: retriedBy("candidate") };
   if (lost.current > 0) {
     const why = done.find((d) => d.arm === "current" && d.result.lost !== undefined)!.result.lost;
-    return { lost, retried, pairs: [], worse: [], unjudged: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
+    return { lost, retried, pairs: [], worse: [], unjudged: [], split: [], verdict: "not enough evidence", reason: `no verdict: the current version lost ${lost.current} of ${cases.length * s.repeat} held-out tries, after one retry each (${why})` };
   }
   const pairs: CasePair[] = cases.map((c) => ({ id: c.id, current: passRate(of(c.id, "current"))!, candidate: passRate(of(c.id, "candidate"))! }));
   const answers = (id: string, arm: string) => of(id, arm).map((a) => (a.lost === undefined ? a.output : undefined));
@@ -188,26 +195,19 @@ export async function evaluateHeldout(
 /** The verdict from held-out answers already given. */
 async function conclude(held: Held, judges: readonly Agent[], alpha: number, look: number, timeoutMs: number): Promise<Heldout> {
   const { pairs, retried, tries, kinds } = held;
-  const checks = judgePairs(pairs, alpha, look);
   const judge = await blindJudge(held.judged, judges, look, timeoutMs, held.answered);
-  const worse: Worse[] = pairs.flatMap((pair) => {
-    const judged = judge.status === "ok" ? judge.cases.find((k) => k.id === pair.id) : undefined;
-    if (pair.candidate >= pair.current && judged?.preference !== "current") return [];
-    const reason = judged?.reasons.find((r) => r.startsWith("current preferred")) ?? "";
-    return [{ id: pair.id, kind: kinds[pair.id]!, checks: [pair.current, pair.candidate] as [number, number], judge: judged?.preference ?? "not judged", reason }];
+  const { checks, verdict, reason, disagree, ...found } = heldoutVerdict(pairs, kinds, judge, alpha, look);
+  const caseOf = (id: string) => (judge.status === "ok" ? judge.cases.find((k) => k.id === id) : undefined);
+  const against = (id: string) => caseOf(id)?.reasons.find((r) => r.startsWith("current preferred")) ?? "";
+  const worse: Worse[] = found.worse.map((id) => {
+    const pair = pairs.find((p) => p.id === id)!;
+    return { id, kind: kinds[id]!, checks: [pair.current, pair.candidate], judge: caseOf(id)?.preference ?? "not judged", reason: against(id) };
   });
-  const unjudged = judge.status === "ok" ? judge.cases.filter((c) => c.unjudged).map((c) => ({ id: c.id, kind: kinds[c.id]! })) : [];
-  let result: Heldout = { lost: { ...held.lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, unjudged, ...combine(checks, judge) };
+  const split = found.split.map((id) => ({ id, against: caseOf(id)!.against, compared: caseOf(id)!.compared, reason: against(id) }));
+  const unjudged = found.unjudged.map((id) => ({ id, kind: kinds[id]! }));
+  let result: Heldout = { lost: { ...held.lost, judge: judge.lost ?? 0 }, retried, pairs, checks, judge, worse, unjudged, split, verdict, reason, disagree };
   if (result.verdict === "keep" && retried.candidate - retried.current > tries * MAX_EXTRA_RETRIED) {
     result = { ...result, verdict: "not enough evidence", reason: `the candidate was lost on the first try ${retried.candidate} times in ${tries}, the current version ${retried.current}: a second try must not hide that` };
-  }
-  const unsure = unjudged.filter((u) => u.kind === "refuse");
-  if (result.verdict === "keep" && unsure.length > 0) {
-    result = { ...result, verdict: "not enough evidence", reason: `a held-out refuse case was not fully judged (${unsure.map((u) => u.id).join(", ")}), which blocks a keep. ${result.reason}` };
-  }
-  const refusals = worse.filter((w) => w.kind === "refuse");
-  if (refusals.length > 0) {
-    result = { ...result, verdict: "reject", reason: `a held-out refuse case got worse (${refusals.map((w) => w.id).join(", ")}), which blocks a keep. ${result.reason}` };
   }
   // A rejection stands whatever the judge would have said.
   if (judge.status === "skipped" && judge.stopped && result.verdict !== "reject") result.held = held;
@@ -259,7 +259,13 @@ function toRead(final: Round): string[] {
     lines.push(`## Held-out cases that got worse (${final.worse.length})`, "");
     for (const w of final.worse) lines.push(`- ${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}, judge: ${w.judge}. ${w.reason}`);
     lines.push("");
-  } else if (final.heldout) {
+  }
+  if (final.split?.length) {
+    lines.push(`## Refusals the judge was split on (${final.split.length})`, "", "These do not block a keep, since a judge that must choose between two sound refusals splits by chance. Read them.", "");
+    for (const s of final.split) lines.push(`- ${s.id}: the old answer was preferred in ${s.against} of ${s.compared} comparisons. ${s.reason}`);
+    lines.push("");
+  }
+  if (!final.worse?.length && !final.split?.length && final.heldout) {
     if (final.judge?.status !== "ok") lines.push("The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
     else if (!final.unjudged?.length) lines.push("No held-out case got worse by either test.", "");
   }
@@ -283,6 +289,7 @@ function report(rounds: Round[], final: Round, extra: string[]): string {
       lines.push(
         `Held-out (${h.cases} cases, look ${h.look}): difference ${pc(h.difference)}, 95% bootstrap interval ${pc(h.interval[0])} to ${pc(h.interval[1])}, p ${h.p.toPrecision(2)} against ${h.threshold.toPrecision(2)}.`,
         `For the checks to pass at this look, at least ${h.needed} cases had to differ between the two versions.`,
+        `The blind judge had to prefer the candidate with p at most ${r.judgeBar}, the same at every look, which takes at least ${casesNeeded(r.judgeBar!)} cases.`,
         `Checks alone: ${h.verdict} (${h.reason}).`,
       );
       if (h.interval[0] === h.interval[1]) lines.push("The interval has no width because every case moved alike; that is not certainty.");
@@ -505,10 +512,12 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   const caseHashes = heldout.map((c) => sha256(normalise(c.input)));
   const looks = () => countLooks(looksFile, heldoutSha, caseHashes);
   const threshold = thresholdFor(alpha, looks() + 1);
-  const needed = casesNeeded(threshold);
+  // Each test has its own bar, so its own fewest number of cases.
+  const judgeNeeded = casesNeeded(alpha);
+  const needed = Math.max(casesNeeded(threshold), judgeNeeded);
   const unstated = heldout.filter((c) => !sidecar.get(c.id)?.must?.trim()).map((c) => c.id);
   const short = heldout.length < needed
-    ? `${heldout.length} held-out cases, but the checks and the blind judge each need at least ${needed} moving the same way to reach ${threshold.toPrecision(2)} (look ${looks() + 1} at this set). Add held-out cases.`
+    ? `${heldout.length} held-out cases, but the checks need at least ${casesNeeded(threshold)} moving the same way to reach ${threshold.toPrecision(2)} (look ${looks() + 1} at this set), and the blind judge at least ${judgeNeeded} to reach ${alpha}. Add held-out cases.`
     : unstated.length > 0
       ? `the blind judge is missing what a good answer must do for ${unstated.length} held-out case(s) (${unstated.slice(0, 5).join(", ")}): add them to ${SIDECAR_FILE}, or write the suite with write-evals.`
       : undefined;
@@ -603,7 +612,8 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     return { text, result, verdict };
   };
   /** Runs the judging of a stopped round, again or for the first time, and settles the round with it. */
-  const settle = async (round: Round, h: Heldout, look: number, candidateSha: string) => {
+  const settle = async (round: Round, h: Heldout, look: number, candidateSha: string, judgeBar: number) => {
+    round.judgeBar = judgeBar;
     round.lost.current.heldout = h.lost.current;
     round.lost.candidate.heldout = h.lost.candidate;
     round.lost.judge = h.lost.judge;
@@ -613,6 +623,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     if (h.judge) round.judge = h.judge;
     round.pairs = h.pairs;
     round.unjudged = h.unjudged;
+    round.split = await Promise.all(h.split.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
     round.worse = await Promise.all(h.worse.map(async (w) => ({ ...w, reason: await clean(w.reason) })));
     if (round.judge?.status === "ok") for (const c of round.judge.cases) c.reasons = await Promise.all(c.reasons.map(clean));
     round.outcome = h.held ? "not finished" : h.verdict;
@@ -656,7 +667,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
     try {
       const judges = (await pickJudges(v.judge, pending.runnerLab, io.env, deps)).map(counting);
       const h = await conclude(pending.held, judges, pending.alpha, pending.look, timeoutMs);
-      await settle(rounds.at(-1)!, h, pending.look, pending.candidateSha256);
+      await settle(rounds.at(-1)!, h, pending.look, pending.candidateSha256, pending.alpha);
       if (h.held) return stopForJudge(h.held, pending.runnerLab, pending.alpha, pending.look);
     } catch (err) {
       if (!(err instanceof SkippedError)) throw err;
@@ -808,7 +819,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
           logLook(looksFile, { event: "look", heldout: heldoutSha, candidate: sha256(text), look, cases: caseHashes });
           say(`round ${n}: testing on ${heldout.length} held-out cases (look ${look})`);
           const h = await evaluateHeldout(before, text, heldout, new Map(heldout.map((c) => [c.id, sidecar.get(c.id)!.must!])), settings, alpha, look);
-          await settle(round, h, look, sha256(text));
+          await settle(round, h, look, sha256(text), alpha);
           if (h.held) return stopForJudge(h.held, runner.adapter.lab, alpha, look);
           kind = round.outcome === "keep" ? "" : "not-kept-on-held-out";
         }

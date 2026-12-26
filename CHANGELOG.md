@@ -26,7 +26,7 @@ New in this version:
 - **Evals written for you** (`markscheme write-evals`, see [docs/improve.md](docs/improve.md))
   - Writes realistic cases with a held-out set for a repo, a skill or a goal. Sorts them into weaknesses and guards, and sets aside cases that do not tell good from bad.
 - **Automatic improvement** (`markscheme improve`)
-  - Proposes a change from real failures. Keeps it only when the checks and a blind judge both prefer it on held-out cases, and no refusal got worse or went unjudged. A repo or skill is run as write-evals ran it. A usage limit while judging can be resumed. `improve --apply <report folder>` applies it in a separate step.
+  - Proposes a change from real failures. Keeps it only when the checks pass a bar that rises with each look, a blind judge agrees at 0.05, and no refusal got worse or went unjudged. A repo or skill is run as write-evals ran it. A usage limit while judging can be resumed. `improve --apply <report folder>` applies it in a separate step.
 - **Comparisons** (`markscheme bench` and `choose`, see [docs/bench.md](docs/bench.md))
   - Compares apps, models, effort levels and skills on quality, time and tokens, with a live run over six Claude setups in `examples/bench/results`.
   - `choose` never picks an arm with doubtful attempts, such as missing or unjudged ones, or ones by another model.
