@@ -9,13 +9,19 @@ markscheme write-evals --target <repo folder | skill folder | file> [--goal "...
 
 An agent with read-only tools studies a copy of the target and writes cases. Each case is validated with the suite loader. A check that would execute something or has a pattern that could run away is dropped, and the case is dropped only if no check is left, it passes on an empty or echoed answer, or it nearly repeats another. The writer is told the pattern rules, has `max-words` and `min-words` for length, and gets one chance to mend what was refused.
 
-Each case is then tried on the target with its instructions, with no instructions, with the directive lines cut, and on a fixed lazy answer. It stays only if the target does **worse without its instructions or with them cut** than with the full ones, and the lazy answer does worse than a good one. A check that most cases share, such as a sign-off or a length limit, is set aside for this comparison when a case also has checks of its own: otherwise a shared sign-off makes every case look as if it told good from bad. Otherwise it goes to `flagged.yml`, which is not scored, with the reason ("the instructions make no difference here") and the pass rates in `manifest.json`. A lost try counts against the full version and in favour of a broken one, after one retry, so a time-out never keeps a case.
+Each case is then tried on the target with its instructions, with no instructions, with the directive lines cut, and on a fixed lazy answer. It stays only if the target does **worse without its instructions or with them cut** than with the full ones, and the lazy answer does worse than a good one. A check that most cases share, such as a sign-off or a length limit, is set aside for this comparison when a case also has checks of its own. If it were not, a shared sign-off would make every case look as if it told good from bad. A case that does not stay goes to `flagged.yml`, which is not scored, with the reason ("the instructions make no difference here") and the pass rates in `manifest.json`. A lost try counts against the full version and in favour of a broken one, after one retry, so a time-out never keeps a case.
 
 This is strict in one way to know about: a case the target **never** passes is flagged too, because removing the instructions cannot make it worse. The flag says it could be a real weakness. Read `flagged.yml` for these, and give the real ones to `improve` as labelled failures. A case it sometimes passes is kept and reported.
 
 Nothing is written unless there is at least one usable case for each of dev and held-out. A file in `--out` with a name write-evals uses is never overwritten without `--force`, and `--force` replaces only files write-evals wrote.
 
-Written to `--out`: `dev.yml`, `heldout.yml` (both ordinary v2 suites), `flagged.yml` if any, `sidecar.json` with plain-words notes on each case (what a good answer must do, how a bad one fails), and `manifest.json` with each file's sha256, the seed and who wrote the cases. Do not show `sidecar.json` to anything that edits the target either.
+Written to `--out`:
+
+- `dev.yml` and `heldout.yml`, both ordinary v2 suites, and `flagged.yml` if any case was flagged.
+- `sidecar.json`: what a good answer to each case must do, and how a bad one fails.
+- `manifest.json`: each file's sha256, the seed and who wrote the cases.
+
+Do not show `sidecar.json` to anything that edits the target either.
 
 **Do not show `heldout.yml` to anything that edits the target.** markscheme never copies a folder holding one into an agent's workspace, but it cannot stop you pasting it into a chat.
 
@@ -37,9 +43,9 @@ markscheme improve --target SKILL.md --suite evals [--failures labels.jsonl | re
 
 Passing the checks is not enough to be kept. A candidate must also be preferred by a judge that does not know the checks or which version is which.
 
-1. Before any model call it checks that both tests could pass: at alpha 0.05 the first look needs at least 7 held-out cases moving the same way, the second 8, the third 9, and every held-out case needs a statement in `sidecar.json` of what a good answer must do. A judge must be signed in.
+1. Before any model call it checks that both tests could pass. At alpha 0.05 the first look needs at least 7 held-out cases moving the same way, the second 8 and the third 9. Every held-out case needs a statement in `sidecar.json` of what a good answer must do. A judge must be signed in.
 2. The current target runs on dev. The proposer gets the target, and for each failure the case, the answer and why it was wrong in plain words: your label's critique, or the case's note from the sidecar. It is never given a check, a pattern, a rubric or a check message, and check wording it could not already see is blanked from the notes. Held-out cases, and failures that quote one, are left out. It runs in an empty folder with no tools.
-3. A candidate is refused untested if it **teaches to the test** (contains check wording that neither the old target nor a dev input had), copies a dev case into the target, grows past the limit, drops the front matter or loses a safety rule. These are simple text rules: read the patch.
+3. A candidate is refused untested if it **teaches to the test**: it contains check wording that neither the old target nor a dev input had. So is one that copies a dev case into the target, grows past the limit, drops the front matter or loses a safety rule. These are simple text rules: read the patch.
 4. It must beat the current version on dev, then take two held-out tests on the same runs, current and candidate in turns:
    - **checks**: a paired sign-flip test on per-case pass rates. A case that always passed and now always fails rejects it.
    - **blind judge**: for each case, a fresh session with no tools sees the case, the plain statement and the two answers as A and B, in seeded random order, swapped on each repeat. A two-sided sign test over cases; ties count for neither. It is from a different lab than the runner when one is signed in, else `--judge` or the first signed in.
@@ -73,4 +79,4 @@ One live run on 26 December 2026 under the present rules, on a copy (runner haik
 | 2 | 19% to 81% | +43 points, p 0.070 (needed 0.0083); the same case broken | 10 for, 1 against, 3 tied, p 0.012 | reject |
 | 3 | 19% to 88% | +39 points, p 0.031 (needed 0.0042) | 10 for, 1 against, 3 tied, p 0.012 | not enough evidence |
 
-**Nothing was kept.** The candidates were very probably better, but 14 held-out cases cannot show it at the third look's threshold, and the judge's p never passed either. This is the price of the stricter schedule: with a small held-out set only a large, clean gain on an early look gets through. Write more held-out cases rather than asking for more rounds. An earlier run under looser rules kept its second candidate at p 0.016, which would not pass now, and its control (a rewording that changes nothing) scored 14 points higher on the checks by luck and was not kept. The control was not run again.
+**Nothing was kept.** The candidates scored higher, but 14 held-out cases could not show a real gain at these thresholds, and the judge's p never passed either. This is the price of the stricter schedule: with a small held-out set only a large, clean gain on an early look gets through. Write more held-out cases rather than asking for more rounds. An earlier run under looser rules kept its second candidate at p 0.016, which would not pass now. Its control, a rewording that changes nothing, scored 14 points higher on the checks by luck and was not kept. The control was not run again.
