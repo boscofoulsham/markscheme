@@ -30,6 +30,9 @@ New in this version:
 - **Comparisons** (`markscheme bench` and `choose`, see [docs/bench.md](docs/bench.md))
   - Compares apps, models, effort levels and skills on quality, time and tokens, with a live run over six Claude setups in `examples/bench/results`.
   - `choose` never picks an arm with doubtful attempts, such as missing or unjudged ones, or ones by another model.
+  - The first outcome of an attempt is final. Running the same command again only fills in attempts that never started or were cut off, and counts second starts.
+  - One `--out` folder holds one comparison: `bench` stops when the suite, an arm, a limit or an app version has changed.
+- **Usage limits and lost sign-ins** are believed only in the app's structured status or its own words. A generic command that exits with an error has failed.
 - **Live judge runs**: `calibrate` has been run through a signed-in Claude CLI (see `examples/calibration/live`).
 
 ## 2.1.1

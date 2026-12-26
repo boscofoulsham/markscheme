@@ -1,106 +1,132 @@
-// What `bench` leaves on disk. Attempts are only ever added, and an earlier result is moved aside when the new one
-// does not cover it.
+// What `bench` leaves on disk. A folder holds one comparison: comparison.json says which, each start is written down
+// before it happens, and attempts are only ever added.
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { measured } from "./analyse.ts";
+import { UsageError } from "../errors.ts";
 import type { Attempt } from "./run.ts";
-import { parseBench, type Bench, type BenchArm } from "./schema.ts";
+import type { Bench } from "./schema.ts";
 
-export interface Store {
-  /** Every stored attempt under a key, oldest first. */
-  versions(key: string): readonly Attempt[];
-  all(): Attempt[];
-  /** Writes a new file beside the ones there are. */
-  add(attempt: Attempt): void;
+/** Paths and hashes of the files a command names. */
+export type NamedFiles = Record<string, string>;
+
+interface Comparison {
+  schema: typeof SCHEMA;
+  /** What makes it this comparison, by the name to give a person. Text of 16 hex digits is a hash. */
+  settings: Record<string, string>;
+  files: NamedFiles;
+  /** Named files that changed while an attempt ran: the agent's own, such as a log. */
+  changing: string[];
+}
+const SCHEMA = "markscheme.comparison/v1";
+
+/** Writes to another name first, so that an interrupted write leaves the old file. */
+function replace(path: string, text: string): void {
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
 }
 
-const NAME = /^([0-9a-f]{32})(?:\.(\d+))?\.json$/;
-const nameOf = (key: string, n: number) => (n === 1 ? `${key}.json` : `${key}.${n}.json`);
+function differences(was: Record<string, string>, now: Record<string, string>): string[] {
+  return [...new Set([...Object.keys(was), ...Object.keys(now)])].flatMap((name) => {
+    const [a, b] = [was[name], now[name]];
+    if (a === b) return [];
+    if (a === undefined) return [`${name} is new`];
+    if (b === undefined) return [`${name} is gone`];
+    return [/^[0-9a-f]{16}$/.test(a) ? `${name} changed` : `${name} was ${a}, now ${b}`];
+  });
+}
 
-export function openStore(dir: string): Store {
+/** Records the comparison in a new folder. Refuses a folder that holds another one, or results without a record. */
+export function openComparison(outDir: string, settings: Record<string, string>, files: NamedFiles) {
+  const path = join(outDir, "comparison.json");
+  const attempts = join(outDir, "attempts");
+  const refuse = (why: string): never => {
+    throw new UsageError(`${outDir} ${why}. Nothing was run. Use a new --out folder for this comparison`);
+  };
+  let it: Comparison = { schema: SCHEMA, settings, files, changing: [] };
+  const save = () => replace(path, `${JSON.stringify(it, null, 1)}\n`);
+  if (existsSync(path)) {
+    try {
+      it = JSON.parse(readFileSync(path, "utf8")) as Comparison;
+    } catch {
+      refuse("has a comparison.json that cannot be read");
+    }
+    if (it.schema !== SCHEMA) refuse("was written by another version of bench");
+    const kept = (all: NamedFiles) => Object.fromEntries(Object.entries(all).filter(([p]) => !it.changing.includes(p)).map(([p, hash]) => [`the file ${p}`, hash]));
+    const found = differences({ ...it.settings, ...kept(it.files) }, { ...settings, ...kept(files) });
+    if (found.length > 0) refuse(`holds another comparison: ${found.slice(0, 10).join("; ")}${found.length > 10 ? `; and ${found.length - 10} more` : ""}`);
+  } else {
+    if (["bench.json", "bench.md"].some((name) => existsSync(join(outDir, name))) || (existsSync(attempts) && readdirSync(attempts).length > 0)) {
+      refuse("has results but no record of what was compared");
+    }
+    mkdirSync(outDir, { recursive: true });
+    save();
+  }
+  return {
+    changing: it.changing,
+    /** Called after an attempt with the files as they are now. */
+    leaveOutChanged(now: NamedFiles): void {
+      const changed = Object.keys({ ...it.files, ...now }).filter((p) => it.files[p] !== now[p] && !it.changing.includes(p));
+      if (changed.length === 0) return;
+      it.changing.push(...changed);
+      save();
+    },
+  };
+}
+
+const NAME = /^([0-9a-f]{32})\.(start-)?(\d+)(?:\.json)?$/;
+
+export function openStore(dir: string) {
   mkdirSync(dir, { recursive: true });
-  const found = new Map<string, Attempt[]>();
-  const put = (key: string, attempt: Attempt) => found.set(key, [...(found.get(key) ?? []), attempt]);
+  const outcomes = new Map<string, Attempt[]>();
+  const starts = new Map<string, number>();
+  const put = (attempt: Attempt) => outcomes.set(attempt.key, [...(outcomes.get(attempt.key) ?? []), attempt]);
   const files = readdirSync(dir).flatMap((file) => {
     const m = NAME.exec(file);
-    return m ? [{ file, key: m[1]!, n: Number(m[2] ?? 1) }] : [];
+    return m ? [{ file, key: m[1]!, start: m[2] !== undefined, n: Number(m[3]) }] : [];
   });
-  for (const { file, key } of files.sort((a, b) => a.n - b.n)) {
-    try {
-      put(key, JSON.parse(readFileSync(join(dir, file), "utf8")) as Attempt);
-    } catch {
-      // Half written: the attempt runs again.
+  for (const { file, key, start, n } of files.sort((a, b) => a.n - b.n)) {
+    if (start) starts.set(key, n);
+    else {
+      try {
+        put(JSON.parse(readFileSync(join(dir, file), "utf8")) as Attempt);
+      } catch {
+        // Half written: cut off.
+      }
     }
   }
   return {
-    versions: (key) => found.get(key) ?? [],
-    all: () => [...found.values()].flat(),
-    add(attempt) {
+    /** Every stored form of an attempt, oldest first. They differ only in who judged the answer. */
+    outcomes: (key: string): readonly Attempt[] => outcomes.get(key) ?? [],
+    starts: (key: string): number => starts.get(key) ?? 0,
+    /** Writes down that an attempt is about to run. */
+    start(key: string): void {
+      const n = (starts.get(key) ?? 0) + 1;
+      try {
+        writeFileSync(join(dir, `${key}.start-${n}`), "", { flag: "wx" });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new UsageError(`another bench is running in ${dir}`);
+        throw err;
+      }
+      starts.set(key, n);
+    },
+    /** Writes a new file beside the ones there are. */
+    add(attempt: Attempt): void {
       for (let n = 1; ; n++) {
         try {
-          writeFileSync(join(dir, nameOf(attempt.key, n)), `${JSON.stringify(attempt, null, 1)}\n`, { flag: "wx" });
+          writeFileSync(join(dir, `${attempt.key}.${n}.json`), `${JSON.stringify(attempt, null, 1)}\n`, { flag: "wx" });
           break;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         }
       }
-      put(attempt.key, attempt);
+      put(attempt);
     },
   };
 }
 
-const setting = (a: BenchArm) => JSON.stringify([a.adapter, a.model, a.effort, a.skill?.sha256]);
-const problemsIn = (a: BenchArm) => Object.values(a.kinds).some((k) => k.problems.length > 0);
-
-/** What the new result would lose of the old one, or undefined when it covers all of it. */
-function lost(old: Bench, now: Bench): string | undefined {
-  if (old.suite !== now.suite) return `it is for the suite "${old.suite}"`;
-  const cases = new Set(now.cases.map((c) => c.id));
-  if (old.cases.some((c) => !cases.has(c.id))) return "it has cases that this run did not";
-  const less = old.arms.filter(measured).filter((a) => {
-    const b = now.arms.find((x) => x.id === a.id);
-    return !b || !measured(b) || setting(a) !== setting(b) || b.completed < a.completed || (problemsIn(b) && !problemsIn(a));
-  });
-  return less.length > 0 ? `this run has less, or something else, on ${less.map((a) => a.id).join(", ")}` : undefined;
-}
-
-const there = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-
-/** Why the results in `outDir` must be kept, or undefined when there are none or the new ones replace them. */
-function whyKeep(outDir: string, now: Bench): string | undefined {
-  const [json, report] = [join(outDir, "bench.json"), join(outDir, "bench.md")];
-  if (there(json)) {
-    try {
-      const why = lost(parseBench(readFileSync(json, "utf8"), json), now);
-      if (why) return why;
-    } catch {
-      return "it is not a result this version of bench can read";
-    }
-  }
-  if (!there(report)) return undefined;
-  try {
-    return there(json) && readFileSync(report, "utf8").startsWith("# Bench: ") ? undefined : "bench did not write it";
-  } catch {
-    return "bench did not write it";
-  }
-}
-
-/** Writes bench.json and bench.md. Returns a line to print when earlier ones were moved to another name. */
-export function writeResult(outDir: string, bench: Bench, report: string): string | undefined {
-  mkdirSync(outDir, { recursive: true });
-  const why = whyKeep(outDir, bench);
-  let line: string | undefined;
-  if (why !== undefined) {
-    let n = 1;
-    while (["json", "md"].some((end) => existsSync(join(outDir, `bench-kept-${n}.${end}`)))) n++;
-    const moved = ["json", "md"].filter((end) => there(join(outDir, `bench.${end}`)));
-    for (const end of moved) renameSync(join(outDir, `bench.${end}`), join(outDir, `bench-kept-${n}.${end}`));
-    line = `kept the earlier ${moved.map((end) => `bench.${end}`).join(" and ")} as ${moved.map((end) => `bench-kept-${n}.${end}`).join(" and ")}: ${why}`;
-  }
-  for (const [name, text] of [["bench.json", `${JSON.stringify(bench, null, 2)}\n`], ["bench.md", report]] as const) {
-    writeFileSync(join(outDir, `${name}.tmp`), text);
-    renameSync(join(outDir, `${name}.tmp`), join(outDir, name));
-  }
-  return line;
+/** Writes bench.json and bench.md. */
+export function writeResult(outDir: string, bench: Bench, report: string): void {
+  replace(join(outDir, "bench.json"), `${JSON.stringify(bench, null, 2)}\n`);
+  replace(join(outDir, "bench.md"), report);
 }

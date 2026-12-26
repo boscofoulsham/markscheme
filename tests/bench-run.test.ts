@@ -3,7 +3,6 @@ import { existsSync, readdirSync, readFileSync, mkdirSync, symlinkSync, writeFil
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { appIdentity } from "../src/bench/app.ts";
 import { cmdBench } from "../src/bench/index.ts";
 import { parseBench } from "../src/bench/schema.ts";
 import { outsidePaths } from "../src/bench/workspace.ts";
@@ -103,20 +102,12 @@ describe("bench", () => {
     expect(readdirSync(join(p.dir, "out", "attempts")).length).toBeGreaterThanOrEqual(11);
 
     const second = fakes({ claude: {}, codex: {} });
-    expect(await cmdBench(args(p), io(p.dir), second)).toBe(0);
+    expect(await cmdBench(args(p, "--concurrency", "1"), io(p.dir), second)).toBe(0);
     expect(second.calls.map((c) => c.adapter)).toEqual(["codex", "codex", "codex", "codex", "codex"]);
+    // The attempt that was cut off comes last: if the limit is still there, a new one meets it first.
+    expect(second.calls.at(-1)!.req.prompt).toBe(first.calls.filter((c) => c.adapter === "codex").at(-1)!.req.prompt);
     bench = readBench(p.dir);
     expect(bench.arms[1]!.status).toBe("complete");
-  });
-
-  it("reruns an arm whose configuration changed", async () => {
-    const p = project(TWO);
-    await cmdBench(args(p), io(p.dir), fakes({ claude: {}, codex: {} }));
-    writeFileSync(p.arms, TWO.replace("effort: high", "effort: low"));
-    const again = fakes({ claude: {}, codex: {} });
-    await cmdBench(args(p), io(p.dir), again);
-    expect(again.calls).toHaveLength(8);
-    expect(again.calls[0]!.req.effort).toBe("low");
   });
 
   it("puts the skill text in the prompt and runs each attempt in a fresh copy of the workspace", async () => {
@@ -180,64 +171,12 @@ describe("bench", () => {
     expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/at least 7\.6 s.*\| 1 \(1 timed out\) \|/);
   });
 
-  it("tries a timed-out attempt again under another time-out, and keeps the rest", async () => {
-    const p = project(ONE);
-    const hang = fakes({ claude: { answer: (req) => (caseIdOf(req) === "sort-1" ? { status: "error", reason: "timed out", ms: 5000 } : { ms: 100 }) } });
-    await cmdBench(args(p, "--timeout", "5"), io(p.dir), hang);
-    const same = fakes({ claude: {} });
-    await cmdBench(args(p, "--timeout", "5"), io(p.dir), same);
-    expect(same.calls).toHaveLength(0);
-    const longer = fakes({ claude: {} });
-    await cmdBench(args(p, "--timeout", "50"), io(p.dir), longer);
-    expect(longer.calls.map((c) => caseIdOf(c.req))).toEqual(["sort-1"]);
-  });
-
-  it("does not run anything again under a shorter time-out, but holds every arm to it", async () => {
-    const p = project(TWO);
-    const slow = { answer: (req: Parameters<typeof caseIdOf>[0]) => ({ ms: caseIdOf(req) === "sort-1" ? 40_000 : 100 }) };
-    await cmdBench(args(p, "--timeout", "50"), io(p.dir), fakes({ claude: slow, codex: {} }));
-    const again = fakes({ claude: {}, codex: {} });
-    await cmdBench(args(p, "--timeout", "30"), io(p.dir), again);
-    expect(again.calls).toHaveLength(0);
-    expect(readBench(p.dir).arms[0]).toMatchObject({ errors: 1, timeouts: 1 });
-    expect(readBench(p.dir).arms[0]!.cases.find((c) => c.caseId === "sort-1")).toMatchObject({ quality: 0, ms: 30_000 });
-    await cmdBench(args(p, "--timeout", "50"), io(p.dir), again);
-    expect(again.calls).toHaveLength(0);
-    expect(readBench(p.dir).arms[0]).toMatchObject({ errors: 0 });
-  });
-
   it("says that a case's own repeat is not used", async () => {
     const p = project(ONE, { n: 1 });
     writeFileSync(p.suite, readFileSync(p.suite, "utf8").replace('input: "case sort-1"', 'input: "case sort-1"\n    repeat: 5'));
     const t = io(p.dir);
     await cmdBench(args(p), t, fakes({ claude: {} }));
     expect(t.err()).toMatch(/repeat.*sort-1.*not used/);
-  });
-
-  it("runs an arm again when its app version or generic command changed", async () => {
-    const p = project(ONE);
-    const at = (version: string | null) => ({ ...fakes({ claude: {} }), appIdentity: async () => version });
-    await cmdBench(args(p), io(p.dir), at("1.0"));
-    for (const [version, calls] of [["1.0", 0], ["1.1", 8], ["1.0", 0], [null, 8]] as const) {
-      const f = at(version);
-      const t = io(p.dir);
-      await cmdBench(args(p), t, f);
-      expect(f.calls).toHaveLength(calls);
-      if (calls) expect(t.err()).toMatch(/another version of the app/);
-    }
-    const generic = (command: string) => appIdentity("generic", { MARKSCHEME_HOME: p.dir, MARKSCHEME_GENERIC_COMMAND: command });
-    expect(await generic("one --x")).toBe(await generic("one --x"));
-    expect(await generic("one --x")).not.toBe(await generic("two --x"));
-    expect(await generic("one --x")).not.toContain("one");
-  });
-
-  it("does not mix two default models in one arm", async () => {
-    const p = project(`arms:\n  - id: a\n    adapter: claude\n`);
-    await cmdBench(args(p, "--concurrency", "1"), io(p.dir), fakes({ claude: { answer: (_r, n) => (n > 5 ? { status: "skipped", reason: "limit" } : { model: "old" }) } }));
-    const f = fakes({ claude: { answer: () => ({ model: "new" }) } });
-    await cmdBench(args(p), io(p.dir), f);
-    expect(f.calls).toHaveLength(8);
-    expect(readBench(p.dir).arms[0]).toMatchObject({ status: "complete", modelsReported: ["new"] });
   });
 
   it("keeps the answer when the judge fails, never scores that 0, and asks only the judge on resume", async () => {

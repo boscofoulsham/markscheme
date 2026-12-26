@@ -2,7 +2,7 @@
 
 import { cpSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import type { AdapterId, AgentAdapter, AgentResult, AgentUsage, ToolLevel } from "../agents/types.ts";
 import { evaluateAssertion, type AssertionContext } from "../assertions.ts";
 import { maskLeakedAttempt, privacyMasker } from "../assertions/memory.ts";
@@ -15,11 +15,11 @@ import type { CheckResult, Judge, SuiteCase, SuiteConfig } from "../types.ts";
 import { mapLimit } from "../util/concurrency.ts";
 import { compareAll, measured, summariseCosts, summariseScores } from "./analyse.ts";
 import { FOLDER_NOTE, isPlaceholderModel, promptFor, sha256, type Arm } from "./arms.ts";
-import { isFloating, problemsOf } from "./problems.ts";
+import { problemsOf } from "./problems.ts";
 import { BENCH_SCHEMA, type Bench, type BenchArm, type BenchCase } from "./schema.ts";
 import { redactDeep, redactText, secretValues } from "../secrets.ts";
 import { onInterrupt } from "../util/interrupt.ts";
-import { openStore } from "./store.ts";
+import { openComparison, openStore, type NamedFiles } from "./store.ts";
 import { folderHash, folderText, ignoredFiles, outsidePaths, projectFolders, workspaceOf } from "./workspace.ts";
 
 export interface BenchOptions {
@@ -36,8 +36,10 @@ export interface BenchOptions {
   judge?: Judge;
   calibration?: CalibrationGate;
   getAdapter: (id: AdapterId) => AgentAdapter;
-  /** The app's version or command, or null when it is not known. Attempts are stored apart for each. */
+  /** The app's version, or a hash of the command; null when it is not known. */
   appIdentity: (id: AdapterId) => Promise<string | null>;
+  /** The files the generic command names, as they are now. */
+  filesNamed: () => NamedFiles;
   progress?: (line: string) => void;
   now?: () => Date;
 }
@@ -74,11 +76,10 @@ export interface Attempt {
   arm: string;
   caseId: string;
   repeat: number;
-  /** What appIdentity said when it ran. */
-  app: string | null;
-  /** When it ended; an attempt from before this was stored has none. */
+  /** When it ended. */
   at?: string;
-  timeoutMs: number;
+  /** It was cut off and started a second time, or its judge failed and was asked a second time. */
+  again?: true;
   status: "ok" | "error" | "skipped";
   reason?: string;
   timedOut?: boolean;
@@ -87,7 +88,7 @@ export interface Attempt {
   ms?: number;
   usage?: AgentUsage;
   checks?: CheckResult[];
-  /** The judge that was asked. */
+  /** The judge that was asked, also when it gave no verdict. */
   judge?: string | null;
   /** Paths in the suite's, the project's or another attempt's folder that the answer named. */
   outside?: string[];
@@ -138,20 +139,6 @@ function masked(c: SuiteCase, output: string, checks: CheckResult[]): { output: 
 const noVerdict = (k: CheckResult): boolean => k.judged && k.status !== "pass" && k.status !== "fail";
 const judgeId = (o: BenchOptions): string | null => o.judge?.id ?? null;
 
-/**
- * True when an attempt says how the case went under this time limit. An error is final: running it again until it goes
- * away would hide how often the arm fails. Only a time-out says nothing about a longer limit.
- */
-const decides = (o: BenchOptions, a: Attempt): boolean => a.status === "ok" || (a.status === "error" && (!a.timedOut || a.timeoutMs >= o.timeoutMs));
-
-/** An attempt from under a longer limit, as it would have gone under this one. */
-function underLimit(o: BenchOptions, a: Attempt): Attempt {
-  if (!(a.status === "ok" ? (a.ms ?? 0) > o.timeoutMs : a.timedOut && (a.ms ?? 0) > o.timeoutMs)) return a;
-  const { key, arm, caseId, repeat, app, at } = a;
-  const reason = `took ${Math.round(a.ms! / 1000)} s, over the limit of ${o.timeoutMs / 1000} s`;
-  return { key, arm, caseId, repeat, app, ...(at === undefined ? {} : { at }), timeoutMs: o.timeoutMs, status: "error", reason, timedOut: true, ms: o.timeoutMs };
-}
-
 /** True when only the judge has to be asked again: it failed or was away, or another judge is wanted now. */
 function needsJudge(o: BenchOptions, a: Attempt): boolean {
   if (a.status !== "ok" || !o.judge?.available() || !a.checks?.some((k) => k.judged)) return false;
@@ -163,7 +150,7 @@ const settled = (o: BenchOptions, a: Attempt): boolean => !a.checks?.some((k) =>
 
 async function judgeAgain(o: BenchOptions, c: SuiteCase, a: Attempt): Promise<Attempt> {
   const checks = await Promise.all(a.checks!.map((k, i) => (k.judged ? check(o, c, i, a.output!, a.ms!) : k)));
-  return { ...a, ...masked(c, a.output!, checks), judge: judgeId(o) };
+  return { ...a, ...masked(c, a.output!, checks), judge: judgeId(o), ...(a.judge === judgeId(o) ? { again: true as const } : {}) };
 }
 
 /**
@@ -180,7 +167,7 @@ function scoreOf(o: BenchOptions, a: Attempt): { score: number | null; passed: b
 }
 
 /** One attempt. An answer is given to `save` before a judge sees it, and again with the verdicts. */
-async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, adapter: AgentAdapter, c: SuiteCase, base: Pick<Attempt, "key" | "arm" | "caseId" | "repeat" | "app" | "timeoutMs">): Promise<Attempt> {
+async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, adapter: AgentAdapter, c: SuiteCase, base: Pick<Attempt, "key" | "arm" | "caseId" | "repeat" | "again">): Promise<Attempt> {
   const workspace = workspaceOf(c, o);
   const clean = cleaner(c);
   const cwd = mkdtempSync(join(tmpdir(), "markscheme-bench-"));
@@ -210,17 +197,16 @@ async function runOne(save: (a: Attempt) => void, o: BenchOptions, arm: Arm, ada
     const unjudged = { ...o };
     delete unjudged.judge;
     for (const index of c.assert.keys()) checks.push(await check(unjudged, c, index, text, ms));
-    const attempt: Attempt = { ...base, status: "ok", at: new Date().toISOString(), model: result.model, ms, ...masked(c, text, checks), judge: null, notes: result.notes.map(clean) };
+    const judge = o.judge?.available() && checks.some((k) => k.judged) ? judgeId(o) : null;
+    const attempt: Attempt = { ...base, status: "ok", at: new Date().toISOString(), model: result.model, ms, ...masked(c, text, checks), judge, notes: result.notes.map(clean) };
     if (result.notApplied) attempt.notApplied = result.notApplied.map(clean);
-    if (workspace) {
-      const { originals, elsewhere } = outsidePaths(attempt.output!, cwd, `${c.input}\n${folderText(workspace)}`, [...projectFolders(o.suiteDir), o.outDir]);
-      Object.assign(attempt, { outside: originals, elsewhere });
-    }
+    const { originals, elsewhere } = outsidePaths(attempt.output!, cwd, `${c.input}\n${workspace ? folderText(workspace) : ""}`, [...projectFolders(o.suiteDir), o.outDir]);
+    Object.assign(attempt, { outside: originals, elsewhere });
     if (result.usage) attempt.usage = result.usage;
     save(attempt);
-    if (!o.judge || !checks.some((k) => k.judged)) return attempt;
+    if (judge === null) return attempt;
     for (const [index, k] of checks.entries()) if (k.judged) checks[index] = await check(o, c, index, text, ms);
-    const judged = { ...attempt, ...masked(c, text, checks), judge: judgeId(o) };
+    const judged = { ...attempt, ...masked(c, text, checks) };
     if (settled(o, judged)) save(judged);
     return judged;
   } finally {
@@ -273,13 +259,11 @@ interface State {
   arm: Arm;
   adapter: AgentAdapter | undefined;
   done: Attempt[];
-  /** Keys of attempts that timed out before and got a longer limit. */
-  rerun: Set<string>;
   /** Why no further attempt of this arm was or will be made. */
   stopped?: string;
 }
 
-function benchArm(o: BenchOptions, s: State, kinds: readonly string[]): BenchArm {
+function benchArm(o: BenchOptions, s: State, kinds: readonly string[], changing: readonly string[]): BenchArm {
   const kindOf = (caseId: string) => o.kinds.get(caseId) ?? "unspecified";
   const planned = o.suite.cases.length * o.repeat;
   const scored = s.done.length > 0 && s.done.some((a) => a.status === "ok");
@@ -296,8 +280,9 @@ function benchArm(o: BenchOptions, s: State, kinds: readonly string[]): BenchArm
   const errors = s.done.filter((a) => a.status === "error");
   const notes = new Set(s.done.flatMap((a) => a.notes ?? []));
   const models = [...new Set(s.done.flatMap((a) => (a.model && !isPlaceholderModel(a.model) ? [a.model] : [])))].sort();
-  const rerun = s.done.filter((a) => s.rerun.has(a.key));
-  if (rerun.length > 0) notes.add(`${rerun.length} ${rerun.length === 1 ? "attempt" : "attempts"} had timed out and ${rerun.length === 1 ? "was" : "were"} run again under a longer limit`);
+  const rerun = s.done.filter((a) => a.again);
+  if (rerun.length > 0) notes.add(`${rerun.length} ${rerun.length === 1 ? "attempt" : "attempts"} needed a second start, or a second try by the judge, after being cut off`);
+  if (s.arm.adapter === "generic" && changing.length > 0) notes.add(`not checked for changes, because they changed while an attempt ran: ${changing.map((p) => basename(p)).join(", ")}`);
   const elsewhere = s.done.filter((a) => a.elsewhere?.length);
   if (elsewhere.length > 0) notes.add(`named a path outside its folder, which does not count against it: ${elsewhere.map((a) => `${a.caseId} (${a.elsewhere!.join(", ")})`).join("; ")}`);
   if (s.arm.skill) notes.add("the skill's SKILL.md text was placed in the prompt; other files of the skill were not provided");
@@ -350,55 +335,40 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
     const more = ignored.length > 10 ? ` and ${ignored.length - 10} more` : "";
     o.progress?.(`warning: git ignores files these cases give the agent, so a clone would not have them: ${ignored.slice(0, 10).join(", ")}${more}`);
   }
-  const store = openStore(join(o.outDir, "attempts"));
   const cases = new Map(o.suite.cases.map((c) => [c.id, c]));
-  const caseHashes = new Map(
-    o.suite.cases.map((c) => {
-      const workspace = workspaces.get(c.id);
-      return [c.id, sha256(JSON.stringify([c.id, c.input, c.assert, workspace ? [FOLDER_NOTE, folderHash(workspace)] : null]))];
-    }),
-  );
-  const apps = new Map<AdapterId, string | null>();
-  for (const id of new Set(o.arms.map((a) => a.adapter))) apps.set(id, await o.appIdentity(id).catch(() => null));
-  // The judge is not part of the key: another judge is asked about the answers already there.
-  const keyOf = (arm: Arm, t: Planned) =>
-    sha256(JSON.stringify([arm.id, arm.adapter, apps.get(arm.adapter), arm.model, arm.effort, arm.skill?.sha256, caseHashes.get(t.caseId), t.repeat])).slice(0, 32);
+  const kindOf = (caseId: string) => o.kinds.get(caseId) ?? "unspecified";
+  const hash = (value: unknown) => sha256(JSON.stringify(value)).slice(0, 16);
+  // The judge is left out: another judge is asked about the answers already there.
+  const settings: Record<string, string> = { "the suite's name": o.suite.name, "--repeat": `${o.repeat}`, "--timeout": `${o.timeoutMs / 1000}`, "--concurrency": `${o.concurrency}`, "--seed": `${o.seed}` };
+  for (const id of new Set(o.arms.map((a) => a.adapter))) settings[id === "generic" ? "the generic command" : `the version of ${id}`] = (await o.appIdentity(id).catch(() => null)) ?? "not known";
+  for (const { id, adapter, model, effort, tokenWeight, skill } of o.arms) settings[`arm "${id}"`] = JSON.stringify({ adapter, model, effort, token_weight: tokenWeight, skill: skill?.sha256 });
+  for (const c of o.suite.cases) {
+    const workspace = workspaces.get(c.id);
+    settings[`case "${c.id}"`] = hash([c.input, c.assert, kindOf(c.id), workspace ? [FOLDER_NOTE, folderHash(workspace)] : null]);
+  }
+  const comparison = openComparison(o.outDir, settings, o.filesNamed());
+  const store = openStore(join(o.outDir, "attempts"));
 
-  type Todo = Planned & { key: string };
-  const states = new Map<string, State>(o.arms.map((arm) => [arm.id, { arm, adapter: undefined, done: [], rerun: new Set() }]));
-  const plan = planAttempts(o.arms.map((a) => a.id), [...cases.keys()], o.repeat, o.seed);
-  const pending: Todo[] = [];
-  const stored = new Set<Attempt>();
-  const nameOf = (a: { arm: string; caseId: string; repeat: number }) => JSON.stringify([a.arm, a.caseId, a.repeat]);
-  const triedBefore = new Set(store.all().filter((a) => a.status !== "skipped").map(nameOf));
-  let outdated = 0;
-  for (const s of states.values()) {
-    const mine = plan.filter((t) => t.armId === s.arm.id).map((t) => ({ ...t, key: keyOf(s.arm, t) }));
-    // An app's default, or what an alias stands for, can change. Only attempts by the model seen last are one arm.
-    const named = mine.flatMap((t) => store.versions(t.key)).filter((a) => a.status === "ok" && a.model !== undefined && !isPlaceholderModel(a.model));
-    const latest = isFloating(s.arm.model) ? named.reduce<Attempt | undefined>((x, a) => (x === undefined || (a.at ?? "") >= (x.at ?? "") ? a : x), undefined)?.model : undefined;
-    for (const t of mine) {
-      const versions = store.versions(t.key).filter((a) => latest === undefined || a.status !== "ok" || a.model === latest);
-      // The first run that decides is the one that counts. Its copies differ only in who judged the answer.
-      const first = versions.findIndex((a) => decides(o, a));
-      if (versions.slice(0, first < 0 ? undefined : first).some((a) => a.timedOut)) s.rerun.add(t.key);
-      if (first >= 0) {
-        const copies = versions.filter((a) => a.status !== "skipped" && a.at === versions[first]!.at);
-        const found = underLimit(o, copies.findLast((a) => settled(o, a)) ?? copies.at(-1)!);
-        stored.add(found);
-        s.done.push(found);
-      } else {
-        if (triedBefore.has(nameOf({ ...t, arm: t.armId }))) outdated++;
-        pending.push(t);
-      }
-    }
+  const states = new Map<string, State>(o.arms.map((arm) => [arm.id, { arm, adapter: undefined, done: [] }]));
+  const pending: Array<Planned & { key: string }> = [];
+  const cutOffTwice = (t: Planned & { key: string }, why = "") => {
+    const attempt: Attempt = { key: t.key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, again: true, status: "error", reason: `cut off twice${why && `: ${why}`}` };
+    store.add(attempt);
+    states.get(t.armId)!.done.push(attempt);
+  };
+  for (const t of planAttempts(o.arms.map((a) => a.id), [...cases.keys()], o.repeat, o.seed)) {
+    const key = sha256(JSON.stringify([t.armId, t.caseId, t.repeat])).slice(0, 32);
+    // The first outcome is final. Its copies, with the same time, differ only in who judged the answer.
+    const copies = store.outcomes(key).filter((a, _i, all) => a.at === all[0]!.at);
+    const found = copies.findLast((a) => settled(o, a)) ?? copies.findLast((a) => a.judge === judgeId(o)) ?? copies.at(-1);
+    if (found) states.get(t.armId)!.done.push(found);
+    else if (store.starts(key) > 1) cutOffTwice({ ...t, key });
+    else pending.push({ ...t, key });
   }
-  // Back in the order planned, so that arms still take turns.
-  const place = new Map(plan.map((t, i) => [nameOf({ ...t, arm: t.armId }), i]));
-  pending.sort((x, y) => place.get(nameOf({ ...x, arm: x.armId }))! - place.get(nameOf({ ...y, arm: y.armId }))!);
-  if (outdated > 0) {
-    o.progress?.(`${outdated} attempts run again: the stored ones are from another version of the app, model, setting or case, or timed out under a shorter limit. They are kept`);
-  }
+  // Last, because if the limit is still there an attempt with a start to spare should meet it.
+  pending.sort((x, y) => store.starts(x.key) - store.starts(y.key));
+  const cutOff = pending.filter((t) => store.starts(t.key) > 0).length;
+  if (cutOff > 0) o.progress?.(`${cutOff} ${cutOff === 1 ? "attempt was" : "attempts were"} cut off before and may start once more`);
 
   for (const s of states.values()) {
     const wanted = pending.some((t) => t.armId === s.arm.id);
@@ -416,44 +386,32 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
   const unmarked = [...states.values()].flatMap((s) => s.done.map((a, i) => ({ s, a, i }))).filter(({ a }) => needsJudge(o, a));
   await mapLimit(unmarked, o.concurrency, async ({ s, a, i }) => {
     const again = await judgeAgain(o, cases.get(a.caseId)!, a);
-    // A judge that failed again leaves nothing worth storing.
-    if (settled(o, again)) store.add(again);
-    stored.add(again);
+    if (settled(o, again) || a.judge !== judgeId(o)) store.add(again);
     s.done[i] = again;
     o.progress?.(`${a.arm}  ${a.caseId}  #${a.repeat}  judged again`);
   });
 
-  const runAll = (todo: Todo[]) =>
-    mapLimit(todo, o.concurrency, async (t) => {
-      const s = states.get(t.armId)!;
-      if (s.stopped !== undefined || !s.adapter) return;
-      const base = { key: t.key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, app: apps.get(s.arm.adapter) ?? null, timeoutMs: o.timeoutMs };
-      const attempt = await runOne((a) => store.add(a), o, s.arm, s.adapter, cases.get(t.caseId)!, base);
-      if (attempt.status === "skipped") s.stopped = attempt.reason ?? "skipped";
-      else {
-        if (attempt.status === "error") store.add(attempt);
-        s.done.push(attempt);
-      }
-      const score = attempt.status === "skipped" ? null : scoreOf(o, attempt).score;
-      o.progress?.(`${t.armId}  ${t.caseId}  #${t.repeat}  ${attempt.status}${score === null ? "" : ` ${score.toFixed(2)}`}${attempt.outside?.length ? "  named a path in the original folder" : ""}`);
-    });
-  await runAll(pending);
+  await mapLimit(pending, o.concurrency, async (t) => {
+    const s = states.get(t.armId)!;
+    if (s.stopped !== undefined || !s.adapter) return;
+    const again = store.starts(t.key) > 0;
+    store.start(t.key);
+    const base = { key: t.key, arm: t.armId, caseId: t.caseId, repeat: t.repeat, ...(again ? { again } : {}) };
+    const attempt = await runOne((a) => store.add(a), o, s.arm, s.adapter, cases.get(t.caseId)!, base);
+    comparison.leaveOutChanged(o.filesNamed());
+    if (attempt.status === "skipped") {
+      s.stopped = attempt.reason ?? "skipped";
+      if (again) cutOffTwice(t, attempt.reason);
+    } else {
+      if (attempt.status === "error") store.add(attempt);
+      s.done.push(attempt);
+    }
+    const score = attempt.status === "skipped" ? null : scoreOf(o, attempt).score;
+    o.progress?.(`${t.armId}  ${t.caseId}  #${t.repeat}  ${attempt.status}${score === null ? "" : ` ${score.toFixed(2)}`}${attempt.outside?.length ? "  named a path in the original folder" : ""}`);
+  });
 
-  // When the default or the alias has changed since, the stored attempts are not the same arm.
-  const moved: Todo[] = [];
-  for (const s of states.values()) {
-    if (!isFloating(s.arm.model)) continue;
-    const now = s.done.filter((a) => !stored.has(a) && a.model !== undefined && !isPlaceholderModel(a.model)).at(-1)?.model;
-    const old = s.done.filter((a) => now !== undefined && stored.has(a) && a.status === "ok" && a.model !== now);
-    if (old.length === 0) continue;
-    o.progress?.(`${s.arm.id}: ${s.arm.model ?? "the app's default"} is now ${now}, so ${old.length} attempts run again`);
-    s.done = s.done.filter((a) => !old.includes(a));
-    moved.push(...old.map((a) => ({ key: a.key, armId: s.arm.id, caseId: a.caseId, repeat: a.repeat })));
-  }
-  await runAll(moved);
-
-  const kinds = [...new Set(o.suite.cases.map((c) => o.kinds.get(c.id) ?? "unspecified"))].sort();
-  const arms = [...states.values()].map((s) => benchArm(o, s, kinds));
+  const kinds = [...new Set(o.suite.cases.map((c) => kindOf(c.id)))].sort();
+  const arms = [...states.values()].map((s) => benchArm(o, s, kinds, comparison.changing));
   return {
     schema: BENCH_SCHEMA,
     createdAt: (o.now?.() ?? new Date()).toISOString(),
@@ -461,7 +419,7 @@ export async function runBench(o: BenchOptions): Promise<Bench> {
     seed: o.seed,
     repeat: o.repeat,
     judge: o.judge?.id ?? null,
-    cases: o.suite.cases.map((c) => ({ id: c.id, kind: o.kinds.get(c.id) ?? "unspecified" })),
+    cases: o.suite.cases.map((c) => ({ id: c.id, kind: kindOf(c.id) })),
     arms,
     comparisons: arms.filter(measured).length > 1 ? compareAll(arms, kinds, o.seed) : [],
   };

@@ -125,12 +125,12 @@ export function createCodexAdapter(env: Env, avoid: readonly string[] = []): Age
       const events = readEvents(stdout);
       // Error events also report retries that later worked, so they count only when the run itself failed.
       if (code !== 0 || events.failed) {
-        return failure(NAME, events.errors.join("; ") || /^Error:.*$/m.exec(stderr)?.[0] || stderr.slice(-2000) || `exit code ${code}`, env, ms);
+        return failure(NAME, events.errors.at(-1) || /^Error:.*$/m.exec(stderr)?.[0] || stderr.slice(-2000) || `exit code ${code}`, env, ms);
       }
       const written = await readFile(files.lastMessage, "utf8").catch(() => "");
       if (written.length > MAX_ANSWER_BYTES) return { status: "error", reason: `${NAME} answer was too large`, ms };
       const text = written.trim() || events.message.trim();
-      if (!text) return failure(NAME, events.errors.join("; ") || "it gave no answer", env, ms);
+      if (!text) return failure(NAME, events.errors.at(-1) || "it gave no answer", env, ms);
       let json: unknown;
       if (req.schema) {
         // Parsed loosely first: the nulls strict mode asks for are removed before checking the caller's schema.

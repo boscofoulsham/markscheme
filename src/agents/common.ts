@@ -17,10 +17,14 @@ export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const SIGN_IN_TIMEOUT_MS = 20_000;
 const MAX_REASON = 300;
 
-const USAGE_LIMIT =
-  /usage[ _-]?limit|rate[ _-]?limit|hit your (?:\w+ )?limit|limit (?:reached|will reset)|quota|RESOURCE_EXHAUSTED|too many requests|exhausted your|credit balance|\b429\b/i;
-const SIGNED_OUT =
-  /not (?:logged|signed) in|\/login\b|failed to authenticate|authentication (?:failed|error|required)|authentication_error|unauthori[sz]ed|\b401\b|invalid (?:bearer |api[ -]|x-api-|authentication )?(?:token|key|credentials)|refresh token|(?:sign|log) ?in again|set an auth method|no[_ ]credential/i;
+// The apps' own words, at the start of a whole message. A stack trace or a sentence that has them further on is no match.
+const words = (list: string) => new RegExp(`^(?:\\[?(?:api )?error: )*(?:${list})`, "i");
+const USAGE_LIMIT = words(
+  "you(?:['\u2019]ve| have)? (?:hit|reached|exceeded|exhausted) your (?![^.:]*(?:context|output|token|turn))[^.:]{0,40}(?:limit|quota|capacity)\\b|(?:claude (?:ai )?)?(?:usage|session|weekly|opus|sonnet|5-hour) limit reached|credit balance is too low|quota exceeded|(?:exceeded retry limit, last status: )?429 too many requests|resource_exhausted",
+);
+const SIGNED_OUT = words(
+  "(?:you are )?not (?:logged|signed) in|failed to authenticate|authentication (?:failed|required)|invalid (?:api key|bearer token)|oauth token|please (?:run /login|log ?in|sign in|set an auth method)|(?:your access token could not be refreshed|your refresh token)|(?:unexpected status )?401 unauthorized",
+);
 
 /** Text from a CLI, made safe to put in a result: no secrets, one line, short. */
 export function clip(text: string, env: Env): string {
@@ -34,8 +38,8 @@ export function clip(text: string, env: Env): string {
 export function failure(name: string, message: string, env: Env, ms: number, status?: number): AgentResult {
   const detail = clip(message, env);
   const suffix = detail ? `: ${detail}` : "";
-  if (status === 429 || USAGE_LIMIT.test(message)) return { status: "skipped", reason: `${name} has reached a usage limit${suffix}` };
-  if (status === 401 || status === 403 || SIGNED_OUT.test(message)) return { status: "skipped", reason: `${name} is not signed in${suffix}` };
+  if (status === 429 || USAGE_LIMIT.test(message.trim())) return { status: "skipped", reason: `${name} has reached a usage limit${suffix}` };
+  if (status === 401 || status === 403 || SIGNED_OUT.test(message.trim())) return { status: "skipped", reason: `${name} is not signed in${suffix}` };
   return { status: "error", reason: `${name} failed${suffix}`, ms };
 }
 

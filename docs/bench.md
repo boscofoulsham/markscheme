@@ -47,20 +47,40 @@ A skill's `SKILL.md` text is put in the prompt between stated markers, so it wor
 ## How it runs
 
 - Every arm tries a case before the next case starts; case order and arm order are shuffled by `--seed`.
-- Each attempt is written to `<out>/attempts/` as it lands, with anything a `privacy-leak` check finds masked, also in error messages and notes. Run the same command again to resume.
-- **Nothing stored is overwritten.** A new app version, model, setting, case or workspace makes new files beside the old ones. Going back to the old one uses its files again.
-- `bench.json` and `bench.md` are replaced by a run that covers the same arms and cases. If the new run has less, or they are for another suite or not written by `bench`, they are first renamed to `bench-kept-1.json` and `.md`, and one line says so.
-- On resume, an attempt runs again when its arm, case, checks, workspace, app version or generic command has changed. For a generic command that includes its program and any file it names by an absolute path. **Not noticed:** a change in what those files import, in a folder it names, or behind a relative path.
-- An arm with no `model`, or with an alias such as `opus`, runs what the app picks. If a resumed run meets another model, the arm's older attempts run again. With nothing left to run, the change is not noticed.
+- Each attempt is written to `<out>/attempts/` as it lands, with anything a `privacy-leak` check finds masked, also in error messages and notes.
+- An arm with no `model`, or with an alias such as `opus`, runs what the app picks. Answers from two models are a problem (below).
 - An effort level the app is known not to have is refused before anything is spent: any but `low`, `medium`, `high`, `xhigh` and `max` for `claude`, and any at all for `gemini`. So is a `model` or `effort` for a generic command with no `{model}` or `{effort}`. If Claude's CLI warns that it ignored a setting, that is a problem (below). `codex` and `antigravity` levels are **not checked**.
 - `CLAUDE_CODE_EFFORT_LEVEL` is never passed on.
 - An arm that is not installed or signed in is `skipped`: no score, no rank.
-- An arm that hits a usage limit part way is `incomplete`. Resume later to finish it.
-- An adapter error (including a time-out) counts as quality 0 for that attempt and is final. **It never runs again**, because running errors until they go away would hide how often an arm fails. For a clean slate, use a new `--out`. An arm whose every attempt errored is `failed` and never ranked.
-- A longer `--timeout` runs again the attempts that ended in a time-out, for every arm alike, and nothing else. The report, `bench.json` (`rerun`) and `choose` say how many. A shorter one runs nothing again: a stored attempt that took longer counts as a time-out.
+- An adapter error (including a time-out) counts as quality 0 for that attempt. An arm whose every attempt errored is `failed` and never ranked.
 - Each answer is stored before it is judged, so an interrupted run loses no answer.
 - A case's own `repeat` is not used, and `bench` says so. Every case gets `--repeat` attempts.
-- If the judge fails, the answer is kept and the attempt has no score, not 0. The report says how many checks were not judged. A resumed run asks only the judge, also when you name another one.
+- If the judge fails, the answer is kept and the attempt has no score, not 0. The report says how many checks were not judged.
+
+## Running the same command again
+
+The same command with the same `--out` picks up where the last run stopped. It only fills gaps:
+
+- **The first outcome of an attempt is final.** An answer, an error, a time-out and an answer by another model all stand. Running failures again until they go away would hide how often an arm fails.
+- It starts attempts that never started, and those that were cut off by Ctrl-C, a usage limit or a lost sign-in. Each start is written down before it happens.
+- **A cut-off attempt gets one more start.** If that is cut off too, it is an error. So wait until a limit has reset before you go on.
+- A judge that failed is asked again about the stored answer. So is another judge that you name with `--judge`. Verdicts already given are kept.
+- Second starts, and second tries by the same judge, are counted for each arm and kind: in the report, in `bench.json` (`rerun`) and in the reason `choose` gives. Its confidence is then at most `weak`.
+
+A usage limit stops the arm for that run. `bench` believes it only when the app reports it in its own structured way or in its known words. A generic command that fails has failed, whatever it says.
+
+**One folder holds one comparison.** `comparison.json` records what is compared:
+
+- the suite, its cases, kinds and workspaces;
+- the arms with their skills;
+- `--repeat`, `--timeout`, `--concurrency` and `--seed`;
+- the version of each app, or the generic command with its program and the files it names by an absolute path.
+
+If anything differs later, `bench` stops before it spends anything, says what changed and asks for a new `--out`. This includes an app that has updated itself or was installed since. It also refuses a folder with results but no such record.
+
+- A named file that changes while an attempt runs, such as a log, is taken for the agent's own. It is left out of this, and the report says so.
+- **Not noticed:** a change in what those files import, in a folder the command names, or behind a relative path.
+- Do not run `bench` twice at once with one `--out`.
 
 ## Problems
 
@@ -108,8 +128,8 @@ No Claude arm has a problem. The other 209 attempts are from the first run, befo
 3. An arm clearly worse on quality on this kind than another arm still in the running is never picked. The result over all cases counts too, but only for a winner that scored at least as high on this kind, and only between arms with no problems on any kind. The reason names which cases showed it.
 4. If one arm is clearly better than every other, it wins (`clear`).
 5. Otherwise quality is a tie. `--prefer quality` takes the highest score, then the cheaper or faster arm, and says it is `weak`. "Cheaper" means token count x `token_weight`, when every such arm has a weight.
-6. `--prefer speed` takes the fastest of the tied arms. `--prefer tokens` takes the lowest count within one lab, and falls back to time across labs. Both look only at cases that all the tied arms answered.
-7. The answer has two levels of confidence. For time or tokens, `confidenceCost` is `clear` only when that difference is itself clear and the arm had no more errors than the ones it beat. For quality, `confidenceQuality` is `clear` only as in step 4. The lower of the two is `confidence`, so a tie on quality is always `weak`.
+6. `--prefer speed` takes the fastest of the tied arms. `--prefer tokens` takes the lowest count within one lab, and falls back to time across labs. Both look only at cases that all the tied arms answered. When there is no such case, no arm is called the fastest: the score decides, then fewer errors.
+7. The answer has two levels of confidence. For time or tokens, `confidenceCost` is `clear` only when that difference is itself clear and the arm had no more errors than the ones it beat. For quality, `confidenceQuality` is `clear` only as in step 4. The lower of the two is `confidence`, so a tie on quality is always `weak`. Both a second start and a second try by the judge, on any arm still in the running, make it `weak` too.
 
 The example suite has 12 cases per kind. With 6 arms, `clear` on quality within a kind needs one arm to win at least 10 of the 12.
 

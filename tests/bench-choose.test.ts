@@ -158,6 +158,34 @@ describe("choose", () => {
     expect(chooseArm(bench(steady, quick), { kind: "sort", prefer: "speed" })).toMatchObject({ arm: "quick", confidence: "weak", confidenceQuality: "weak", confidenceCost: "clear" });
   });
 
+  it("does not call an arm the fastest when no case was answered by all of them", () => {
+    const missing = (id: string, ms: number, half: (i: number) => boolean) => {
+      const a = arm(id, Array.from({ length: 8 }, () => 0), ms);
+      a.cases = a.cases.map((c, i) => (half(i) ? { ...c, quality: 1, passRate: 1 } : { ...c, errors: 1, quality: 0, inputTokens: null, outputTokens: null, cachedInputTokens: null, ms: null }));
+      return a;
+    };
+    const b = bench(missing("a", 900, (i) => i < 4), missing("b", 100, (i) => i >= 4));
+    for (const prefer of ["quality", "speed", "tokens"] as const) {
+      const c = chooseArm(b, { kind: "sort", prefer, minQuality: 0 });
+      expect(c.reason).toMatch(/no case was answered by all/i);
+      expect(c.reason).not.toMatch(/is the (fastest|lowest|cheapest)/);
+      expect(c).toMatchObject({ confidence: "weak", confidenceCost: null });
+    }
+  });
+
+  it("is at most weak when an attempt was started a second time", () => {
+    const good = arm("good", Array.from({ length: 10 }, () => 1), 100);
+    const bad = arm("bad", Array.from({ length: 10 }, () => 0), 100);
+    expect(chooseArm(bench(good, bad), { kind: "sort", minQuality: 0 }).confidence).toBe("clear");
+    for (const one of [good, bad]) {
+      one.kinds["sort"]!.rerun = 2;
+      const c = chooseArm(bench(good, bad), { kind: "sort", minQuality: 0 });
+      expect(c).toMatchObject({ arm: "good", confidence: "weak", confidenceQuality: "weak" });
+      expect(c.reason).toMatch(new RegExp(`${one.id} had 2 attempts .*second`));
+      one.kinds["sort"]!.rerun = 0;
+    }
+  });
+
   it("prefers the higher score within a tie on quality, and says it is weak", () => {
     const b = bench(arm("higher", ones(8), 900), arm("faster", [...ones(7), 0], 100));
     const c = chooseArm(b, { kind: "sort" });

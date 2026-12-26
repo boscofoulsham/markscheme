@@ -42,7 +42,7 @@ const kindSummary = z.object({
   tokens: tokens.nullable(),
   /** What makes the arm's results for this kind doubtful (problems.ts). `choose` picks only among arms with none. */
   problems: z.array(text),
-  /** Attempts that timed out and were run again under a longer limit. */
+  /** Attempts that were cut off and started a second time, or whose judge failed and was asked a second time. */
   rerun: count.default(0),
 });
 

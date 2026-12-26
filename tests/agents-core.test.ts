@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseAnswer, validate } from "../src/agents/answer.ts";
 import { loadUserConfig, splitCommand } from "../src/agents/config.ts";
+import { failure } from "../src/agents/common.ts";
 import { createFakeAdapter } from "../src/agents/fake.ts";
 import { createGenericAdapter, fillCommand } from "../src/agents/generic.ts";
 import { createAdapters, detectHostLab, getAdapter, labOf, parseCheckerSpec, pickCheckers } from "../src/agents/index.ts";
@@ -161,7 +162,25 @@ describe("generic command", () => {
     expect(await createGenericAdapter(env).run({ prompt: "x", cwd: dir, tools: "none", schema })).toMatchObject({ status: "ok", json: { word: "plum" } });
     expect(cli.calls()).toHaveLength(2);
     const limited = createGenericAdapter({ ...env, MARKSCHEME_GENERIC_COMMAND: `${cli.path} limit` });
-    expect((await limited.run({ prompt: "x", cwd: dir, tools: "none" })).status).toBe("skipped");
+    // Nobody knows what its words mean, so a command that fails has failed.
+    expect((await limited.run({ prompt: "x", cwd: dir, tools: "none" })).status).toBe("error");
+  });
+
+  it("takes a failure for a usage limit or a lost sign-in only when the app says so in its own words", () => {
+    const status = (message: string, code?: number) => failure("claude", message, {}, 1, code).status;
+    for (const message of [
+      "You've hit your weekly limit · resets Monday", "You've hit your usage limit. Try again later.", "You’ve hit your limit", "Claude AI usage limit reached|1798300000", "5-hour limit reached ∙ resets 3pm",
+      "Credit balance is too low", "You have exhausted your daily quota on this model.", "Error: You have exhausted your quota on this model.", "[API Error: You have exhausted your capacity on this model. Your quota will reset after 3h.]", "Quota exceeded. Check your plan and billing details.",
+      "exceeded retry limit, last status: 429 Too Many Requests, request id: x", "API Error: 429 Too Many Requests", "RESOURCE_EXHAUSTED: try later",
+      "Not logged in · Please run /login", "Failed to authenticate. API Error: 401 Invalid bearer token", "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.", "authentication failed or timed out",
+      "Your refresh token was revoked. Please log out and sign in again.", "Invalid API key · Please run /login", "OAuth token has expired", "unexpected status 401 Unauthorized: no token",
+    ]) expect(status(message), message).toBe("skipped");
+    for (const message of [
+      "TypeError: Cannot read properties of undefined (reading 'text')\n    at render (/opt/agent/dist/cli.js:429:17)", "at x (cli.js:401:3)", "Context limit reached", "Context limit reached · /compact or /clear to continue",
+      "You've hit your context limit", "You have exceeded your output token limit", "Error: the test for the rate limit failed", "Cannot find module './usage-limit'", "wrote 429 files", "TypeError: quota is not a function", "the page says: not logged in",
+      "API Error: 500 something broke", "output token limit reached", "tool call limit reached", "SyntaxError: refresh token",
+    ]) expect(status(message), message).toBe("error");
+    expect([429, 401, 500].map((code) => status("API Error", code))).toEqual(["skipped", "skipped", "error"]);
   });
 
   it("uses no shell", async () => {

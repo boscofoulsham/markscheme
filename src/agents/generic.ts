@@ -7,7 +7,7 @@
 // MARKSCHEME_TOOLS. It reports no token counts and has no sign-in check.
 
 import { parseAnswer, schemaInstruction, type Schema } from "./answer.ts";
-import { clip, failure, refusal, spawnCall, withCall, type Call, type Env } from "./common.ts";
+import { clip, refusal, spawnCall, withCall, type Call, type Env } from "./common.ts";
 import { loadUserConfig } from "./config.ts";
 import { childEnvironment } from "./env.ts";
 import { programNamed } from "./program.ts";
@@ -42,7 +42,7 @@ async function ask(call: Call, args: string[], env: NodeJS.ProcessEnv, prompt: s
   if ("result" in ran) return ran;
   const { code, stdout, stderr } = ran.exit;
   const ms = Date.now() - call.started;
-  if (code !== 0) return { result: failure(NAME, stderr.trim() || stdout.slice(-500) || `exit code ${code}`, call.env, ms) };
+  if (code !== 0) return { result: { status: "error", reason: `${NAME} failed: ${clip(stderr.trim() || stdout.slice(-500) || `exit code ${code}`, call.env)}`, ms } };
   const text = stdout.replace(ANSI, "").trim();
   if (!text) return { result: { status: "error", reason: `${NAME} gave no answer${stderr ? `: ${clip(stderr, call.env)}` : ""}`, ms } };
   return { text };

@@ -14,7 +14,7 @@ import type { CliIo } from "../types.ts";
 import { accountHome } from "../util/account.ts";
 import { changesStart } from "../util/start-variables.ts";
 import { measured } from "./analyse.ts";
-import { appIdentity } from "./app.ts";
+import { appIdentity, filesNamed } from "./app.ts";
 import { loadArms, loadKinds } from "./arms.ts";
 import { chooseArm, type Choice } from "./choose.ts";
 import { refusedSetting } from "./problems.ts";
@@ -28,6 +28,7 @@ export interface BenchDeps {
   /** Injected by tests; the real adapters otherwise. */
   getAdapter?: (id: AdapterId, env: CliIo["env"]) => AgentAdapter;
   appIdentity?: (id: AdapterId, env: CliIo["env"]) => Promise<string | null>;
+  filesNamed?: (env: CliIo["env"]) => Record<string, string>;
 }
 
 function parse<T extends ParseArgsOptionsConfig>(args: string[], options: T) {
@@ -63,10 +64,11 @@ const BENCH_HELP = `markscheme bench --suite <markscheme.yml or its folder> --ar
   --repeat <k>           attempts per case and arm (default: the suite's repeat, or 1)
   --concurrency <n>      attempts at once (default 2)
   --seed <n>             seed of the order and the intervals (default 1)
-  --timeout <seconds>    limit for one attempt (default 600); a longer one tries time-outs again
+  --timeout <seconds>    limit for one attempt (default 600)
   --judge <spec>         judge for llm-rubric checks, or none; MARKSCHEME_JUDGE outranks it
   --out <folder>         where bench.json, bench.md and the attempts go (default .markscheme/bench);
-                         run it again to resume
+                         one comparison each; run the same command again to
+                         fill in attempts that never started or were cut off
   --json                 print bench.json
 
 It runs on your own sign-ins and spends real usage. Arms that are not signed in are skipped, never ranked.
@@ -119,6 +121,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
   const agentEnv = { ...Object.fromEntries(Object.entries(env).filter(([name]) => !KEPT_FROM_AGENTS.test(name))), MARKSCHEME_CHECKING: "1" };
   // Injected adapters are not the apps on this machine, so they have no version to look up.
   const identity = deps.appIdentity ?? (deps.getAdapter ? async () => null : appIdentity);
+  const files = deps.filesNamed ?? (deps.getAdapter ? () => ({}) : filesNamed);
 
   const arms = loadArms(armsFile);
   for (const arm of arms) {
@@ -140,6 +143,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     timeoutMs: numberFlag(v.timeout, "--timeout", 600, 1, 7200, false) * 1000,
     getAdapter: (id) => get(id, agentEnv),
     appIdentity: (id) => identity(id, agentEnv),
+    filesNamed: () => (arms.some((a) => a.adapter === "generic") ? files(agentEnv) : {}),
     progress: (line) => io.stderr(`${line}\n`),
   };
   if (suite.cases.some((c) => c.assert.some((a) => a.type === "llm-rubric"))) {
@@ -149,8 +153,7 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
 
   const bench = await runBench(options);
   const report = renderBench(bench);
-  const kept = writeResult(outDir, bench, report);
-  if (kept) io.stderr(`${kept}\n`);
+  writeResult(outDir, bench, report);
   io.stdout(v.json === true ? `${JSON.stringify(bench)}\n` : `${report}\nWritten: ${join(outDir, "bench.json")} and bench.md\n`);
   if (bench.arms.some(measured)) return 0;
   io.stderr("no arm could be measured\n");

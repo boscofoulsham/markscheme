@@ -25,7 +25,7 @@ function files(dir: string): string[] {
     });
 }
 
-/** Hash of every file in a workspace, so a changed workspace reruns its cases. Symbolic links are left out. */
+/** Hash of every file in a workspace, so that a changed workspace is noticed. Symbolic links are left out. */
 export const folderHash = (dir: string): string => sha256(files(dir).map((path) => `${path.slice(dir.length)}:${sha256(readFileSync(path))}`).join("\n"));
 
 /** The text of a workspace's files, for telling a path the task mentions from one the agent went to find. */

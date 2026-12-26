@@ -19,23 +19,34 @@ const PROGRAMS = {
   antigravity: [ANTIGRAVITY_BIN_VARIABLE, "agy"],
 } as const;
 
-/**
- * Hashes of the files a command names by an absolute path or one under ~, also inside an argument such as
- * "--config=/path". Not noticed: a change in what those files load, in a folder, or behind a relative path.
- */
-function namedFiles(command: readonly string[]): string[] {
-  const words = command.flatMap((arg) => [arg, ...arg.split(/[\s"'=;:,|&<>()]+/)]).map((w) => (w.startsWith("~/") ? join(homedir(), w.slice(2)) : w));
-  return [...new Set(words)].filter((w) => isAbsolute(w) && statSync(w, { throwIfNoEntry: false })?.isFile()).map((path) => sha256(readFileSync(path)));
+/** Read again only when it was written to: a program can be a large file, and this runs after every attempt. */
+const hashes = new Map<string, string>();
+function hashOf(path: string): string {
+  const { size, mtimeMs, ino } = statSync(path);
+  const as = JSON.stringify([path, size, mtimeMs, ino]);
+  if (!hashes.has(as)) hashes.set(as, sha256(readFileSync(path)).slice(0, 16));
+  return hashes.get(as)!;
 }
 
-/** The app's version, or a hash of the generic command, its settings and the files it names. null when it cannot be known. */
+/**
+ * Hashes of the files the generic command names by an absolute path or one under ~, also inside an argument such as
+ * "--config=/path". Not noticed: a change in what those files load, in a folder, or behind a relative path.
+ */
+export function filesNamed(env: Env): Record<string, string> {
+  const command = loadUserConfig(env).generic?.command;
+  if (!command) return {};
+  const args = command.slice(1).flatMap((arg) => [arg, ...arg.split(/[\s"'=;:,|&<>()]+/)]).map((w) => (w.startsWith("~/") ? join(homedir(), w.slice(2)) : w));
+  const words = [programNamed("the generic command", command[0]!, env).find() ?? "", ...args];
+  return Object.fromEntries(words.filter((w) => isAbsolute(w) && statSync(w, { throwIfNoEntry: false })?.isFile()).map((path) => [path, hashOf(path)]));
+}
+
+/** The app's version, or a hash of the generic command and its settings. null when it cannot be known. */
 export async function appIdentity(id: AdapterId, env: Env): Promise<string | null> {
   if (id === "fake") return null;
   if (id === "generic") {
     const { generic } = loadUserConfig(env);
     if (!generic) return null;
-    const program = programNamed("the generic command", generic.command[0]!, env).find();
-    return sha256(JSON.stringify([generic.command, generic.lab ?? null, generic.passEnv, namedFiles([...(program ? [program] : []), ...generic.command.slice(1)])])).slice(0, 16);
+    return sha256(JSON.stringify([generic.command, generic.lab ?? null, generic.passEnv])).slice(0, 16);
   }
   const [variable, usualName] = PROGRAMS[id];
   const bin = labProgram(id, id, variable, env, [], usualName).find();

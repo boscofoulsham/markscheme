@@ -56,7 +56,7 @@ interface Candidate {
   ms: number | null;
   /** Attempts that ended in an error, time-outs included. */
   errors: number;
-  /** Attempts that timed out and got another try under a longer limit. */
+  /** Attempts that got a second start, or a second try by the judge. */
   rerun: number;
 }
 
@@ -76,7 +76,7 @@ function alternative(arm: BenchArm, reason: string, quality: number | null, ms: 
 const beats = (rows: readonly BenchComparison[], x: string, y: string): boolean =>
   rows.some((r) => (r.a === x && r.b === y && r.verdict === "a better") || (r.a === y && r.b === x && r.verdict === "b better"));
 
-type Cost = { metric: "weighted" | "ms" | "tokens"; of: Map<Candidate, number>; words: string; caveat: string };
+type Cost = { metric: "weighted" | "ms" | "tokens"; of: Map<Candidate, number>; words: string; caveat: string; /** False when no case was answered by them all. */ comparable: boolean };
 
 /** What "cheaper or faster" means for this set of arms, from what can honestly be compared: cases they all answered. */
 function costOf(set: readonly Candidate[], prefer: "quality" | "speed" | "tokens"): Cost {
@@ -86,15 +86,15 @@ function costOf(set: readonly Candidate[], prefer: "quality" | "speed" | "tokens
     const values = c.arm.cases.filter((x) => common.has(x.caseId)).map((x) => caseValue(x, metric));
     return values.includes(null) ? null : mean(values as number[]);
   };
-  const time: Cost = { metric: "ms", of: new Map(set.map((c) => [c, average(c, "ms") ?? Infinity])), words: "fastest", caveat: "" };
-  if (prefer === "speed") return time;
+  const time: Cost = { metric: "ms", of: new Map(set.map((c) => [c, average(c, "ms") ?? Infinity])), words: "fastest", caveat: "", comparable: common.size > 0 };
+  if (prefer === "speed" || !time.comparable) return time;
   const tokens = new Map(set.map((c) => [c, average(c, "tokens")]));
   const counted = [...tokens.values()].every((t) => t !== null);
   if (counted && set.every((c) => c.arm.tokenWeight !== null)) {
-    return { metric: "weighted", of: new Map(set.map((c) => [c, tokens.get(c)! * c.arm.tokenWeight!])), words: "cheapest by your token weights", caveat: "" };
+    return { metric: "weighted", of: new Map(set.map((c) => [c, tokens.get(c)! * c.arm.tokenWeight!])), words: "cheapest by your token weights", caveat: "", comparable: true };
   }
   if (prefer === "quality") return time;
-  if (counted && set.every((c) => tokensComparable(c.arm, set[0]!.arm))) return { metric: "tokens", of: tokens as Map<Candidate, number>, words: "lowest in tokens", caveat: "" };
+  if (counted && set.every((c) => tokensComparable(c.arm, set[0]!.arm))) return { metric: "tokens", of: tokens as Map<Candidate, number>, words: "lowest in tokens", caveat: "", comparable: true };
   return { ...time, caveat: " Token counts are missing or not comparable between labs, so time was used instead." };
 }
 
@@ -151,13 +151,15 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
   for (const [c, { why }] of lost) drop(c, why);
   if (contenders.length === 0) return none(`Every arm is clearly worse on quality than another, over this kind or over all cases, so there is no safe pick for kind "${opts.kind}".`);
 
-  const pick = (chosen: Candidate, quality: "clear" | "weak", costs: "clear" | "weak" | null, reason: string): Choice => {
+  const secondStarts = pool.filter((c) => c.rerun > 0);
+  const pick = (chosen: Candidate, lead: "clear" | "weak", costs: "clear" | "weak" | null, reason: string): Choice => {
+    const quality = secondStarts.length > 0 ? "weak" : lead;
     for (const c of contenders) if (c !== chosen) drop(c, "not clearly worse on quality, but not the one preferred");
     const { arm } = chosen;
     return { schema: "markscheme.choice/v1", kind: opts.kind, arm: arm.id, adapter: arm.adapter, model: modelOf(arm), effort: arm.effort, skill: arm.skill?.path ?? null, reason, confidence: costs === "weak" ? "weak" : quality, confidenceQuality: quality, confidenceCost: costs, alternatives: out };
   };
   const erred = contenders.filter((c) => c.errors > 0).map((c) => ` ${c.arm.id} had ${c.errors === 1 ? "1 error or time-out" : `${c.errors} errors or time-outs`}.`).join("") +
-    contenders.filter((c) => c.rerun > 0).map((c) => ` ${c.arm.id} had ${plural(c.rerun, "attempt")} run again under a longer time limit.`).join("");
+    secondStarts.map((c) => ` ${c.arm.id} had ${plural(c.rerun, "attempt")} that needed a second start or a second try by the judge, so this is at most weak.`).join("");
   const setAside = [...lost].filter(([, o]) => o.overall).map(([c, { why }]) => ` ${c.arm.id} was left out: ${why}.`).join("");
 
   if (contenders.length === 1) {
@@ -181,6 +183,9 @@ export function chooseArm(bench: Bench, opts: ChooseOptions): Choice {
     const rows = metric === "weighted" ? [] : comparePairs(allPairs([chosen, ...others].map((c) => c.arm)), metric, "all");
     return others.every((c) => beats(rows, chosen.arm.id, c.arm.id) && chosen.errors <= c.errors) ? "clear" : "weak";
   };
+  if (!cost.comparable) {
+    return pick(chosen, "weak", null, `${tie} No case was answered by all of them, so their time and tokens cannot be compared; ${chosen.arm.id} was taken for its score, then for fewer errors, then by name.${setAside}${erred}`);
+  }
   if (prefer === "quality") {
     const top = contenders.filter((c) => byQuality(c, chosen) === 0);
     const why = top.length === 1 ? `${chosen.arm.id} has the highest score, but the lead is not clear, so this is a weak pick.` : `${chosen.arm.id} is the ${cost.words} of the ${top.length} arms that share the highest score, so this is a weak pick.`;
