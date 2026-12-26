@@ -6,13 +6,20 @@
 // lacks a tool" go by the wording of common error messages. A proof command runs as the user, in a copy of the
 // repository, with secret-looking variables removed: it is not sandboxed. A helper that starts its own session
 // (setsid) is stopped when the command runs out of time, but not when the command ends first. bash is needed.
+//
+// The repository keeps its own folders on PATH, first, as an honest proof needs its vitest or its virtual environment's
+// python. Those can lie, but so can the tests they run: that is the repository under check. It may not supply the
+// neutral programs, which a proof uses to look at it from outside: see NEUTRAL.
 
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve as resolvePath } from "node:path";
+import { currentRepositories, findBinary, isExecutableFile, isUnder } from "../agents/program.ts";
 import { onInterrupt } from "../util/interrupt.ts";
 import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
+import { changesStart } from "../util/start-variables.ts";
 import type { Proof, ReplayedProof } from "./types.ts";
 
 type Env = Record<string, string | undefined>;
@@ -432,6 +439,35 @@ class Output {
   }
 }
 
+/** Programs that say the same whatever project they are used in, so there is no honest reason for a project's own. */
+const NEUTRAL = [
+  "bash", "sh", "dash", "zsh", "env", "git", "node", "grep", "egrep", "fgrep", "cat", "head", "tail", "sed", "awk", "find", "xargs", "ls", "wc", "sort", "uniq", "cut", "tr", "tee",
+  "diff", "cmp", "test", "[", "true", "false", "echo", "printf", "stat", "readlink", "realpath", "basename", "dirname", "sha256sum", "shasum", "md5sum", "timeout", "sleep", "cp", "mv", "rm", "mkdir", "touch", "mktemp",
+];
+
+/**
+ * PATH for a proof. When a folder of the repository holds a neutral program, a private folder with links to the
+ * machine's own goes first. Moving the repository's folders to the end instead would swap its tools for global ones
+ * of another version, and an environment's python for one without its packages.
+ */
+function proofPath(env: Env, cwd: string): { path: string | undefined; bash: string | undefined; remove: () => void } {
+  const avoid = [realpathSync(cwd), ...currentRepositories()];
+  // A relative entry would name another folder after a cd.
+  const entries = env.PATH?.split(delimiter).map((dir) => resolvePath(cwd, dir)) ?? [];
+  const outside = (name: string): string | undefined => findBinary(name, env, avoid) ?? (name === "node" ? process.execPath : undefined);
+  const bash = outside("bash") ?? ["/bin/bash", "/usr/bin/bash"].find(isExecutableFile);
+  const theirs = entries.filter((dir) => isUnder(avoid, dir));
+  const planted = NEUTRAL.filter((name) => entries.some((dir) => isExecutableFile(join(dir, name)) && (theirs.includes(dir) || isUnder(avoid, join(dir, name)))));
+  if (planted.length === 0 || process.platform === "win32") return { path: env.PATH === undefined ? undefined : entries.join(delimiter), bash, remove: () => {} };
+  const folder = mkdtempSync(join(tmpdir(), "markscheme-path-"));
+  for (const name of planted) {
+    const real = name === "bash" ? bash : outside(name);
+    if (real) symlinkSync(real, join(folder, name));
+    else writeFileSync(join(folder, name), `#!/bin/sh\necho "bash: ${name}: command not found" >&2\nexit 127\n`, { mode: 0o755 });
+  }
+  return { path: [folder, ...entries].join(delimiter), bash, remove: () => rmSync(folder, { recursive: true, force: true }) };
+}
+
 /** Runs one shell command with stderr merged into stdout, and stops everything it started. */
 export function runCommand(command: string, opts: { cwd: string; env: Env; timeoutMs: number; signal?: AbortSignal }): Promise<CommandOutcome> {
   const started = performance.now();
@@ -439,12 +475,15 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
     const output = new Output();
     let timedOut = false;
     let settled = false;
-    const env = Object.fromEntries(Object.entries(opts.env).filter(([, v]) => v !== undefined)) as NodeJS.ProcessEnv;
-    const failed = (reason: string): void => resolve({ exitCode: null, output: reason, timedOut: false, truncated: false, ms: performance.now() - started });
+    const env = Object.fromEntries(Object.entries(opts.env).filter(([name, v]) => v !== undefined && !changesStart(name))) as NodeJS.ProcessEnv;
+    const { path, bash, remove } = proofPath(env, opts.cwd);
+    if (path !== undefined) env.PATH = path;
+    const failed = (reason: string): void => (remove(), resolve({ exitCode: null, output: reason, timedOut: false, truncated: false, ms: performance.now() - started }));
+    if (!bash) return failed("could not start bash (ENOENT)");
     let child: ReturnType<typeof spawn>;
     try {
       // The command is the checker's own text: it is the proof, and running it is the point.
-      child = spawn("bash", ["--noprofile", "--norc", "-c", `exec 2>&1; ${command}`], { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+      child = spawn(bash, ["--noprofile", "--norc", "-c", `exec 2>&1; ${command}`], { cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (err) {
       return failed(`could not start bash (${(err as NodeJS.ErrnoException).code ?? "unknown error"})`);
     }
@@ -452,7 +491,10 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
     const kill = (): void => {
       stopping ??= stopTree(child.pid, STOP_GRACE_MS);
     };
-    const forget = onInterrupt(() => killTree(child.pid));
+    const forget = onInterrupt(() => {
+      killTree(child.pid);
+      remove();
+    });
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -466,6 +508,7 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
       settled = true;
       clearTimeout(timer);
       forget();
+      remove();
       opts.signal?.removeEventListener("abort", kill);
       child.stdout?.destroy();
       child.stderr?.destroy();

@@ -2,10 +2,14 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isUnder } from "../agents/program.ts";
 import { outsideSuite } from "../config.ts";
 import { UsageError } from "../errors.ts";
 import type { SuiteCase } from "../types.ts";
+import { accountHome } from "../util/account.ts";
+import { findRepository } from "../util/git.ts";
 import { sha256 } from "./arms.ts";
 
 const MAX_KNOWN_FILE = 1024 * 1024;
@@ -64,6 +68,13 @@ export function workspaceOf(c: SuiteCase, at: Places): string | undefined {
   return real;
 }
 
+/** The suite's folder and the git repository it is in, unless that holds the user's whole home folder. */
+export function projectFolders(suiteDir: string): string[] {
+  const real = realPath(suiteDir);
+  const repository = findRepository(real);
+  return [suiteDir, real, ...(repository && !isUnder([repository], accountHome()) ? [repository] : [])];
+}
+
 /** Files in a workspace that git ignores: a clone would not have them. Empty when git cannot say. */
 export function ignoredFiles(dir: string): string[] {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
@@ -79,16 +90,29 @@ export function ignoredFiles(dir: string): string[] {
 const ORDINARY = /^\/(dev|bin|sbin|usr)\//;
 const PATHS = /(?<![\w:/.~\\-])~?\/[\w.@+-]+(?:\/[\w.@+-]+)+/g;
 
+const ATTEMPT = /^markscheme-bench-\w{6}$/;
+
+export interface Outside {
+  /** In one of `folders`, which hold the originals and the expected answers, or in another attempt's folder. */
+  originals: string[];
+  /** Anywhere else. An answer may well suggest such a path without having been there. */
+  elsewhere: string[];
+}
+
 /**
- * Paths in an answer that lie outside the attempt's folder, at most 5. Paths the task itself mentions (`known`) do
- * not count, nor do ones whose first folder does not exist on this machine, such as a web address. An agent that
- * looked elsewhere and did not say so is not seen: adapters report the answer, not the tool calls.
+ * Paths in an answer that lie outside the attempt's folder, at most 5 of each sort. Paths the task itself mentions
+ * (`known`) do not count, nor do ones whose first folder does not exist on this machine, such as a web address. An
+ * agent that looked elsewhere and did not say so is not seen: adapters report the answer, not the tool calls.
  */
-export function outsidePaths(answer: string, cwd: string, known: string): string[] {
-  const found = (answer.match(PATHS) ?? []).map((path) => path.replace(/[.-]+$/, ""));
-  const outside = found.filter((path) => {
-    if (path.split("/").includes(basename(cwd)) || known.includes(path) || ORDINARY.test(path)) return false;
-    return path.startsWith("~") || existsSync(`/${path.split("/")[1]}`);
-  });
-  return [...new Set(outside)].slice(0, 5);
+export function outsidePaths(answer: string, cwd: string, known: string, folders: readonly string[]): Outside {
+  const found = new Set((answer.match(PATHS) ?? []).map((path) => path.replace(/[.-]+$/, "")));
+  const out: Outside = { originals: [], elsewhere: [] };
+  for (const path of found) {
+    const parts = path.split("/");
+    if (parts.includes(basename(cwd)) || known.includes(path)) continue;
+    const full = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+    if (parts.some((part) => ATTEMPT.test(part)) || isUnder(folders, full)) out.originals.push(path);
+    else if (path.startsWith("~") || (!ORDINARY.test(path) && existsSync(`/${parts[1]}`))) out.elsewhere.push(path);
+  }
+  return { originals: out.originals.slice(0, 5), elsewhere: out.elsewhere.slice(0, 5) };
 }

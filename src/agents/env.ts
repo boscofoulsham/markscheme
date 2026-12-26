@@ -27,7 +27,7 @@ export const PAID_VARIABLES: readonly string[] = [
 ];
 
 /** Without these a CLI behind a proxy cannot reach its own service. */
-const PROXY_VARIABLES: readonly string[] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+export const PROXY_VARIABLES: readonly string[] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
 
 /** Said to someone whose CLI is set up to bill by use. */
 export const HOW_TO_ALLOW = "allow_api_keys: true in ~/.markscheme/config.yml allows it (or MARKSCHEME_ALLOW_API_KEYS=1 on the command line)";

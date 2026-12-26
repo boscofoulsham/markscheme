@@ -843,6 +843,7 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 - **Codex, Antigravity and Gemini are not run live** as checkers or with the hook.
 - **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can reach anything you can. Do not check a repository you do not trust on a machine that matters.
 - **The hook can be removed.** It runs as the same user as the agent, which could edit its settings or state.
+- **A project can fake the hook's answer.** Claude Code lets a project's settings file run commands as you, through hooks or `BASH_ENV`, before markscheme starts. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 - **The claim filter reads English only.** It decides whether the hook checks at all, so a claim without its cue words is not checked.
 - **A `self-reported` verdict is weak.** With `verify_submit`, markscheme cannot see who wrote the findings, and the builder could write them.
 - **The commonplace run store is tested against a fake only,** and the arguments of its tools are assumed.

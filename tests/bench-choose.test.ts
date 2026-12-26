@@ -30,7 +30,7 @@ function arm(id: string, quality: number[], ms: number, extra: Partial<BenchArm>
     passRate: null,
     ms: null,
     tokens: null,
-    kinds: { sort: { n: quality.length, quality: null, ms: null, tokens: null, problems: [] } },
+    kinds: { sort: { n: quality.length, quality: null, ms: null, tokens: null, problems: [], rerun: 0 } },
     cases: quality.map((q, i) => ({ caseId: `c${i}`, kind: "sort", attempts: 1, errors: 0, timeouts: 0, unjudged: 0, quality: q, passRate: q === 1 ? 1 : 0, ms: ms + i, inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 })),
     ...extra,
   };
@@ -111,7 +111,35 @@ describe("choose", () => {
     b.comparisons = [{ scope: "all", metric: "quality", a: "mid", b: "low", n: 9, meanDiff: -0.1, lo: null, hi: null, p: 0.001, pAdjusted: 0.01, verdict: "a better", detectable: null, minChangedCases: 6 }];
     const c = chooseArm(b, { kind: "sort", prefer: "speed" });
     expect(c.arm).toBe("mid");
-    expect(c.alternatives.find((a) => a.arm === "low")!.reason).toMatch(/clearly worse on quality than mid/);
+    expect(c.alternatives.find((a) => a.arm === "low")!.reason).toMatch(/clearly worse on quality than mid over all 9 cases \(0\.97 against 0\.98\)/);
+    expect(c.reason).toMatch(/low was left out: .*over all 9 cases/);
+  });
+
+  /** Two kinds: `sort` is asked for; `other` weighs in through the result over all cases. */
+  const twoKinds = (a: BenchArm, other: number[]): BenchArm => ({
+    ...a,
+    cases: [...a.cases, ...other.map((q, i) => ({ ...a.cases[0]!, caseId: `o${i}`, kind: "other", quality: q }))],
+    kinds: { ...a.kinds, other: { ...a.kinds["sort"]!, n: other.length } },
+  });
+  const overAll = (a: string, b: string, n: number): Bench["comparisons"][number] => ({ scope: "all", metric: "quality", a, b, n, meanDiff: -0.5, lo: null, hi: null, p: 0.001, pAdjusted: 0.001, verdict: "a better", detectable: null, minChangedCases: 6 });
+
+  it("does not let the result over all cases beat an arm that scored higher on the kind asked for", () => {
+    const b = bench(twoKinds(arm("gen", [0, ...ones(7)], 100), ones(12)), twoKinds(arm("spec", ones(8), 100), zeros(12)));
+    b.comparisons = [overAll("gen", "spec", 20)];
+    expect(chooseArm(b, { kind: "sort" })).toMatchObject({ arm: "spec" });
+    // With the same score on the kind it does count, and the basis is named.
+    const even = bench(twoKinds(arm("gen", ones(8), 900), ones(12)), twoKinds(arm("spec", ones(8), 100), zeros(12)));
+    even.comparisons = [overAll("gen", "spec", 20)];
+    const c = chooseArm(even, { kind: "sort" });
+    expect(c.arm).toBe("gen");
+    expect(c.reason).toMatch(/spec was left out: clearly worse on quality than gen over all 20 cases \(0\.40 against 1\.00\)/);
+    expect(c.reason).not.toMatch(/only arm not clearly worse/);
+  });
+
+  it("does not let an arm below the minimum knock out another", () => {
+    const b = bench(arm("low", [0, 0, 0, ...ones(5)], 100), arm("ok", ones(8), 100));
+    b.comparisons = [overAll("low", "ok", 8)];
+    expect(chooseArm(b, { kind: "sort" }).arm).toBe("ok");
   });
 
   it("does not take an arm for faster because it timed out on the slow case", () => {

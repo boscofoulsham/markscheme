@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { redactDeep, secretValues } from "../secrets.ts";
 import { markschemeHome } from "../runstate/home.ts";
 import type { Verdict } from "../verify/types.ts";
 
@@ -37,8 +38,8 @@ export interface SessionState {
   refused: Refused[];
   claimsSeen: string[];
   task?: string;
-  /** The last prompt taken into `task`. */
-  prompt?: string;
+  /** Hash of the last prompt taken into `task`: a prompt can hold a key, so it is not kept. */
+  promptHash?: string;
   /** The question the agent last ended on, while the run waits for the answer. */
   asked?: string;
   /** The files as they were at the last stop, and in which repository. */
@@ -79,14 +80,18 @@ function writeJson(dir: string, name: string, value: unknown): void {
 // The session id comes from outside, so it is hashed before it becomes a file name.
 const sessionFile = (app: string, sessionId: string): string => `${app}-${sha(sessionId).slice(0, 32)}.json`;
 
+/** Text without the keys and passwords in it. */
+export const redacted = <T>(value: T, env: Record<string, string | undefined>): T => redactDeep(value, secretValues(env));
+
 /** How a refused claim was kept before there was a list. */
 type OldOpen = { verdict?: string; claim?: string; claims?: string[] };
 /** As settle.ts words it. Repeated here because settle.ts is loaded only when a check runs. */
 const TASK_CLAIM = "The task as stated is done";
 
 export function loadState(env: Record<string, string | undefined>, app: string, sessionId: string): SessionState {
-  const { open, ...stored } = (readJson(join(dirOf(env), sessionFile(app, sessionId))) ?? {}) as Partial<SessionState> & { open?: OldOpen };
-  const state: SessionState = { ...emptyState(), ...stored };
+  const { open, prompt, ...stored } = (readJson(join(dirOf(env), sessionFile(app, sessionId))) ?? {}) as Partial<SessionState> & { open?: OldOpen; prompt?: string };
+  const state: SessionState = { ...emptyState(), ...(prompt ? { promptHash: sha(prompt) } : {}), ...stored };
+  if (state.task) state.task = redacted(state.task, env);
   if (!Array.isArray(state.refused)) state.refused = [];
   if (open?.claim && !stored.refused) {
     const verdict = open.verdict === "refuted" ? "refuted" : "unproven";
@@ -99,7 +104,9 @@ export function saveState(env: Record<string, string | undefined>, app: string, 
   state.rounds = state.rounds.slice(-20);
   state.claimsSeen = state.claimsSeen.slice(-100);
   state.handbacks = state.handbacks.slice(-50);
-  writeJson(dirOf(env), sessionFile(app, sessionId), state);
+  // Text from the agent or a check. The rest is hashes and ids, which must stay as they are.
+  const { task, asked, refused, rounds } = redacted({ task: state.task, asked: state.asked, refused: state.refused, rounds: state.rounds }, env);
+  writeJson(dirOf(env), sessionFile(app, sessionId), { ...state, task, asked, refused, rounds });
 }
 
 /** The handback file that belongs to one session, so that no other session is judged by it. */

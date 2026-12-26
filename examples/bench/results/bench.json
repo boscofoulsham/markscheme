@@ -1,6 +1,6 @@
 {
   "schema": "markscheme.bench/v1",
-  "createdAt": "2026-12-26T15:47:41.236Z",
+  "createdAt": "2026-12-26T16:01:05.105Z",
   "suite": "bench-example",
   "seed": 1,
   "repeat": 1,
@@ -246,7 +246,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -282,7 +283,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -318,7 +320,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -922,7 +925,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -958,7 +962,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -994,7 +999,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -1598,7 +1604,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -1634,7 +1641,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -1670,7 +1678,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -2274,7 +2283,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -2310,7 +2320,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -2346,7 +2357,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -2950,7 +2962,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -2986,7 +2999,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -3022,7 +3036,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -3631,7 +3646,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "extract": {
           "n": 12,
@@ -3667,7 +3683,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         },
         "rewrite": {
           "n": 12,
@@ -3703,7 +3720,8 @@
               "n": 12
             }
           },
-          "problems": []
+          "problems": [],
+          "rerun": 0
         }
       },
       "cases": [
@@ -4244,7 +4262,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (codex CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         },
         "extract": {
           "n": 0,
@@ -4253,7 +4272,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (codex CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         },
         "rewrite": {
           "n": 0,
@@ -4262,7 +4282,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (codex CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         }
       },
       "cases": []
@@ -4298,7 +4319,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (gemini CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         },
         "extract": {
           "n": 0,
@@ -4307,7 +4329,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (gemini CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         },
         "rewrite": {
           "n": 0,
@@ -4316,7 +4339,8 @@
           "tokens": null,
           "problems": [
             "none of the 12 attempts were made (gemini CLI is not installed)"
-          ]
+          ],
+          "rerun": 0
         }
       },
       "cases": []

@@ -15,7 +15,7 @@ import type { CheckerInfo } from "../verify/types.ts";
 export { createFakeAdapter, type FakeAdapter, type FakeAnswer, type FakeOptions } from "./fake.ts";
 export { loadUserConfig } from "./config.ts";
 export { detectHostLab, labOf } from "./lab.ts";
-export { accountHome, ignoredNote, trustedEnvironment } from "./trusted.ts";
+export { accountHome, ignoredNote, setupNote, trustedEnvironment, useEnvironment } from "./trusted.ts";
 export type * from "./types.ts";
 
 type Env = Record<string, string | undefined>;

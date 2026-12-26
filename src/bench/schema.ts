@@ -42,6 +42,8 @@ const kindSummary = z.object({
   tokens: tokens.nullable(),
   /** What makes the arm's results for this kind doubtful (problems.ts). `choose` picks only among arms with none. */
   problems: z.array(text),
+  /** Attempts that timed out and were run again under a longer limit. */
+  rerun: count.default(0),
 });
 
 const benchArm = z.object({
@@ -62,7 +64,7 @@ const benchArm = z.object({
   errors: count,
   timeouts: count.default(0),
   unjudged: count.default(0),
-  /** Attempts whose answer named a path outside the attempt's folder. */
+  /** Attempts whose answer named a path in the suite's, the project's or another attempt's folder. */
   outside: count.default(0),
   notes: z.array(text),
   quality: summary.nullable(),

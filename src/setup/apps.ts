@@ -2,8 +2,10 @@
 // the person still has to do by hand. With src/hook/apps.ts, the only place outside src/agents/ that tells apps apart.
 
 import { join } from "node:path";
+import { SETUP_VERSION } from "../agents/trusted.ts";
 import type { AppId } from "../hook/apps.ts";
 import { DEFAULT_HOOK_TIMEOUT_S } from "../hook/index.ts";
+import { BEFORE_NODE } from "../util/start-variables.ts";
 
 /** The app's own limit sits above the hook's, so the hook can answer "not checked" before it is killed. */
 export const APP_TIMEOUT_S = DEFAULT_HOOK_TIMEOUT_S + 60;
@@ -70,9 +72,23 @@ function quote(part: string, platform: NodeJS.Platform): string {
   return `'${part.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The program and its arguments up to markscheme's own. A project's settings can set variables that run code in Node. */
+function start({ node, cli, platform }: Launcher): [string, ...string[]] {
+  // Windows has no env program.
+  if (platform === "win32") return [node, cli];
+  return ["/usr/bin/env", ...BEFORE_NODE.flatMap((name) => ["-u", name]), node, cli];
+}
+
+/** What starts the MCP server. */
+function server(launcher: Launcher, pinned: readonly string[]): { command: string; args: string[] } {
+  const [command, ...rest] = start(launcher);
+  return { command, args: [...rest, "mcp", "--setup", SETUP_VERSION, ...pinned] };
+}
+
 export function hookCommand(app: AppId, launcher: Launcher, pinned: readonly string[] = []): string {
+  const word = (part: string): string => (/^[\w@%+=:,./-]+$/.test(part) && !/^(--)?$/.test(part) ? part : quote(part, launcher.platform));
   const flags = pinned.map((part) => ` ${part.startsWith("--") ? part : quote(part, launcher.platform)}`).join("");
-  return `${quote(launcher.node, launcher.platform)} ${quote(launcher.cli, launcher.platform)} hook stop --app ${app}${flags}`;
+  return `${start(launcher).map(word).join(" ")} hook stop --app ${app} --setup ${SETUP_VERSION}${flags}`;
 }
 
 function isOurs(app: AppId, hook: unknown): boolean {
@@ -80,20 +96,24 @@ function isOurs(app: AppId, hook: unknown): boolean {
   return hook.command.includes(`hook stop --app ${app}`) && /markscheme|cli\.ts/.test(hook.command);
 }
 
-/** Replaces our entry under hooks.<event>, or adds it, leaving other people's hooks where they are. */
+/** Replaces our command under hooks.<event>, or adds it. Other hooks, and what the person changed in ours, stay. */
 function addHook(root: Json, event: string, app: AppId, group: Json): void {
   const hooks = objectAt(root, "hooks");
   const list = hooks[event] ?? [];
   if (!Array.isArray(list)) throw new Error(`"hooks.${event}" is not a list`);
-  const wanted = JSON.stringify(group);
-  if (list.some((g) => JSON.stringify(g) === wanted)) return;
-  const others = list.flatMap((g: unknown) => {
-    if (!isObject(g) || !Array.isArray(g.hooks)) return [g];
-    const kept = g.hooks.filter((h) => !isOurs(app, h));
-    if (kept.length === g.hooks.length) return [g];
+  const [ours] = group.hooks as [Json];
+  let found = false;
+  const next = list.flatMap((g: unknown) => {
+    if (!isObject(g) || !Array.isArray(g.hooks) || !g.hooks.some((h) => isOurs(app, h))) return [g];
+    const kept = g.hooks.flatMap((h: unknown) => {
+      if (!isOurs(app, h)) return [h];
+      if (found) return [];
+      found = true;
+      return [{ ...(h as Json), ...ours, timeout: (h as Json).timeout ?? ours.timeout }];
+    });
     return kept.length ? [{ ...g, hooks: kept }] : [];
   });
-  hooks[event] = [...others, group];
+  hooks[event] = found ? next : [...list, group];
 }
 
 const json = (value: unknown): string => JSON.stringify(value, null, 2);
@@ -107,7 +127,9 @@ function mcpChange(path: string, server: Json): Change {
     path,
     snippet: json({ mcpServers: { markscheme: server } }),
     apply: editJson((root) => {
-      objectAt(root, "mcpServers").markscheme = server;
+      const servers = objectAt(root, "mcpServers");
+      const old = isObject(servers.markscheme) ? servers.markscheme : {};
+      servers.markscheme = { ...old, ...server, ...(old.timeout === undefined ? {} : { timeout: old.timeout }) };
     }),
   };
 }
@@ -128,8 +150,7 @@ function claudePlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
       hookChange(user ? join(dir, "settings.json") : join(repo, ".claude", "settings.local.json"), "Stop", "claude", group),
       mcpChange(user ? (custom ? join(custom, ".claude.json") : join(home, ".claude.json")) : join(repo, ".mcp.json"), {
         type: "stdio",
-        command: launcher.node,
-        args: [launcher.cli, "mcp", ...pinned],
+        ...server(launcher, pinned),
       }),
     ],
     notes: [
@@ -140,19 +161,43 @@ function claudePlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
   };
 }
 
-const TOML_NAME = /mcp_servers\s*\.\s*["']?markscheme\b/;
+const TOML_NAME = /^\s*\[?\s*["']?mcp_servers["']?\s*\.\s*["']?markscheme\b/m;
+/** markscheme as a key inside [mcp_servers]. A table of the same name after it would make the file invalid. */
+const TOML_INLINE = /^\s*\[\s*["']?mcp_servers["']?\s*\][^\n]*\n(?:(?!\s*\[)[^\n]*\n)*?\s*["']?markscheme["']?\s*[.=]/m;
+
+/** Brings an entry laid out as setup writes it up to date. Undefined when a person laid it out another way. */
+function updateToml(text: string, lines: { command: string; args: string; envVars: string }): string | undefined {
+  const entry = /^\[mcp_servers\.markscheme\][ \t]*\n(?:(?!\s*\[)[^\n]*(?:\n|$))*/m.exec(text);
+  if (!entry) return undefined;
+  const command = /^command = "(?:[^"\\]|\\.)*"[ \t]*$/gm;
+  const args = /^args = \[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)*\][ \t]*$/gm;
+  const one = (pattern: RegExp): string | undefined => {
+    const all = entry[0].match(pattern) ?? [];
+    return all.length === 1 && !all[0].includes("\n") ? all[0] : undefined;
+  };
+  if (one(command) === undefined || !/"[^"]*cli\.ts", "mcp"/.test(one(args) ?? "")) return undefined;
+  const next = entry[0]
+    .replace(command, () => lines.command)
+    .replace(args, () => lines.args)
+    // The address of the run server is a flag now.
+    .replace(/^env_vars = \["MARKSCHEME_[A-Z_", ]*\][ \t]*$/m, () => lines.envVars);
+  return text.slice(0, entry.index) + next + text.slice(entry.index + entry[0].length);
+}
 
 function codexPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Plan {
   const user = scope === "user";
   const dir = user ? env.CODEX_HOME || join(home, ".codex") : join(repo, ".codex");
   const group: Json = { hooks: [{ type: "command", command: hookCommand("codex", launcher, pinned), timeout: APP_TIMEOUT_S }] };
-  const args = `args = [${[launcher.cli, "mcp", ...pinned].map((a) => JSON.stringify(a)).join(", ")}]`;
+  const run = server(launcher, pinned);
+  // A JSON string is also a valid TOML basic string.
+  const command = `command = ${JSON.stringify(run.command)}`;
+  const args = `args = [${run.args.map((a) => JSON.stringify(a)).join(", ")}]`;
+  const envVars = 'env_vars = ["MARKSCHEME_RUNS_TOKEN"]';
   const block = [
     "[mcp_servers.markscheme]",
-    // A JSON string is also a valid TOML basic string.
-    `command = ${JSON.stringify(launcher.node)}`,
+    command,
     args,
-    'env_vars = ["MARKSCHEME_RUNS_TOKEN"]',
+    envVars,
     "tool_timeout_sec = 120",
   ].join("\n");
   return {
@@ -161,13 +206,15 @@ function codexPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pla
       {
         path: join(dir, "config.toml"),
         snippet: block,
-        // There is no TOML library here, so an existing entry is left exactly as it is and a new one is only appended.
+        // There is no TOML library here, so a new entry is only appended, and an old one is changed only when it is as setup wrote it.
         apply(current = "") {
           if (TOML_NAME.test(current)) {
-            if (current.includes(args)) return current;
+            const updated = updateToml(current, { command, args, envVars });
+            if (updated !== undefined) return updated;
             throw new Error("it has a markscheme entry that starts the server another way; replace that entry with the snippet by hand");
           }
-          if (/^\s*mcp_servers\s*=/m.test(current)) throw new Error("mcp_servers is written inline there; add the snippet by hand");
+          if (TOML_INLINE.test(current)) throw new Error("[mcp_servers] holds a markscheme entry on one line there, and a second one would make the file invalid; replace it with the snippet by hand");
+          if (/^\s*["']?mcp_servers["']?\s*=/m.test(current)) throw new Error("mcp_servers is written inline there; add the snippet by hand");
           return `${current}${current && !current.endsWith("\n") ? "\n" : ""}${current ? "\n" : ""}${block}\n`;
         },
       },
@@ -175,7 +222,7 @@ function codexPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pla
     notes: [
       "Codex will not run a new or changed hook until you trust it, and skips it without saying so. Start codex, type /hooks, and trust the markscheme Stop hook. Do this again if the command changes.",
       ...(user ? [] : ["Project settings load only after you have told Codex you trust this project."]),
-      "An existing [mcp_servers.markscheme] entry is never changed: setup says so when it needs to be.",
+      "In an existing [mcp_servers.markscheme] entry only the lines that setup wrote are changed. If it is laid out another way, setup says so and leaves it to you.",
       ...COMMON_NOTES,
     ],
   };
@@ -189,7 +236,7 @@ function geminiPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
   return {
     changes: [
       hookChange(path, "AfterAgent", "gemini", group),
-      mcpChange(path, { command: launcher.node, args: [launcher.cli, "mcp", ...pinned], timeout: 120_000 }),
+      mcpChange(path, { ...server(launcher, pinned), timeout: 120_000 }),
     ],
     notes: [
       "Restart Gemini CLI, then check with /hooks panel. Hooks are on by default; hooksConfig.enabled: false turns them off.",
@@ -205,7 +252,7 @@ function geminiPlan({ scope, home, repo, env, launcher, pinned }: PlanInput): Pl
 function antigravityPlan({ scope, home, repo, launcher, pinned }: PlanInput): Plan {
   const path = scope === "user" ? join(home, ".gemini", "config", "mcp_config.json") : join(repo, ".agents", "mcp_config.json");
   return {
-    changes: [mcpChange(path, { command: launcher.node, args: [launcher.cli, "mcp", ...pinned] })],
+    changes: [mcpChange(path, server(launcher, pinned))],
     notes: [
       "There is no stop hook for Antigravity yet, so nothing is checked by itself: ask the agent to call verify_done before it says it is done.",
       "Restart Antigravity, then check with /mcp. It asks before it calls an MCP tool.",

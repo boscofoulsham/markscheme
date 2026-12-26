@@ -39,6 +39,8 @@ export type PickFn = (opts: { env: Env; spec?: string; builderLab?: Lab; adapter
 export interface DoneCheckOptions {
   repo: string;
   env: Env;
+  /** For the proof commands. Left out, `env`. */
+  proofEnv?: Env;
   spec?: string;
   model?: string;
   effort?: string;
@@ -280,7 +282,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   const elapsed = (): number => Math.round(performance.now() - started);
 
   const done = async (raw: VerifyResult): Promise<VerifyResult & { run_id?: string }> => {
-    const result = redactResult(raw, opts.env);
+    const result = redactResult(raw, { ...opts.proofEnv, ...opts.env });
     const runId = await postRun(opts, repo, input, result);
     return runId === undefined ? result : { ...result, run_id: runId };
   };
@@ -397,6 +399,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       warnings,
       checker,
       env: opts.env,
+      ...(opts.proofEnv ? { proofEnv: opts.proofEnv } : {}),
       timeoutMs: Math.max(1000, deadline - Date.now()),
       checkerDirs: dirs,
       fingerprint,

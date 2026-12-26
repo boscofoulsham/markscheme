@@ -4,12 +4,15 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { getAdapter } from "../agents/index.ts";
+import { currentRepositories, isUnder, systemPath } from "../agents/program.ts";
 import type { AdapterId, AgentAdapter } from "../agents/types.ts";
 import { loadCalibrationGate } from "../assertions/rubric.ts";
 import { loadSuite, MAX_REPEAT } from "../config.ts";
 import { UsageError } from "../errors.ts";
 import { createJudge } from "../judge/index.ts";
 import type { CliIo } from "../types.ts";
+import { accountHome } from "../util/account.ts";
+import { changesStart } from "../util/start-variables.ts";
 import { measured } from "./analyse.ts";
 import { appIdentity } from "./app.ts";
 import { loadArms, loadKinds } from "./arms.ts";
@@ -19,6 +22,7 @@ import { renderBench } from "./report.ts";
 import { runBench, type BenchOptions } from "./run.ts";
 import { parseBench } from "./schema.ts";
 import { writeResult } from "./store.ts";
+import { projectFolders } from "./workspace.ts";
 
 export interface BenchDeps {
   /** Injected by tests; the real adapters otherwise. */
@@ -59,11 +63,10 @@ const BENCH_HELP = `markscheme bench --suite <markscheme.yml or its folder> --ar
   --repeat <k>           attempts per case and arm (default: the suite's repeat, or 1)
   --concurrency <n>      attempts at once (default 2)
   --seed <n>             seed of the order and the intervals (default 1)
-  --timeout <seconds>    limit for one attempt (default 600)
+  --timeout <seconds>    limit for one attempt (default 600); a longer one tries time-outs again
   --judge <spec>         judge for llm-rubric checks, or none; MARKSCHEME_JUDGE outranks it
   --out <folder>         where bench.json, bench.md and the attempts go (default .markscheme/bench);
                          run it again to resume
-  --retry-errors         run stored attempts that ended in an error again
   --json                 print bench.json
 
 It runs on your own sign-ins and spends real usage. Arms that are not signed in are skipped, never ranked.
@@ -95,7 +98,6 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     seed: { type: "string" },
     timeout: { type: "string" },
     judge: { type: "string" },
-    "retry-errors": { type: "boolean" },
     json: { type: "boolean" },
   });
   const given = resolve(io.cwd, required(v.suite, "--suite <markscheme.yml>"));
@@ -109,8 +111,12 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
   if (unknown.length > 0) io.stderr(`warning: ${kindsFile} names cases that are not in the suite: ${unknown.join(", ")}\n`);
   const outDir = resolve(io.cwd, v.out ?? ".markscheme/bench");
   const get = deps.getAdapter ?? getAdapter;
+  // A program or a git setting from the project must reach neither an agent nor the judge.
+  const avoid = [...projectFolders(suiteDir), resolve(io.cwd), ...currentRepositories()].filter((dir) => !isUnder([dir], accountHome()));
+  const env = Object.fromEntries(Object.entries(io.env).filter(([name]) => !changesStart(name)));
+  if (env.PATH !== undefined) env.PATH = systemPath(env, avoid);
   // A benched agent must not set off a stop hook of ours, which would spend usage checking it.
-  const agentEnv = { ...Object.fromEntries(Object.entries(io.env).filter(([name]) => !KEPT_FROM_AGENTS.test(name))), MARKSCHEME_CHECKING: "1" };
+  const agentEnv = { ...Object.fromEntries(Object.entries(env).filter(([name]) => !KEPT_FROM_AGENTS.test(name))), MARKSCHEME_CHECKING: "1" };
   // Injected adapters are not the apps on this machine, so they have no version to look up.
   const identity = deps.appIdentity ?? (deps.getAdapter ? async () => null : appIdentity);
 
@@ -119,6 +125,8 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     const refused = refusedSetting(arm, agentEnv);
     if (refused) throw new UsageError(`${armsFile}: arm "${arm.id}": ${refused}`);
   }
+  const own = suite.cases.filter((c) => c.repeat !== undefined).map((c) => c.id);
+  if (own.length > 0) io.stderr(`warning: the repeat set on ${own.join(", ")} is not used; every case gets the same number of attempts (--repeat)\n`);
   const options: BenchOptions = {
     suite,
     suiteDir,
@@ -130,13 +138,12 @@ export async function cmdBench(args: string[], io: CliIo, deps: BenchDeps = {}):
     seed: numberFlag(v.seed, "--seed", 1, 0, 2 ** 31),
     concurrency: numberFlag(v.concurrency, "--concurrency", 2, 1, 16),
     timeoutMs: numberFlag(v.timeout, "--timeout", 600, 1, 7200, false) * 1000,
-    retryErrors: v["retry-errors"] === true,
     getAdapter: (id) => get(id, agentEnv),
     appIdentity: (id) => identity(id, agentEnv),
     progress: (line) => io.stderr(`${line}\n`),
   };
   if (suite.cases.some((c) => c.assert.some((a) => a.type === "llm-rubric"))) {
-    options.judge = createJudge(v.judge ?? suite.judge, io.env);
+    options.judge = createJudge(v.judge ?? suite.judge, env);
     if (suite.calibration) options.calibration = loadCalibrationGate(suite.calibration, suiteDir);
   }
 

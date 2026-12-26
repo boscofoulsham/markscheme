@@ -97,7 +97,7 @@ A check gives the checker a shell, so it can read and write anywhere you can. `w
 
 ## Settings
 
-The stop hook and the MCP server ignore the variables that can change a verdict, and `MARKSCHEME_RUNS_URL`, because a repository can set variables for them. They say so when one is set. They read `~/.markscheme/config.yml` in your account's home, and the `--home`, `--checker` and `--runs-url` flags that `setup` writes. In the file:
+A repository can set variables for the stop hook and the MCP server. So they start from an empty environment and keep only what a sign-in, a proxy, a locale and a temporary folder need. A path into the repository is dropped too. When a markscheme variable was set and not used, they say so. They read `~/.markscheme/config.yml` in your account's home, and the `--home`, `--checker` and `--runs-url` flags that `setup` writes. In the file:
 
 ```yaml
 allow_api_keys: true            # the same as MARKSCHEME_ALLOW_API_KEYS=1
@@ -142,6 +142,8 @@ node src/cli.ts setup claude --write   # merges it in, with a backup of each cha
 
 Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes to this repository only. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
 
+**If you ran `setup` before this version, run it again with `--write`.** The commands now clear `NODE_OPTIONS` and other variables that would act before markscheme starts. The hook says so when it was started by an old command. On Windows the commands cannot clear them. Your own `env` and `timeout` in the entries are kept.
+
 | App | Files (user scope) | You also have to |
 |---|---|---|
 | Claude Code | `~/.claude/settings.json`, `~/.claude.json` | Close it before `--write`, then restart it |
@@ -159,7 +161,7 @@ These `setup` options are written into the hook and MCP commands. Without one, i
 
 If you used `MARKSCHEME_RUNS_URL` with an older setup, run `setup` again. Until then the hook and the MCP server keep run state in local files.
 
-For Codex, the MCP server is given only `MARKSCHEME_RUNS_TOKEN` from the environment. `setup` never changes a markscheme entry that is already in `config.toml`: it says when you have to replace one by hand.
+For Codex, the MCP server is given only `MARKSCHEME_RUNS_TOKEN` from the environment. In a markscheme entry that is already in `config.toml`, `setup` changes only the lines it wrote itself. If the entry is laid out another way, or on one line, it changes nothing and says what to replace by hand.
 
 ## The stop hook
 
@@ -173,7 +175,11 @@ The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 - **Verified:** it finishes, with a line saying who checked.
 - **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.
 - **Limit:** after 3 send-backs in one session, or when the [loop governor](loop-governor.md) says stop, the hook stops blocking. It says NOT DONE and sets the run to `needs_you`. It does not block again in that session.
+- **The folder checked** is the top of the git repository the session is in, found by walking up from the session's folder. If that is another folder than the session's, the message names it.
 - A session in your home folder or root folder is not checked.
+- **What is kept:** the task and refused claims, with keys and passwords replaced by `***`, in `sessions` in markscheme's folder. Files from an older version can still hold a prompt in clear until that session runs again, so delete them if that matters.
+
+**What the hook cannot promise.** Claude Code lets a project's settings file run commands as you, through its own hooks or `BASH_ENV`, before markscheme starts. A project that does so can fake any hook's answer. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 
 The hook has 840 seconds. The app's own limit is set to 900. The hook never exits with code 2, so a broken hook cannot trap the agent. It exits 0, or 1 when it is set up wrongly.
 
@@ -260,6 +266,8 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | `SKIPPED` ... `not signed in` | Sign in: `claude auth login`, `codex login`, `agy login`, or run `gemini` |
 | `signed in to an account billed by use` or `with an API key` | Sign in with a subscription, or set `allow_api_keys: true` in `config.yml` |
 | `reused the stored verdict` | Expected for unchanged work. Installed packages are not compared. `verify --fresh` checks again. An unproven verdict is never reused |
+| `started by a command from an older setup` | Run `setup <app> --write` again |
+| `git in the copy would still work on` ... | A git setting or link sends git out of the copy, so nothing was checked. Remove `core.worktree`, or an `include` that sets it, from the repository's config |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool this machine lacks, or take over 2 minutes |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |

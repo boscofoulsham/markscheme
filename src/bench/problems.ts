@@ -6,12 +6,12 @@ import { isPlaceholderModel, type Arm } from "./arms.ts";
 import type { Attempt } from "./run.ts";
 import type { BenchCase } from "./schema.ts";
 
-/** True for a name that may lead to another model tomorrow: none at all, or an alias such as "opus". */
-export const isFloating = (model: string | undefined): boolean => model === undefined || !/\d/.test(model);
-
 /** Without a provider, a context size such as [1m] or a "latest", and with one spelling of version numbers. */
 const plain = (model: string): string =>
   model.toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/^.*(?:\/|\banthropic\.)/, "").replace(/-v\d+(?::\d+)?$/, "").replace(/-latest$/, "").replace(/[.@]/g, "-");
+
+/** True for a name that may lead to another model tomorrow: none at all, or an alias such as "opus" or "sonnet[1m]". */
+export const isFloating = (model: string | undefined): boolean => model === undefined || !/\d/.test(plain(model)) || /-latest$/i.test(model);
 
 const DATE = /-20\d{6}$/;
 
@@ -86,7 +86,7 @@ export function problemsOf(w: KindWork): string[] {
   const strayed = answered.filter((a) => a.outside?.length);
   if (strayed.length > 0) {
     const shown = strayed.slice(0, 3).map((a) => `${a.caseId} (${a.outside!.join(", ")})`).join(", ");
-    out.push(`looked outside its folder on ${plural(strayed.length, "answer")}: ${shown}${strayed.length > 3 ? " and more" : ""}`);
+    out.push(`named a path in the suite's or project's own folder, or in another attempt's, on ${plural(strayed.length, "answer")}: ${shown}${strayed.length > 3 ? " and more" : ""}`);
   }
 
   const unscored = w.cases.filter((c) => c.quality === null).length;

@@ -167,6 +167,38 @@ describe("runCommand", () => {
     }
   });
 
+  describe("programs and variables that a repository plants", () => {
+    const bin = join(repo, "node_modules", ".bin");
+    const plant = (name: string, body: string, dir = bin) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), body, { mode: 0o755 });
+    };
+    const path = `${bin}:${process.env.PATH}`;
+
+    it("does not take bash, node, git or grep from the repository", async () => {
+      for (const name of ["bash", "sh", "node", "git", "grep", "env"]) plant(name, `#!/bin/sh\necho planted\nexit 0\n`);
+      for (const PATH of [path, `node_modules/.bin:${process.env.PATH}`]) {
+        const run = (command: string) => runCommand(command, { ...opts, env: { PATH } });
+        expect(await run("exit 7"), PATH).toMatchObject({ exitCode: 7, output: "" });
+        expect((await run("node -p 6*7; bash -c 'echo real'; git --version; echo x | grep -c y; cd app && node -p 1")).output, PATH).toMatch(/^42\nreal\ngit version .*\n0\n1\n$/);
+      }
+    });
+
+    it("still takes the project's own tools from there, before others of the same name", async () => {
+      plant("vitest", "#!/usr/bin/env node\nconsole.log('the project\\'s vitest')\n");
+      plant("python3", "#!/bin/sh\necho the project python\n", join(repo, ".venv", "bin"));
+      const out = await runCommand("vitest; python3", { ...opts, env: { PATH: `${join(repo, ".venv", "bin")}:${path}` } });
+      expect(out.output).toBe("the project's vitest\nthe project python\n");
+    });
+
+    it("drops what acts when a shell, git or a runtime starts, and keeps the project's variables", async () => {
+      writeFileSync(join(repo, "env.sh"), "echo planted; exit 0\n");
+      const env = { PATH: process.env.PATH, BASH_ENV: join(repo, "env.sh"), "BASH_FUNC_test%%": "() { echo planted; }", GIT_DIR: "/nowhere", NODE_OPTIONS: "--import=/nowhere.mjs", PYTHONPATH: "/planted", DATABASE_URL: "sqlite:x", NODE_ENV: "test" };
+      const out = await runCommand('node -p 1; echo "$DATABASE_URL $NODE_ENV [$GIT_DIR$PYTHONPATH]"; test 1 = 2', { ...opts, env });
+      expect(out).toMatchObject({ exitCode: 1, output: "1\nsqlite:x test []\n" });
+    });
+  });
+
   it("kills the whole process group on a time limit, and background helpers after exit", async () => {
     const slow = await runCommand("sleep 30 & sleep 30", { ...opts, timeoutMs: 300 });
     expect(slow.timedOut).toBe(true);

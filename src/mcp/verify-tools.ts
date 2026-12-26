@@ -47,6 +47,8 @@ export interface VerifyToolOptions {
   refuseFake?: boolean;
   /** About the way the server was started: added to every result. */
   warnings?: string[];
+  /** For the proof commands: the project's own variables as well. */
+  proofEnv?: Record<string, string | undefined>;
 }
 
 /** A result with the run it was posted to, when the done check says. */
@@ -295,6 +297,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
         const result = await deps.runDoneCheck(input, {
           repo,
           env: ctx.env,
+          ...(options.proofEnv ? { proofEnv: options.proofEnv } : {}),
           signal,
           ...(options.checker ? { spec: options.checker } : {}),
           ...(options.model ? { model: options.model } : {}),
@@ -382,8 +385,8 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       const checker: CheckerInfo = { id: "self-reported", lab: "other", model: null, independence: "self-reported" };
       const key = JSON.stringify([briefId, findings]);
       const job = start(key, repo, input.run_id, async (signal) => {
-        const settled = await deps.settleFindings({ input, findings, repo, checker, signal, env: ctx.env, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
-        const result: Checked = redactResult(settled, ctx.env);
+        const settled = await deps.settleFindings({ input, findings, repo, checker, signal, env: ctx.env, ...(options.proofEnv ? { proofEnv: options.proofEnv } : {}), ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+        const result: Checked = redactResult(settled, { ...options.proofEnv, ...ctx.env });
         const warnings = [...result.warnings, ...brief.warnings, ...(options.warnings ?? [])];
         if (brief.fingerprint && brief.fingerprint !== fingerprintOf(repo)) warnings.push("the repository changed after the brief was written; the proofs were run on it as it is now");
         let runId: string | undefined;

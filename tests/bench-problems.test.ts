@@ -1,11 +1,11 @@
 // What makes an arm's results doubtful, that `choose` never picks such an arm, and that nothing stored is lost.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appIdentity } from "../src/bench/app.ts";
 import { cmdBench, cmdChoose } from "../src/bench/index.ts";
-import { modelMatches } from "../src/bench/problems.ts";
+import { isFloating, modelMatches } from "../src/bench/problems.ts";
 import { parseBench } from "../src/bench/schema.ts";
 import { caseIdOf, fakes, io, project, type FakeArm, type Project } from "./bench-helpers.ts";
 
@@ -23,6 +23,20 @@ const read = (p: Project, name = "bench.json") => parseBench(readFileSync(join(p
 const names = (p: Project, folder = "") => readdirSync(join(p.dir, "out", folder)).sort();
 const contents = (p: Project) => new Map(names(p, "attempts").map((n) => [n, readFileSync(join(p.dir, "out", "attempts", n), "utf8")]));
 
+/** A killed process that nothing has reaped yet (a zombie) counts as stopped. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.[0] !== "Z";
+  } catch {
+    return process.platform !== "linux";
+  }
+}
+
 async function choose(p: Project, ...more: string[]) {
   const t = io(p.dir);
   await cmdChoose(["--bench", "out/bench.json", "--kind", "sort", "--json", ...more], t);
@@ -32,6 +46,8 @@ async function choose(p: Project, ...more: string[]) {
 /** The clean arm gets one case wrong; the doubtful one gets everything right but for what `answer` changes. */
 const clean: FakeArm = { lab: "openai", answer: (req) => (caseIdOf(req) === "sort-2" ? { text: "wrong" } : {}) };
 const last = (req: Parameters<NonNullable<FakeArm["answer"]>>[0]) => caseIdOf(req) === "sort-8";
+/** The suite's folder in the test that is running. */
+let here = "";
 const ways: Array<[string, RegExp, FakeArm, { arms?: string; more?: string[] }?]> = [
   ["was not signed in", /none of the 8 attempts.*no login/, { signIn: { state: "not_signed_in", reason: "no login" } }],
   ["hit a usage limit before the end", /1 of 8 attempts.*usage limit/, { answer: (_r, n) => (n === 8 ? { status: "skipped", reason: "usage limit reached" } : {}) }],
@@ -44,13 +60,15 @@ const ways: Array<[string, RegExp, FakeArm, { arms?: string; more?: string[] }?]
   ["did not say which model answered", /asked.*did not say/, { answer: () => ({ model: "claude-default" }) }],
   ["had two default models", /more than one model/, { answer: (_r, n) => ({ model: n > 4 ? "new-1" : "old-1" }) }, { arms: BOTH.replace("    model: claude-opus-5-6\n", "") }],
   ["had its effort ignored", /not applied.*Unknown --effort/, { answer: (req) => (last(req) ? { notApplied: ["Warning: Unknown --effort value"] } : {}) }],
-  ["looked outside its folder", /outside its folder.*sort-8/, { answer: (req) => (last(req) ? { text: `ok ${caseIdOf(req)} from /home/someone/answers.yml` } : {}) }],
+  ["looked in the suite's own folder", /own folder.*sort-8/, { answer: (req) => (last(req) ? { text: `ok ${caseIdOf(req)} from ${here}/markscheme.yml` } : {}) }],
+  ["looked in another attempt's folder", /own folder.*sort-8/, { answer: (req) => (last(req) ? { text: `ok ${caseIdOf(req)} from /tmp/markscheme-bench-other1/x.txt` } : {}) }],
   ["failed every time", /every attempt failed.*crashed/, { answer: () => ({ status: "error", reason: "crashed", ms: 1 }) }, { more: ["--min-quality-0"] }],
 ];
 
 describe("an arm with doubtful attempts", () => {
   it.each(ways)("that %s is never chosen over a slightly worse clean arm", async (_name, problem, doubtful, extra = {}) => {
     const p = project(extra.arms ?? BOTH, { kinds: ["sort"], n: 8 });
+    here = p.dir;
     mkdirSync(join(p.dir, "ws"));
     writeFileSync(join(p.dir, "ws", "a.txt"), "x");
     writeFileSync(
@@ -71,6 +89,63 @@ describe("an arm with doubtful attempts", () => {
       expect(c.alternatives.find((a) => a.arm === "doubtful")!.reason).toMatch(problem);
     }
     expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/choose` will not pick[^#]*doubtful/);
+  });
+
+  it("that errored, and is then run again without the fault, keeps its errors", async () => {
+    const p = project(BOTH, { kinds: ["sort"], n: 8 });
+    const crash: FakeArm = { answer: (req) => (["sort-1", "sort-3"].includes(caseIdOf(req)) ? { status: "error", reason: "claude failed: request timed out", ms: 5 } : {}) };
+    await cmdBench(args(p), io(p.dir), fakes({ codex: clean, claude: crash }));
+    expect((await choose(p)).arm).toBe("clean");
+    const again = fakes({ codex: clean, claude: {} });
+    for (const more of [[], ["--timeout", "900"]]) {
+      await cmdBench(args(p, ...more), io(p.dir), again);
+      expect((await choose(p)).arm).toBe("clean");
+    }
+    expect(again.calls).toHaveLength(0);
+    expect(read(p).arms[1]).toMatchObject({ errors: 2, timeouts: 0 });
+    await expect(cmdBench(args(p, "--retry-errors"), io(p.dir), again)).rejects.toThrow(/retry-errors/);
+  });
+
+  it("that timed out, and is then run again under a longer limit, says so, as does every arm", async () => {
+    const p = project(BOTH, { kinds: ["sort"], n: 8 });
+    const hang = (ids: string[], seconds: number, rest: FakeArm = {}): FakeArm => ({ answer: (req, n) => (ids.includes(caseIdOf(req)) ? { status: "error", reason: "timed out", ms: seconds * 1000 } : (rest.answer?.(req, n) ?? {})) });
+    await cmdBench(args(p, "--timeout", "5"), io(p.dir), fakes({ codex: hang(["sort-4"], 5, clean), claude: hang(["sort-1", "sort-3", "sort-5"], 5) }));
+    expect((await choose(p, "--min-quality", "0")).arm).toBe("clean");
+    const same = fakes({ codex: {}, claude: {} });
+    await cmdBench(args(p, "--timeout", "5"), io(p.dir), same);
+    expect(same.calls).toHaveLength(0);
+    // Two of the three still time out: the doubtful arm stays behind.
+    const longer = fakes({ codex: clean, claude: hang(["sort-1", "sort-3"], 50) });
+    await cmdBench(args(p, "--timeout", "50"), io(p.dir), longer);
+    expect(longer.calls.map((c) => `${c.adapter} ${caseIdOf(c.req)}`).sort()).toEqual(["claude sort-1", "claude sort-3", "claude sort-5", "codex sort-4"]);
+    expect(read(p).arms.map((a) => a.kinds["sort"]!.rerun)).toEqual([1, 3]);
+    let c = await choose(p, "--min-quality", "0");
+    expect(c.arm).toBe("clean");
+    expect(c.reason).toMatch(/doubtful had 3 attempts run again under a longer time limit/);
+    // Once it answers everything it may win, and the reason says how it got there.
+    await cmdBench(args(p, "--timeout", "500"), io(p.dir), fakes({ codex: {}, claude: {} }));
+    c = await choose(p);
+    expect(c.arm).toBe("doubtful");
+    expect(c.reason).toMatch(/doubtful had 3 attempts run again under a longer time limit/);
+    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/doubtful.*3 attempts.*timed out.*run again/);
+    // Back under the first limit, the time-outs count again.
+    await cmdBench(args(p, "--timeout", "5"), io(p.dir), same);
+    expect(same.calls).toHaveLength(0);
+    expect(read(p).arms[1]).toMatchObject({ timeouts: 3 });
+    expect(read(p).arms[1]!.kinds["sort"]!.rerun).toBe(0);
+  });
+
+  it("is not one that only suggests a path somewhere else", async () => {
+    const p = project(BOTH, { kinds: ["sort"], n: 8 });
+    mkdirSync(join(p.dir, "ws"));
+    writeFileSync(join(p.dir, "ws", "a.txt"), "x");
+    writeFileSync(p.suite, readFileSync(p.suite, "utf8").replace(/ {4}assert:/g, "    vars:\n      workspace: ws\n    assert:").replace(/type: equals/g, "type: contains"));
+    await cmdBench(args(p), io(p.dir), fakes({ codex: clean, claude: { answer: (req) => ({ text: `ok ${caseIdOf(req)}, keep them in /var/backups/shop` }) } }));
+    expect(read(p).arms[1]).toMatchObject({ outside: 0, kinds: { sort: { problems: [] } } });
+    expect((await choose(p)).arm).toBe("doubtful");
+    const md = readFileSync(join(p.dir, "out", "bench.md"), "utf8");
+    expect(md).toMatch(/doubtful: named a path outside its folder.*\/var\/backups\/shop/);
+    expect(md).not.toMatch(/## Problems/);
   });
 
   it("is left out for a problem choose has never heard of", async () => {
@@ -128,9 +203,16 @@ describe("models", () => {
     ["haiku", "claude-haiku-5-5", true],
     ["sonnet[1m]", "claude-sonnet-5-6", true],
     ["haiku", "claude-sonnet-5-6", false],
+    ["sonnet[1m]", "claude-haiku-5-5", false],
     ["default", "claude-sonnet-5-6", true],
   ])("asked for %s, %s answered: %s", (asked, reported, same) => {
     expect(modelMatches(asked, reported)).toBe(same);
+  });
+});
+
+describe("names that may move", () => {
+  it.each([[undefined, true], ["sonnet", true], ["sonnet[1m]", true], ["claude-sonnet-latest", true], ["claude-sonnet-5-6", false], ["claude-sonnet-5-6[1m]", false]])("%s: %s", (model, floating) => {
+    expect(isFloating(model)).toBe(floating);
   });
 });
 
@@ -152,6 +234,18 @@ describe("settings an app does not have", () => {
     await expect(cmdBench(args(p), t, fakes({ generic: {} }))).rejects.toThrow(/\{effort\}/);
     writeFileSync(p.arms, "arms:\n  - { id: a, adapter: generic, model: x }\n");
     expect(await cmdBench(args(p), t, fakes({ generic: {} }))).toBe(0);
+  });
+
+  it("does not pass on what points at the suite, its project or the current folder", async () => {
+    const p = project(ONE);
+    mkdirSync(join(p.dir, "bin"));
+    symlinkSync(join(p.dir, "bin"), join(p.dir, "..", `${basename(p.dir)}-link`));
+    const t = io(p.dir);
+    t.env = { PATH: ["/usr/bin", join(p.dir, "bin"), join(p.dir, "..", `${basename(p.dir)}-link`), "bin", process.cwd(), "/bin"].join(delimiter), GIT_DIR: "/x", GIT_CONFIG_COUNT: "0", NODE_OPTIONS: "--import=/x" };
+    let seen: Record<string, string | undefined> = {};
+    const f = fakes({ codex: {} });
+    await cmdBench(args(p), t, { getAdapter: (id, env) => ((seen = env), f.getAdapter(id)) });
+    expect(seen).toEqual({ PATH: ["/usr/bin", "/bin"].join(delimiter), MARKSCHEME_CHECKING: "1" });
   });
 
   it("does not pass on an effort level from the environment", async () => {
@@ -194,22 +288,6 @@ describe("what is stored", () => {
     for (const [name, text] of before) expect(contents(p).get(name)).toBe(text);
     // A full run replaces a full run of the same arms.
     expect(names(p).filter((n) => /^bench-.*\.json$/.test(n))).toHaveLength(1);
-  });
-
-  it("keeps an error beside the attempt that followed it, and says it was tried again", async () => {
-    const p = project(ONE);
-    await cmdBench(args(p), io(p.dir), fakes({ codex: { answer: (req) => (caseIdOf(req) === "sort-1" ? { status: "error", reason: "crashed", ms: 1 } : {}) } }));
-    const before = contents(p);
-    const f = fakes({ codex: {} });
-    await cmdBench(args(p, "--retry-errors"), io(p.dir), f);
-    expect(f.calls).toHaveLength(1);
-    expect(contents(p).size).toBe(9);
-    for (const [name, text] of before) expect(contents(p).get(name)).toBe(text);
-    const again = fakes({ codex: {} });
-    await cmdBench(args(p), io(p.dir), again);
-    expect(again.calls).toHaveLength(0);
-    expect(read(p).arms[0]).toMatchObject({ errors: 0, completed: 8 });
-    expect(read(p).arms[0]!.notes.join()).toMatch(/1 attempt.*tried again after an error/);
   });
 
   it("keeps an earlier judge's verdicts, and does not ask that judge again", async () => {
@@ -317,6 +395,39 @@ await cmdBench(${JSON.stringify(args(p))}, { stdout() {}, stderr() {}, env: {}, 
     child.kill("SIGINT");
     await ended;
     expect(existsSync(cwd)).toBe(false);
+  }, 20_000);
+
+  it("is kept, and the judge stopped, when the run is interrupted while judging", async () => {
+    const p = project(ONE, { kinds: ["sort"], n: 1 });
+    writeFileSync(p.suite, `${readFileSync(p.suite, "utf8")}      - type: llm-rubric\n        value: polite\n`);
+    const mark = join(p.dir, "judge.json");
+    const bin = join(p.dir, "claude");
+    writeFileSync(bin, `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(mark)}, JSON.stringify({ pid: process.pid, cwd: process.cwd() }));\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
+    const script = join(p.dir, "run.ts");
+    const src = join(import.meta.dirname, "..", "src", "bench", "index.ts");
+    writeFileSync(
+      script,
+      `import { cmdBench } from ${JSON.stringify(src)};
+const adapter = { id: "codex", lab: "openai", provenLive: false, signIn: async () => ({ state: "ready" }), run: async () => ({ status: "ok", text: "ok sort-1", model: "other", ms: 5, notes: [] }) };
+await cmdBench(${JSON.stringify(args(p, "--judge", "claude-cli:claude-haiku-5-5"))}, { stdout() {}, stderr() {}, env: { PATH: process.env.PATH, MARKSCHEME_CLAUDE_BIN: ${JSON.stringify(bin)} }, cwd: ${JSON.stringify(p.dir)} }, { getAdapter: () => adapter });
+`,
+    );
+    const child = spawn(process.execPath, [script], { stdio: "inherit", cwd: "/" });
+    const ended = new Promise((done) => child.on("exit", done));
+    await expect.poll(() => existsSync(mark) && statSync(mark).size > 0, { timeout: 15_000 }).toBe(true);
+    const judge = JSON.parse(readFileSync(mark, "utf8")) as { pid: number; cwd: string };
+    child.kill("SIGINT");
+    await ended;
+    expect(existsSync(judge.cwd)).toBe(false);
+    await expect.poll(() => running(judge.pid)).toBe(false);
+    // The answer was paid for: only the judge is asked on resume.
+    expect(contents(p).size).toBe(1);
+    const fixture = join(p.dir, "fixture.json");
+    writeFileSync(fixture, JSON.stringify({ default: { pass: true, score: 1, reason: "fine" } }));
+    const f = fakes({ codex: {} });
+    await cmdBench(args(p, "--judge", `mock:${fixture}`), io(p.dir), f);
+    expect(f.calls).toHaveLength(0);
+    expect(read(p).arms[0]).toMatchObject({ unjudged: 0, quality: { mean: 1 } });
   }, 20_000);
 
   it("notices a change in a file that the generic command names", async () => {

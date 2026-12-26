@@ -6,16 +6,16 @@
 // which includes "the claims are true but it is not known whether the task is done". That is always so where the app
 // does not show the task (Codex): "running" does not say it is finished, and does not call for the person either.
 
-import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, parse, resolve } from "node:path";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunStatus, RunStore, RunNeeds } from "../runstate/types.ts";
+import { findRepository } from "../util/git.ts";
 import type { HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
 import { claimsDone, finalQuestion, mentionsHandback, onlySaysFinished, withdrawn } from "./claims.ts";
-import { handbackName, homeOf, loadState, MAX_REFUSED, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
+import { handbackName, homeOf, loadState, MAX_REFUSED, redacted, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
 export const MAX_BLOCKS = 3;
 const HANDBACK_DIR = ".markscheme";
@@ -31,6 +31,8 @@ const LAB_WARNING = /not known to come from a different lab/;
 export interface CheckOptions {
   repo: string;
   env: Record<string, string | undefined>;
+  /** For the proof commands: `env` and the project's ordinary variables. */
+  proofEnv?: Record<string, string | undefined>;
   builderLab?: Lab;
   timeoutMs?: number;
   finalMessage?: string;
@@ -58,16 +60,6 @@ export interface HookDeps {
   store: () => RunStore | null | Promise<RunStore | null>;
   governor?: Governor;
   now: () => Date;
-}
-
-function repoRoot(cwd: string): string {
-  try {
-    const top = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }).trim();
-    if (top) return top;
-  } catch {
-    // Not a git repository, or no git: the working folder is the best there is.
-  }
-  return resolve(cwd);
 }
 
 function real(path: string): string {
@@ -163,6 +155,7 @@ export interface DecideInput {
   app: AppAdapter;
   event: StopEvent;
   env: Record<string, string | undefined>;
+  proofEnv?: Record<string, string | undefined>;
   cwd: string;
   budgetMs: number;
   deps: HookDeps;
@@ -171,12 +164,12 @@ export interface DecideInput {
 }
 
 /** The person's request. An answer to the agent's question belongs to the task it was asked about. */
-function takePrompt(state: SessionState, event: StopEvent): void {
+function takePrompt(state: SessionState, event: StopEvent, env: DecideInput["env"]): void {
   // A blocked turn's "prompt" is our own reason, so the task is taken only from turns the person started.
-  if (event.active || !event.prompt || event.prompt.startsWith("[markscheme]") || event.prompt === state.prompt) return;
-  const prompt = clip(event.prompt, MAX_TASK);
+  if (event.active || !event.prompt || event.prompt.startsWith("[markscheme]") || sha(event.prompt) === state.promptHash) return;
+  const prompt = clip(redacted(event.prompt, env), MAX_TASK);
   state.task = state.asked && state.task ? `${clip(state.task, MAX_TASK / 2)}\n\nThe agent asked: ${state.asked}\nThe person answered: ${clip(prompt, MAX_TASK / 2)}` : prompt;
-  state.prompt = event.prompt;
+  state.promptHash = sha(event.prompt);
 }
 
 const quoted = (claims: Refused[]): string => claims.map((r) => `"${clip(textOf(r), 200)}"`).join("; ");
@@ -224,7 +217,7 @@ function updateRefused(state: SessionState, result: VerifyResult, message: strin
 export async function decide(input: DecideInput): Promise<HookAnswer> {
   const sessionId = input.event.sessionId || `no-session:${input.event.cwd || input.cwd}`;
   const state = loadState(input.env, input.app.id, sessionId);
-  takePrompt(state, input.event);
+  takePrompt(state, input.event, input.env);
   try {
     return await answerFor(input, sessionId, state);
   } finally {
@@ -232,14 +225,15 @@ export async function decide(input: DecideInput): Promise<HookAnswer> {
   }
 }
 
-async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known = [] }: DecideInput, sessionId: string, state: SessionState): Promise<HookAnswer> {
+async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, warnings: known = [] }: DecideInput, sessionId: string, state: SessionState): Promise<HookAnswer> {
   const workdir = event.cwd || cwd;
   const message = event.finalMessage;
-  const repo = real(repoRoot(workdir));
+  // Not a git repository: the session's folder is the best there is.
+  const repo = findRepository(real(workdir)) ?? real(workdir);
   const tooBroad = repo === real(homeOf(env)) || repo === parse(repo).root;
   const warnings = [...known];
   const say = (text: string, extra: string[] = []): string => {
-    const all = [...warnings, ...extra.filter((w) => !LAB_WARNING.test(w))];
+    const all = [...(repo === real(workdir) || text.startsWith("markscheme: not checked") ? [] : [`checked ${repo}`]), ...warnings, ...extra.filter((w) => !LAB_WARNING.test(w))];
     return all.length ? `${text} (${clip(all.join("; "), 600)})` : text;
   };
 
@@ -345,6 +339,7 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
         deps.check(what, {
           repo,
           env: { ...env, MARKSCHEME_CHECKING: "1" },
+          ...(proofEnv ? { proofEnv } : {}),
           builderLab: app.lab,
           timeoutMs: Math.max(1000, Math.floor(left * 0.95)),
           signal: abort.signal,
@@ -382,7 +377,8 @@ async function answerFor({ app, event, env, cwd, budgetMs, deps, warnings: known
   // Only a file that was really checked counts as used.
   if (fresh) state.handbacks.push(fresh.hash);
   const taskState = result.task_check?.state ?? "unknown";
-  const openGap = taskState === "not_done" && !result.claims.some((c) => c.implicit) ? ` The task is not finished: ${clip(result.task_check?.gap ?? "no reason given", 400)}` : "";
+  const doubt = result.task_check?.doubt ? ` The checker thinks the task is not finished, but could not prove it: ${clip(result.task_check.doubt, 400)}` : "";
+  const openGap = taskState === "not_done" && !result.claims.some((c) => c.implicit) ? ` The task is not finished: ${clip(result.task_check?.gap ?? "no reason given", 400)}` : doubt;
   const failed = result.claims.filter((c) => c.verdict !== "verified");
   const failures = failed.map((c) => c.text);
   state.lastVerdict = result.verdict;

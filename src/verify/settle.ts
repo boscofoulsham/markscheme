@@ -37,6 +37,8 @@ export interface SettleOptions {
   /** Left out, the findings are marked self-reported: nothing is known about who wrote them. */
   checker?: CheckerInfo;
   env?: Env;
+  /** For the proof commands, when they may see more than the checker: the project's own variables. */
+  proofEnv?: Env;
   /** All replays together. */
   timeoutMs?: number;
   proofTimeoutMs?: number;
@@ -146,7 +148,7 @@ function replayer(o: SettleOptions, warnings: string[]) {
     try {
       const left = deadline - Date.now();
       if (left <= 0) return "the check ran out of time";
-      const env = agentEnvironment(repoEnv(o.env ?? process.env, copy.from, copy.dir) as NodeJS.ProcessEnv);
+      const env = agentEnvironment(repoEnv(o.proofEnv ?? o.env ?? process.env, copy.from, copy.dir) as NodeJS.ProcessEnv);
       env.MARKSCHEME_CHECKING = "1";
       const ran = await runCommand(replacePaths(command, known, copy.dir), {
         cwd: copy.dir,

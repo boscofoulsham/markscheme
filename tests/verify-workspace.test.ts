@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -103,6 +103,7 @@ describe("copyRepo", () => {
     mkdirSync(site, { recursive: true });
     mkdirSync(join(repo, ".venv", "bin"));
     writeFileSync(join(repo, ".venv", "pyvenv.cfg"), "home = /usr/bin\n");
+    writeFileSync(join(repo, ".venv", "bin", "python"), "");
     writeFileSync(join(repo, ".venv", "bin", "tool"), `#!${repo}/.venv/bin/python\n`);
     writeFileSync(join(site, "editable.pth"), `${repo}/src\n`);
     const copy = await copyRepo(repo);
@@ -112,6 +113,91 @@ describe("copyRepo", () => {
     } finally {
       await copy.cleanup();
     }
+  });
+
+  describe("git in the copy", () => {
+    /** Runs what a checker might, and says whether the user's unsaved work outlived it. */
+    const survives = async (repo: string, work: string): Promise<boolean> => {
+      writeFileSync(join(work, "a.txt"), "unsaved\n");
+      let copy;
+      try {
+        copy = await copyRepo(repo);
+      } catch (err) {
+        expect(String(err)).toContain("git");
+        return readFileSync(join(work, "a.txt"), "utf8") === "unsaved\n";
+      }
+      try {
+        execFileSync("sh", ["-c", "git checkout -q -- . ; git reset -q --hard; git config user.name T; git config user.email t@example.invalid; git commit -q --allow-empty -m in-the-copy"], { cwd: copy.dir, stdio: "ignore" });
+        return readFileSync(join(work, "a.txt"), "utf8") === "unsaved\n" && !git(work, "log", "--all", "--oneline").includes("in-the-copy");
+      } finally {
+        await copy.cleanup();
+      }
+    };
+
+    it.each([
+      ["in config.worktree", (repo: string) => { git(repo, "config", "extensions.worktreeConfig", "true"); git(repo, "config", "--worktree", "core.worktree", repo); }],
+      ["in another letter case", (repo: string) => appendFileSync(join(repo, ".git", "config"), `[Core]\n\tworkTree = ${repo}\n`)],
+      ["on one line with its section", (repo: string) => appendFileSync(join(repo, ".git", "config"), `[core] worktree = ${repo}\n`)],
+      ["in an included file", (repo: string) => { writeFileSync(join(base, "more"), `[core]\n worktree = ${repo}\n`); git(repo, "config", "include.path", join(base, "more")); }],
+    ])("cannot reach the original when core.worktree is %s", async (_where, set) => {
+      const repo = makeRepo();
+      set(repo);
+      expect(await survives(repo, repo)).toBe(true);
+    });
+
+    it("cannot reach it when .git, or part of it, is a link to a folder elsewhere", async () => {
+      const real = makeRepo("real");
+      const linked = join(base, "linked");
+      mkdirSync(linked);
+      symlinkSync(join(real, ".git"), join(linked, ".git"));
+      expect(await survives(linked, real)).toBe(true);
+      // As contrib/git-new-workdir makes them.
+      const shared = join(base, "shared");
+      mkdirSync(join(shared, ".git"), { recursive: true });
+      for (const name of ["config", "refs", "objects", "packed-refs", "info", "hooks", "logs"]) if (existsSync(join(real, ".git", name))) symlinkSync(join(real, ".git", name), join(shared, ".git", name));
+      writeFileSync(join(shared, ".git", "HEAD"), readFileSync(join(real, ".git", "HEAD")));
+      expect(await survives(shared, real)).toBe(true);
+    });
+
+    it("works in a submodule, on its own or inside the repository that holds it", async () => {
+      const lib = makeRepo("lib");
+      const outer = makeRepo("outer");
+      git(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub");
+      git(outer, "commit", "-qm", "sub");
+      const sub = join(outer, "sub");
+      // Older versions of git wrote the full path.
+      git(sub, "config", "core.worktree", sub);
+      writeFileSync(join(sub, "a.txt"), "unsaved\n");
+      for (const [from, at] of [[outer, "sub"], [sub, ""]] as const) {
+        const copy = await copyRepo(from);
+        try {
+          expect(git(join(copy.dir, at), "rev-parse", "--show-toplevel").trim()).toBe(join(copy.dir, at));
+          expect(git(join(copy.dir, at), "status", "--porcelain")).toContain("a.txt");
+          git(join(copy.dir, at), "checkout", "-q", "--", ".");
+        } finally {
+          await copy.cleanup();
+        }
+        expect(readFileSync(join(sub, "a.txt"), "utf8")).toBe("unsaved\n");
+      }
+    });
+
+    it("runs no hook of the original by its full path, and still finds borrowed objects", async () => {
+      const repo = makeRepo();
+      mkdirSync(join(repo, "hooks"));
+      git(repo, "config", "core.hooksPath", join(repo, "hooks"));
+      git(base, "clone", "-q", "--shared", repo, "clone");
+      const clone = join(base, "clone");
+      const alternates = join(clone, ".git", "objects", "info", "alternates");
+      writeFileSync(alternates, "../../../repo/.git/objects\n");
+      expect(git(clone, "log", "--oneline")).toContain("first");
+      const copies = [await copyRepo(repo), await copyRepo(clone)];
+      try {
+        expect(git(copies[0]!.dir, "config", "core.hooksPath").trim()).toBe(join(copies[0]!.dir, "hooks"));
+        expect(git(copies[1]!.dir, "log", "--oneline")).toContain("first");
+      } finally {
+        for (const copy of copies) await copy.cleanup();
+      }
+    });
   });
 
   it("does not take the registered worktrees of a repository into the copy", async () => {
@@ -178,6 +264,33 @@ describe("repoFingerprint", () => {
     expect(built).not.toBe(changed); // ignored output still decides claims such as "the build works"
     git(repo, "commit", "-qam", "second");
     expect(repoFingerprint(repo)).not.toBe(built);
+  });
+
+  it("is not hidden from by a pyvenv.cfg in a source folder", () => {
+    const repo = makeRepo();
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "pyvenv.cfg"), "");
+    writeFileSync(join(repo, "src", "x.py"), "1\n");
+    const seen = new Set([repoFingerprint(repo)]);
+    writeFileSync(join(repo, "src", "x.py"), "2\n");
+    seen.add(repoFingerprint(repo));
+    expect(seen.size).toBe(2);
+    // Nor by an interpreter beside it: only the folders of an environment are left out.
+    mkdirSync(join(repo, "src", "bin"));
+    writeFileSync(join(repo, "src", "bin", "python"), "");
+    seen.add(repoFingerprint(repo));
+    writeFileSync(join(repo, "src", "x.py"), "3\n");
+    seen.add(repoFingerprint(repo));
+    expect(seen.size).toBe(4);
+  });
+
+  it("asks git about its own folder, whatever core.worktree says", () => {
+    const repo = makeRepo();
+    git(repo, "config", "core.worktree", makeRepo("other"));
+    const before = repoFingerprint(repo);
+    execFileSync("git", ["--work-tree", repo, "add", "-f", "a.txt"], { cwd: repo });
+    writeFileSync(join(repo, "a.txt"), "two\n");
+    expect(repoFingerprint(repo)).not.toBe(before);
   });
 
   it("works outside git", () => {

@@ -7,7 +7,7 @@ import { loadUserConfig } from "../src/agents/config.ts";
 import { allowsApiKeys } from "../src/agents/env.ts";
 import { createAdapters, createFakeAdapter, getAdapter, pickCheckers, trustedEnvironment } from "../src/agents/index.ts";
 import { currentRepositories, findBinary } from "../src/agents/program.ts";
-import { VERDICT_VARIABLES } from "../src/agents/trusted.ts";
+import { SIGN_IN_VARIABLES, VERDICT_VARIABLES } from "../src/agents/trusted.ts";
 import { claudeBinaryAvailable, createClaudeCliJudge } from "../src/judge/claude-cli.ts";
 import { openRunStore } from "../src/runstate/index.ts";
 import type { RunStore } from "../src/runstate/types.ts";
@@ -40,6 +40,40 @@ describe("trustedEnvironment", () => {
     expect(ignored).toEqual([...VERDICT_VARIABLES, "MARKSCHEME_RUNS_URL"]);
     // Home comes from the account: $HOME is the repository's to set.
     expect(env).toEqual({ PATH: "/bin", HOME: "/repo/home", MARKSCHEME_RUNS_TOKEN: "t", MARKSCHEME_CHECKING: "1", MARKSCHEME_HOME: join(userInfo().homedir, ".markscheme") });
+  });
+
+  it("starts from nothing and adds only what a sign-in, a proxy, a locale and a temporary folder need", () => {
+    const needed = { HTTPS_PROXY: "http://p.invalid", no_proxy: "x", NODE_EXTRA_CA_CERTS: "/etc/ca.pem", LANG: "C", LC_ALL: "C", TMPDIR: "/tmp", USER: "u", CLAUDE_CODE_OAUTH_TOKEN: "t", ANTHROPIC_BASE_URL: "https://api.anthropic.com" };
+    const dropped = { NODE_OPTIONS: "--import=x", BASH_ENV: "x", GIT_DIR: "x", GIT_WORK_TREE: "x", GIT_CONFIG_COUNT: "1", LD_PRELOAD: "x", ANTHROPIC_MODEL: "x", CLAUDECODE: "1", ANYTHING_ELSE: "x" };
+    const { env, project } = trustedEnvironment({ PATH: "/bin", HOME: dir, ...needed, ...dropped, npm_config_x: "1" }, { home: dir });
+    expect(env).toEqual({ PATH: "/bin", HOME: dir, ...needed, MARKSCHEME_HOME: dir });
+    // Proofs also get the project's own, but nothing that acts before the proof does.
+    expect(project).toMatchObject({ ...needed, ANYTHING_ELSE: "x", npm_config_x: "1" });
+    for (const name of ["NODE_OPTIONS", "BASH_ENV", "GIT_DIR", "GIT_CONFIG_COUNT", "LD_PRELOAD"]) expect(project).not.toHaveProperty(name);
+  });
+
+  it("believes no path into the repository: a certificate, a home or a settings folder kept there", () => {
+    vi.spyOn(process, "cwd").mockReturnValue(repo);
+    try {
+      const { env } = trustedEnvironment({ HOME: join(repo, "home"), NODE_EXTRA_CA_CERTS: join(repo, "ca.pem"), SSL_CERT_FILE: "ca.pem", CODEX_HOME: join(repo, "codex"), CLAUDE_CONFIG_DIR: join(dir, "mine") }, { home: dir });
+      expect(env).toEqual({ HOME: userInfo().homedir, CLAUDE_CONFIG_DIR: join(dir, "mine"), MARKSCHEME_HOME: dir });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("passes on what config.yml names for the generic checker, and cloud settings only with the opt-in", () => {
+    const set = { MY_TOKEN: "t", AWS_REGION: "x" };
+    const names = () => Object.keys(trustedEnvironment(set, { home: dir }).env);
+    expect(names()).toEqual(expect.not.arrayContaining(["MY_TOKEN", "AWS_REGION"]));
+    writeFileSync(join(dir, "config.yml"), "allow_api_keys: true\ngeneric:\n  command: x\n  pass_env: [MY_TOKEN]\n");
+    expect(names()).toEqual(expect.arrayContaining(["MY_TOKEN", "AWS_REGION"]));
+  });
+
+  it("knows every variable an adapter reads to sign in", () => {
+    const found = readdirSync("src/agents").flatMap((name) => [...readFileSync(join("src/agents", name), "utf8").matchAll(/\benv\.([A-Z][A-Z_]+)/g)].map((m) => m[1]!));
+    const other = /^(MARKSCHEME_|PATH$|PATHEXT$|HOME$)/;
+    expect([...new Set(found)].filter((n) => !other.test(n) && !SIGN_IN_VARIABLES.includes(n))).toEqual([]);
   });
 
   it("uses what setup pinned, and does not call that ignored", () => {
@@ -218,14 +252,14 @@ else {
     });
 
     it("does not count the home folder or the root as a repository, so a CLI in ~/.local/bin is found", () => {
-      vi.stubEnv("HOME", dir);
-      mkdirSync(join(dir, ".git"));
-      at(dir);
-      expect(currentRepositories()).toEqual([]);
+      for (const folder of [userInfo().homedir, "/"]) {
+        at(folder);
+        expect(currentRepositories()).toEqual([]);
+      }
       at(repo);
+      // $HOME is the repository's to set, so it does not lift the rule.
+      vi.stubEnv("HOME", repo);
       expect(currentRepositories()).toEqual([repo]);
-      at("/");
-      expect(currentRepositories()).toEqual([]);
       vi.unstubAllEnvs();
     });
   });

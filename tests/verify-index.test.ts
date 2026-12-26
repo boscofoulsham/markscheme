@@ -267,6 +267,19 @@ describe("runDoneCheck", () => {
     expect(result.claims.map((c) => c.text).join(" ")).toContain("too long to check in full");
   });
 
+  it("gives proofs the project's variables, which the checker is not given, and hides their secrets", async () => {
+    const proof = { command: 'test "$SHOP_MODE" = test && cat value.txt; echo "$SHOP_URL"', exit_code: 0, output_contains: "41" };
+    const adapter = fake([{ ...ok, json: { ...answer, findings: [{ ...answer.findings[0], proofs: [proof] }] } } as AgentResult]);
+    const seen: unknown[] = [];
+    const extra = { SHOP_MODE: "test", SHOP_URL: "postgres://shop:hunter2hunter2@db/shop" };
+    const opts = options([adapter]);
+    const pick = opts.pick!;
+    const result = await runDoneCheck(input, { ...opts, proofEnv: { ...opts.env, ...extra }, pick: (o) => { seen.push(o.env.SHOP_MODE); return pick(o); } });
+    expect(result.verdict).toBe("verified");
+    expect(seen).toEqual([undefined]);
+    expect(JSON.stringify(result)).not.toContain("hunter2hunter2");
+  });
+
   it("tries the next checker once when one is skipped or errors", async () => {
     const bad = fake([{ status: "skipped", reason: "usage limit reached" }]);
     const good = fake([ok]);

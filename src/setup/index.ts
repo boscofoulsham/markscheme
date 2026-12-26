@@ -1,7 +1,6 @@
 // `markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home] [--checker] [--runs-url]`: prints the hook and MCP settings for an
 // app, or merges them in. Nothing is written without --write, and a file is backed up before it is changed.
 
-import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import { UsageError } from "../errors.ts";
 import { homeOf } from "../hook/state.ts";
 import { parseRunsUrl } from "../runstate/remote.ts";
 import type { CommandHandler } from "../types.ts";
+import { findRepository } from "../util/git.ts";
 import { PLANS, type Change, type Launcher, type SetupApp } from "./apps.ts";
 
 const HELP = `Usage: markscheme setup <claude|codex|gemini|antigravity> [--write] [--scope user|project] [--home <dir>] [--checker <spec>]
@@ -25,20 +25,13 @@ Prints the settings that add the markscheme stop hook and MCP server to an app. 
   --runs-url <url>  send run state to this server; its token stays in MARKSCHEME_RUNS_TOKEN
 
 These three are written into the commands, because the hook and the MCP server do not trust variables: a
-repository can set them. Left out, MARKSCHEME_HOME, MARKSCHEME_CHECKER and MARKSCHEME_RUNS_URL are used if you
-have them set now.
+repository can set them. The commands also clear NODE_OPTIONS and others that would act before markscheme does.
+Left out, MARKSCHEME_HOME, MARKSCHEME_CHECKER and MARKSCHEME_RUNS_URL are used if you have them set now.
+Run setup again when the hook asks for it. Your own env and timeout in the entries are kept.
 `;
 
 export function defaultLauncher(): Launcher {
   return { node: process.execPath, cli: fileURLToPath(new URL("../cli.ts", import.meta.url)), platform: process.platform };
-}
-
-function repoRoot(cwd: string): string {
-  try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || resolve(cwd);
-  } catch {
-    return resolve(cwd);
-  }
 }
 
 function readIfPresent(path: string): string | undefined {
@@ -105,7 +98,7 @@ export function runSetup(args: string[], io: Parameters<CommandHandler>[1], laun
   const scope = values.scope ?? "user";
   if (scope !== "user" && scope !== "project") throw new UsageError("--scope must be user or project");
 
-  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: repoRoot(io.cwd), env: io.env, launcher, pinned: pinnedFlags(values, io) });
+  const plan = PLANS[app]({ scope, home: homeOf(io.env), repo: findRepository(io.cwd) ?? resolve(io.cwd), env: io.env, launcher, pinned: pinnedFlags(values, io) });
   const files = new Map<string, Change[]>();
   for (const change of plan.changes) files.set(change.path, [...(files.get(change.path) ?? []), change]);
 

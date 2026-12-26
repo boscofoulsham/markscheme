@@ -2,16 +2,17 @@
 // the user's work, and a fingerprint of the repository's state.
 //
 // Limits: this is a copy, not a sandbox. A command run in it runs as the user and can still write anywhere the user
-// can. A symbolic link that points outside the repository is kept as a link and is never followed while copying, so
-// writing through it reaches the real file. Dependencies reached only through such links, or installed outside the
-// repository, are shared with the original. Sockets, pipes and devices are left out.
+// can. Git in the copy is made to work on the copy alone (ownGit), or there is no copy. A remote is still a remote: a
+// push from the copy arrives. A symbolic link that points outside the repository is kept as a link and is never
+// followed while copying, so writing through it reaches the real file. Dependencies reached only through such links, or
+// installed outside the repository, are shared with the original. Sockets, pipes and devices are left out.
 
-import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, constants, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { findRepository, git } from "../util/git.ts";
 import { onInterrupt } from "../util/interrupt.ts";
 
 export { onInterrupt };
@@ -42,7 +43,7 @@ export function replacePaths(text: string, from: readonly string[], to: string):
   return text.replace(pattern, () => to);
 }
 
-const REPO_POINTING = /^(GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE)|INIT_CWD|OLDPWD|npm_config_local_prefix|npm_package_.*|npm_lifecycle_.*)$/;
+const REPO_POINTING = /^(GIT_(?!(AUTHOR|COMMITTER)_|TERMINAL_PROMPT$).*|INIT_CWD|OLDPWD|npm_config_local_prefix|npm_package_.*|npm_lifecycle_.*)$/;
 
 /** The environment for a command that must work on the copy at `to` and not on the repository it was copied from. */
 export function repoEnv(env: Env, from: readonly string[], to: string): Env {
@@ -128,6 +129,8 @@ interface CopyState {
   special: number;
   unreadable: number;
   venvs: string[];
+  /** Every .git in the copy, and the folder its objects came from. */
+  gits: Array<{ path: string; from: string }>;
   signal?: AbortSignal;
   active: number;
   queue: Array<() => void>;
@@ -171,9 +174,26 @@ async function copyLink(state: CopyState, from: string, to: string): Promise<voi
   await symlink(value, to);
 }
 
+/** Folders that python's venv makes, all of them rebuilt from what is declared elsewhere. */
+const VENV_FOLDERS = new Set(["bin", "lib", "lib64", "include", "share", "Scripts", "Lib", "Include"]);
+
+/** pyvenv.cfg alone is not enough: put in a source folder, it would hide what is there. */
+function isVenv(dir: string, names: readonly string[]): boolean {
+  return names.includes("pyvenv.cfg") && ["bin/python", "bin/python3", "Scripts/python.exe"].some((python) => lstatSync(join(dir, python), { throwIfNoEntry: false }));
+}
+
+/** Where a link inside a .git leads, when that is outside the repository: git would write through it. */
+async function sharedGitPart(state: CopyState, from: string, to: string): Promise<string | undefined> {
+  if (!relative(state.dest, to).split(sep).includes(".git")) return undefined;
+  const real = await realpath(from).catch(() => undefined);
+  return real !== undefined && !state.spellings.some((root) => isInside(root, real)) ? real : undefined;
+}
+
 async function copyOne(state: CopyState, from: string, to: string): Promise<void> {
   state.signal?.throwIfAborted();
   const info = await lstat(from);
+  const shared = info.isSymbolicLink() ? await sharedGitPart(state, from, to) : undefined;
+  if (shared !== undefined) return copyOne(state, shared, to);
   if (info.isSymbolicLink()) return limited(state, () => copyLink(state, from, to));
   if (info.isDirectory()) return copyDir(state, from, to, info.mode & 0o7777, info.mtime);
   if (!info.isFile()) {
@@ -207,24 +227,60 @@ async function copyDir(state: CopyState, from: string, to: string, mode: number,
     state.unreadable++;
     return;
   }
-  if (names.includes("pyvenv.cfg")) state.venvs.push(to);
+  if (isVenv(from, names)) state.venvs.push(to);
   const isGitDir = basename(from) === ".git";
   const results = await Promise.allSettled(names.filter((n) => !leaveOut.has(n) && !(isGitDir && n === "worktrees")).map((name) =>
     name === ".git" ? copyDotGit(state, join(from, name), join(to, name)) : copyOne(state, join(from, name), join(to, name))));
   // Wait for every sibling before failing, so that nothing is still writing when the copy is removed.
   const failed = results.find((r) => r.status === "rejected");
   if (failed) throw failed.reason;
-  if (isGitDir) await unsetWorktree(to);
   await utimes(to, mtime, mtime);
   await chmod(to, mode);
 }
 
-/** core.worktree can name the original folder, which would send git commands in the copy back to it. */
-async function unsetWorktree(gitDir: string): Promise<void> {
-  const config = join(gitDir, "config");
-  const text = await readFile(config, "utf8").catch(() => undefined);
-  if (text === undefined || !/^\s*worktree\s*=/m.test(text)) return;
-  await writeFile(config, text.replace(/^\s*worktree\s*=.*\n?/gm, ""));
+/**
+ * Makes git in the copy work on the copy alone, then asks git whether it does. Without this, `git checkout .` in the
+ * copy could overwrite the user's unsaved work.
+ */
+async function ownGit(state: CopyState, { path, from }: CopyState["gits"][number]): Promise<void> {
+  const top = dirname(path);
+  const text = await readFile(path, "utf8").catch(() => undefined);
+  const named = text === undefined ? undefined : /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+  const gitDir = named === undefined ? path : resolve(top, named);
+  for (const name of ["config", "config.worktree"]) {
+    const file = join(gitDir, name);
+    const config = await readFile(file, "utf8").catch(() => undefined);
+    if (config === undefined) continue;
+    // Hooks, includes and remotes can name the original by its full path too.
+    const next = replacePaths(config, state.spellings, state.dest);
+    if (next !== config) await writeFile(file, next);
+    // A .git says by its place what its worktree is. Git finds every spelling of the setting; a pattern does not.
+    if (/worktree/i.test(next)) git(top, ["config", "--file", file, "--unset-all", "core.worktree"]);
+  }
+  // Borrowed objects are only read, but a relative path to them has to start where it used to.
+  const alternates = join(gitDir, "objects", "info", "alternates");
+  const borrowed = await readFile(alternates, "utf8").catch(() => undefined);
+  if (borrowed !== undefined) {
+    const lines = borrowed.split("\n").map((line) => (line === "" || line.startsWith("#") || isAbsolute(line) ? line : resolve(from, "objects", line)));
+    await writeFile(alternates, replacePaths(lines.join("\n"), state.spellings, state.dest));
+  }
+  staysInside(state.dest, top);
+}
+
+/** Throws when git, run in `dir`, would work on anything outside `copy`. */
+function staysInside(copy: string, dir: string): void {
+  const answer = git(dir, ["rev-parse", "--absolute-git-dir", "--git-common-dir", "--git-path", "objects", "--git-path", "refs"]);
+  // Asked apart, because a bare repository has none and git would stop there.
+  const top = git(dir, ["rev-parse", "--show-toplevel"]);
+  const real = (path: string): string => {
+    try {
+      return realpathSync(resolve(dir, path));
+    } catch {
+      return resolve(dir, path);
+    }
+  };
+  const elsewhere = `${answer ?? ""}\n${top ?? ""}`.split("\n").find((path) => path !== "" && !isInside(copy, real(path)));
+  if (elsewhere) throw new Error(`git in the copy would still work on ${elsewhere}: a git setting, or a temporary folder inside a git repository, sends it there`);
 }
 
 /**
@@ -233,20 +289,26 @@ async function unsetWorktree(gitDir: string): Promise<void> {
  */
 async function copyDotGit(state: CopyState, from: string, to: string): Promise<void> {
   const info = await lstat(from);
-  if (!info.isFile()) return copyOne(state, from, to);
+  const place = { path: to, from };
+  state.gits.push(place);
+  if (!info.isFile()) {
+    if (info.isSymbolicLink()) place.from = await realpath(from).catch(() => from);
+    return copyOne(state, from, to);
+  }
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(from, "utf8"));
   if (!match?.[1]) return copyOne(state, from, to);
   const gitDir = resolve(dirname(from), match[1]);
+  place.from = gitDir;
   const inside = state.spellings.find((root) => isInside(root, gitDir));
   if (inside !== undefined) {
     await writeFile(to, `gitdir: ${relative(dirname(to), join(state.dest, relative(inside, gitDir)))}\n`);
     return;
   }
   const common = await readFile(join(gitDir, "commondir"), "utf8").then((t) => resolve(gitDir, t.trim()), () => gitDir);
+  place.from = common;
   if (!(await lstat(common).catch(() => undefined))?.isDirectory()) return;
   await copyDir(state, common, to, 0o700, info.mtime, new Set(["worktrees"]));
   if (common !== gitDir) await copyDir(state, gitDir, to, 0o700, info.mtime, new Set(["commondir", "gitdir", "locked"]));
-  await unsetWorktree(to);
 }
 
 /** A virtual environment records its own path in scripts and .pth files; left alone they run the original code. */
@@ -306,13 +368,15 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
   const dir = join(held, basename(source) || "repo");
   const state: CopyState = {
     source, dest: dir, spellings: pathSpellings(repo), skip: held,
-    files: 0, bytes: 0, outsideLinks: 0, special: 0, unreadable: 0, venvs: [], active: 0, queue: [],
+    files: 0, bytes: 0, outsideLinks: 0, special: 0, unreadable: 0, venvs: [], gits: [], active: 0, queue: [],
     ...(opts.signal ? { signal: opts.signal } : {}),
   };
   try {
     const info = await lstat(source);
     await copyDir(state, source, dir, info.mode & 0o7777, info.mtime);
     for (const venv of state.venvs) await repointVenv(venv, state.spellings, dir);
+    for (const place of state.gits) await ownGit(state, place);
+    staysInside(dir, dir);
   } catch (err) {
     await cleanup();
     throw err;
@@ -340,17 +404,10 @@ const FINGERPRINT_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const FINGERPRINT_MAX_BYTES = 512 * 1024 * 1024;
 
 function gitState(repo: string): string {
-  const env = repoEnv(process.env, [], repo);
-  const git = (...args: string[]): string => {
-    try {
-      // fsmonitor is a command named in the repository's config: never run it from here.
-      return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: repo, env: env as NodeJS.ProcessEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
-    } catch {
-      return "";
-    }
-  };
-  if (git("rev-parse", "--is-inside-work-tree").trim() !== "true") return "no git";
-  return [git("rev-parse", "HEAD"), git("symbolic-ref", "-q", "HEAD"), git("for-each-ref", "--format=%(refname) %(objectname)"), git("ls-files", "-s", "-z", "--", ".")].join("\0");
+  const top = findRepository(repo);
+  if (top === undefined) return "no git";
+  const ask = (...args: string[]): string => git(repo, args, { workTree: top }) ?? "";
+  return [ask("rev-parse", "HEAD"), ask("symbolic-ref", "-q", "HEAD"), ask("for-each-ref", "--format=%(refname) %(objectname)"), ask("ls-files", "-s", "-z", "--", ".")].join("\0");
 }
 
 /**
@@ -378,11 +435,10 @@ export function repoFingerprint(repo: string): string {
       add(rel, "unreadable");
       return;
     }
-    if (rel !== "" && names.includes("pyvenv.cfg")) {
-      add(rel, "venv", String(statSync(dir).mtimeMs));
-      return;
-    }
+    const venv = rel !== "" && isVenv(dir, names);
+    if (venv) add(rel, "venv", String(statSync(dir).mtimeMs));
     for (const name of names) {
+      if (venv && VENV_FOLDERS.has(name)) continue;
       if (FINGERPRINT_SKIP.has(name) || files > FINGERPRINT_MAX_FILES) continue;
       const path = join(dir, name);
       const at = rel === "" ? name : `${rel}/${name}`;

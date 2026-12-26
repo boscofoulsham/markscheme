@@ -187,9 +187,9 @@ describe("setup antigravity", () => {
     const io = { stdout: (t: string) => (out += t), stderr: () => {}, env: { HOME: home }, cwd: repo };
     const launcher = { node: "/opt/node", cli: "/opt/markscheme/src/cli.ts", platform: "linux" as const };
     expect(runSetup(["antigravity", "--write"], io, launcher)).toBe(0);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ mcpServers: { other: { command: "x" }, markscheme: { command: "/opt/node", args: ["/opt/markscheme/src/cli.ts", "mcp"] } } });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ mcpServers: { other: { command: "x" }, markscheme: { command: "/usr/bin/env", args: expect.arrayContaining(["NODE_OPTIONS", "/opt/node", "/opt/markscheme/src/cli.ts", "mcp"]) } } });
     expect(out).toContain("no stop hook for Antigravity");
     expect(runSetup(["antigravity", "--write", "--scope", "project"], io, launcher)).toBe(0);
-    expect(JSON.parse(readFileSync(join(repo, ".agents", "mcp_config.json"), "utf8")).mcpServers.markscheme.command).toBe("/opt/node");
+    expect(JSON.parse(readFileSync(join(repo, ".agents", "mcp_config.json"), "utf8")).mcpServers.markscheme.command).toBe("/usr/bin/env");
   });
 });

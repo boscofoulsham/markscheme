@@ -17,11 +17,12 @@ export type { Governor, GovernorState, HookDeps, CheckOptions } from "./core.ts"
 export const DEFAULT_HOOK_TIMEOUT_S = 840;
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
 
-const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>] [--runs-url <url>]
+const HELP = `Usage: markscheme hook stop --app claude|codex|gemini [--timeout <seconds>] [--home <dir>] [--checker <checker>] [--runs-url <url>] [--setup <n>]
 Reads the app's stop-hook JSON on stdin. Set it up with: markscheme setup <app>
   --home <dir>      markscheme's own folder; the default is .markscheme in your account's home folder
   --checker <name>  who checks, such as claude or codex:<model>; the default is checker: in that folder's config.yml
   --runs-url <url>  send run state to this server; the default is runs_url: in that config.yml, else files in that folder
+  --setup <n>       written by setup: which version of it wrote the command
 The environment does not choose any of them, because a repository can set it for the app.
 
 The run is set to done only when every claim is verified and the task is found done. An agent that ends by asking you
@@ -65,7 +66,7 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
     const { values, positionals } = parseArgs({
       args,
       allowPositionals: true,
-      options: { app: { type: "string" }, timeout: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, "runs-url": { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { app: { type: "string" }, timeout: { type: "string" }, home: { type: "string" }, checker: { type: "string" }, "runs-url": { type: "string" }, setup: { type: "string" }, help: { type: "boolean", short: "h" } },
     });
     if (values.help) {
       io.stdout(HELP);
@@ -82,10 +83,11 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       io.stdout(`${JSON.stringify(app.render({ message: "markscheme: not checked: running inside a checker (MARKSCHEME_CHECKING is set)." }))}\n`);
       return 0;
     }
-    const { ignoredNote, trustedEnvironment } = await import("../agents/index.ts");
-    const { env, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}), ...(values["runs-url"] ? { runsUrl: values["runs-url"] } : {}) });
+    const { ignoredNote, setupNote, trustedEnvironment, useEnvironment } = await import("../agents/index.ts");
+    const { env, project, ignored } = trustedEnvironment(io.env, { ...(values.home ? { home: values.home } : {}), ...(values.checker ? { checker: values.checker } : {}), ...(values["runs-url"] ? { runsUrl: values["runs-url"] } : {}) });
     const governor = options.governor ?? (await options.loadGovernor?.(env));
-    const note = ignoredNote(ignored);
+    const notes = [setupNote(values.setup, app.id), ignoredNote(ignored)].filter((note) => note !== undefined);
+    if (io.env === process.env) useEnvironment(env);
     const seconds = Number(values.timeout ?? DEFAULT_HOOK_TIMEOUT_S);
     const raw: unknown = JSON.parse(await (options.readInput ?? readStdin)());
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("hook input was not a JSON object");
@@ -93,8 +95,9 @@ export async function runHook(args: string[], io: CliIo, options: RunHookOptions
       app,
       event: app.parse(raw as Record<string, unknown>),
       env,
+      proofEnv: project,
       cwd: io.cwd,
-      warnings: note ? [note] : [],
+      warnings: notes,
       budgetMs: Math.round((Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_HOOK_TIMEOUT_S) * 1000),
       deps: { ...defaultDeps(env), ...(governor ? { governor } : {}), ...options.deps },
     });

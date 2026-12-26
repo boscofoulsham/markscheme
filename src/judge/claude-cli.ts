@@ -5,13 +5,16 @@
 // CLAUDE.md, and a timeout kills the whole process group.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { billedBy, claudeEnvironment } from "../agents/claude.ts";
 import { allowsApiKeys, HOW_TO_ALLOW, PAID_VARIABLES } from "../agents/env.ts";
-import { launchPath, labProgram, type Program } from "../agents/program.ts";
+import { labProgram, launchPath, systemPath, type Program } from "../agents/program.ts";
 import type { Judge, JudgeRequest, JudgeResponse, JudgeUsage } from "../types.ts";
+import { onInterrupt } from "../util/interrupt.ts";
+import { changesStart } from "../util/start-variables.ts";
 import { buildSystemPrompt, validateAgainstSchema, wrapMaterial } from "./prompt.ts";
 
 export const CLAUDE_BIN_ENV_VAR = "MARKSCHEME_CLAUDE_BIN";
@@ -75,9 +78,13 @@ function notFound(program: Program): string {
 /** Logins of the cloud accounts that a CLI set up for Bedrock, Vertex or Foundry uses. Passed on only when allowed. */
 const CLOUD_VARIABLES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_FOUNDRY_API_KEY"];
 
-function judgeEnvironment(env: Env): NodeJS.ProcessEnv {
+/** Without the project's own folders on PATH, and without what changes how git or node starts. */
+function judgeEnvironment(bin: string, program: Program, env: Env): NodeJS.ProcessEnv {
   const cloud = allowsApiKeys(env) ? CLOUD_VARIABLES.filter((name) => env[name] !== undefined) : [];
-  return { ...claudeEnvironment(env, undefined), ...Object.fromEntries(cloud.map((name) => [name, env[name]])) };
+  const all = { ...claudeEnvironment(env, undefined), ...Object.fromEntries(cloud.map((name) => [name, env[name]])) };
+  const child: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(all).filter(([name]) => !changesStart(name)));
+  if (env.PATH !== undefined) child.PATH = launchPath(bin, { PATH: systemPath(env, program.avoid) }, program.avoid);
+  return child;
 }
 
 /** Added when a key was held back, for someone who relied on it before v3. */
@@ -120,6 +127,7 @@ function run(bin: string, args: string[], stdin: string, timeoutMs: number, env:
       resolve(startErrorResult(err as NodeJS.ErrnoException));
       return;
     }
+    const forget = onInterrupt(() => killGroup(child));
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
@@ -127,6 +135,7 @@ function run(bin: string, args: string[], stdin: string, timeoutMs: number, env:
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      forget();
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -165,13 +174,11 @@ function usageOf(result: Record<string, unknown>): JudgeUsage | undefined {
   return { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens };
 }
 
+/** The model that wrote the most; the CLI can also use a small one for its own housekeeping. */
 function modelOf(result: Record<string, unknown>, requested: string | undefined): string {
-  const used = result.modelUsage;
-  if (used && typeof used === "object") {
-    const first = Object.keys(used)[0];
-    if (first) return first;
-  }
-  return requested ?? "claude-cli";
+  const used = result.modelUsage && typeof result.modelUsage === "object" ? (result.modelUsage as Record<string, { outputTokens?: unknown } | null>) : {};
+  const wrote = (name: string) => Number(used[name]?.outputTokens) || 0;
+  return Object.keys(used).sort((a, b) => wrote(b) - wrote(a))[0] ?? requested ?? "claude-cli";
 }
 
 function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model: string | undefined, env: Env): JudgeResponse<T> {
@@ -200,19 +207,21 @@ async function runInPrivateFolder(program: Program, req: JudgeRequest, model: st
   if (bin === undefined) return { kind: "not-found" };
   let dir: string;
   try {
-    dir = await mkdtemp(join(tmpdir(), "markscheme-judge-"));
+    dir = mkdtempSync(join(tmpdir(), "markscheme-judge-"));
   } catch (err) {
     return { kind: "failed", reason: `could not create a temporary folder for the claude CLI (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   }
+  const forget = onInterrupt(() => rmSync(dir, { recursive: true, force: true }));
   try {
     const promptFile = join(dir, "system-prompt.txt");
     await writeFile(promptFile, buildSystemPrompt(req.rubric), { encoding: "utf8", mode: 0o600, flag: "wx" });
     const args = [...buildClaudeArgs(req, model, env), "--system-prompt-file", promptFile];
-    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, { ...judgeEnvironment(env), PATH: launchPath(bin, env, program.avoid) }, dir);
+    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, judgeEnvironment(bin, program, env), dir);
   } catch (err) {
     return { kind: "failed", reason: `could not prepare the claude CLI call (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   } finally {
     await rm(dir, { recursive: true, force: true });
+    forget();
   }
 }
 

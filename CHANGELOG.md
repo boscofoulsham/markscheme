@@ -9,6 +9,7 @@ For agents that say "done" when it isn't. v1 and v2 configs, commands and result
 - **The `claude-cli` judge no longer uses an API key unless you allow it.**
   - `ANTHROPIC_API_KEY`, gateways, and Bedrock, Vertex and Foundry settings used to reach the CLI and could bill by use.
   - If you relied on that, judged checks are now skipped with a message that names the variable. Set `allow_api_keys: true` in `~/.markscheme/config.yml` or `MARKSCHEME_ALLOW_API_KEYS=1` to go back.
+  - It no longer gets `GIT_*`, `NODE_OPTIONS` and the like, or `PATH` entries inside the project.
   - See [docs/judges.md](docs/judges.md#claude-cli).
 
 New in this version:

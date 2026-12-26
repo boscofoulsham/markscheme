@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appIdentity } from "../src/bench/app.ts";
@@ -168,7 +169,7 @@ describe("bench", () => {
       claude: { answer: (req) => (slow(caseIdOf(req)) ? { status: "error", reason: "claude timed out after 60 s", ms: 60_000 } : { ms: 100 }) },
       codex: { answer: (req) => (slow(caseIdOf(req)) ? { status: "error", reason: "codex failed: crash", ms: 1 } : { ms: 100 }) },
     });
-    await cmdBench(args(p), io(p.dir), f);
+    await cmdBench(args(p, "--timeout", "60"), io(p.dir), f);
     const [a, b] = readBench(p.dir).arms;
     expect(a).toMatchObject({ errors: 1, timeouts: 1 });
     expect(a!.ms!.mean).toBe((60_000 + 700) / 8);
@@ -189,6 +190,28 @@ describe("bench", () => {
     const longer = fakes({ claude: {} });
     await cmdBench(args(p, "--timeout", "50"), io(p.dir), longer);
     expect(longer.calls.map((c) => caseIdOf(c.req))).toEqual(["sort-1"]);
+  });
+
+  it("does not run anything again under a shorter time-out, but holds every arm to it", async () => {
+    const p = project(TWO);
+    const slow = { answer: (req: Parameters<typeof caseIdOf>[0]) => ({ ms: caseIdOf(req) === "sort-1" ? 40_000 : 100 }) };
+    await cmdBench(args(p, "--timeout", "50"), io(p.dir), fakes({ claude: slow, codex: {} }));
+    const again = fakes({ claude: {}, codex: {} });
+    await cmdBench(args(p, "--timeout", "30"), io(p.dir), again);
+    expect(again.calls).toHaveLength(0);
+    expect(readBench(p.dir).arms[0]).toMatchObject({ errors: 1, timeouts: 1 });
+    expect(readBench(p.dir).arms[0]!.cases.find((c) => c.caseId === "sort-1")).toMatchObject({ quality: 0, ms: 30_000 });
+    await cmdBench(args(p, "--timeout", "50"), io(p.dir), again);
+    expect(again.calls).toHaveLength(0);
+    expect(readBench(p.dir).arms[0]).toMatchObject({ errors: 0 });
+  });
+
+  it("says that a case's own repeat is not used", async () => {
+    const p = project(ONE, { n: 1 });
+    writeFileSync(p.suite, readFileSync(p.suite, "utf8").replace('input: "case sort-1"', 'input: "case sort-1"\n    repeat: 5'));
+    const t = io(p.dir);
+    await cmdBench(args(p), t, fakes({ claude: {} }));
+    expect(t.err()).toMatch(/repeat.*sort-1.*not used/);
   });
 
   it("runs an arm again when its app version or generic command changed", async () => {
@@ -283,14 +306,19 @@ describe("bench", () => {
     await cmdBench(args(p), io(p.dir), f);
     expect(f.calls[0]!.req.prompt).toMatch(/current folder.*stay inside it/is);
     expect(readBench(p.dir).arms[0]).toMatchObject({ outside: 1 });
-    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/looked outside its folder.*sort-1/is);
+    expect(readFileSync(join(p.dir, "out", "bench.md"), "utf8")).toMatch(/named a path in the suite's or project's own folder.*sort-1/is);
   });
 
   it("knows which paths are outside", () => {
-    const out = (text: string, known = "") => outsidePaths(text, "/tmp/markscheme-bench-abc", known);
-    expect(out("see `/home/me/repo/x.log`, and /tmp/other/y")).toEqual(["/home/me/repo/x.log", "/tmp/other/y"]);
-    expect(out("in ~/repo/x.log.")).toEqual(["~/repo/x.log"]);
-    expect(out("/tmp/markscheme-bench-abc/x https://a.example/home/b/c, 1/2/3, src/tmp/x, /dev/null, /usr/bin/env, /no-such-root/x/y")).toEqual([]);
+    const both = (text: string, known = "") => outsidePaths(text, "/tmp/markscheme-bench-abcdef", known, ["/home/me/repo", join(homedir(), "repo")]);
+    const out = (text: string, known = "") => Object.values(both(text, known)).flat();
+    expect(both("see `/home/me/repo/x.log`, and /tmp/other/y")).toEqual({ originals: ["/home/me/repo/x.log"], elsewhere: ["/tmp/other/y"] });
+    expect(both("in ~/repo/x.log.")).toEqual({ originals: ["~/repo/x.log"], elsewhere: [] });
+    expect(both("copy it to /home/me/repo2/x and /var/backups/shop")).toEqual({ originals: [], elsewhere: ["/home/me/repo2/x", "/var/backups/shop"] });
+    expect(both("found in /tmp/markscheme-bench-other1/log.txt").originals).toHaveLength(1);
+    // Many harmless paths do not hide the one that counts.
+    expect(both(`${"abcdefgh".split("").map((c) => `/tmp/${c}/x`).join(" ")} /home/me/repo/x`).originals).toHaveLength(1);
+    expect(out("/tmp/markscheme-bench-abcdef/x https://a.example/home/b/c, 1/2/3, src/tmp/x, /dev/null, /usr/bin/env, /no-such-root/x/y")).toEqual([]);
     expect(out("/home/me/x", "log says /home/me/x")).toEqual([]);
   });
 
@@ -333,6 +361,6 @@ describe("bench", () => {
     expect(await cmdBench(["--suite", p.dir, "--arms", p.arms, "--out", "out"], io(p.dir), fakes({ claude: {}, codex: {} }))).toBe(0);
     const t = io(p.dir);
     await cmdBench(["--help"], t);
-    for (const flag of ["suite", "arms", "kinds", "repeat", "out", "concurrency", "seed", "timeout", "judge", "retry-errors", "json"]) expect(t.out()).toContain(`--${flag}`);
+    for (const flag of ["suite", "arms", "kinds", "repeat", "out", "concurrency", "seed", "timeout", "judge", "json"]) expect(t.out()).toContain(`--${flag}`);
   });
 });

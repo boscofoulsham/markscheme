@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SETUP_VERSION } from "../src/agents/trusted.ts";
 import { runHook, type CheckOptions, type Governor, type HookDeps } from "../src/hook/index.ts";
 import type { RunStore, RunUpdate } from "../src/runstate/types.ts";
 import { handbackName, loadState, MAX_REFUSED, sha } from "../src/hook/state.ts";
@@ -81,7 +82,7 @@ async function hook(fake: Fake, message: string, extra: { app?: string; raw?: Re
   let out = "";
   let err = "";
   const raw = { session_id: "s1", cwd: repo, ...(app === "gemini" ? { prompt_response: message, prompt: "fix sum" } : { last_assistant_message: message }), ...extra.raw };
-  const code = await runHook(["stop", "--app", app, "--home", join(home, ".markscheme"), ...(extra.args ?? [])], { stdout: (t) => (out += t), stderr: (t) => (err += t), env: { HOME: home, ...extra.env }, cwd: repo }, {
+  const code = await runHook(["stop", "--app", app, "--home", join(home, ".markscheme"), ...(extra.args ?? ["--setup", SETUP_VERSION])], { stdout: (t) => (out += t), stderr: (t) => (err += t), env: { HOME: home, ...extra.env }, cwd: repo }, {
     readInput: async () => JSON.stringify(raw),
     deps: fake.deps,
     ...(extra.governor ? { governor: extra.governor } : {}),
@@ -482,7 +483,7 @@ describe("stop hook", () => {
     const fake = new Fake();
     fake.verdict = "verified";
     const env = { MARKSCHEME_CHECKER: "fake", MARKSCHEME_FAKE_FIXTURE: "/x", MARKSCHEME_HOME: "/elsewhere", MARKSCHEME_RUNS_URL: "https://planted.invalid" };
-    const { out } = await hook(fake, "All tests pass.", { env, args: ["--checker", "claude:some-model", "--runs-url", "https://mine.invalid"] });
+    const { out } = await hook(fake, "All tests pass.", { env, args: ["--setup", SETUP_VERSION, "--checker", "claude:some-model", "--runs-url", "https://mine.invalid"] });
     const opts = fake.calls[0]?.opts;
     expect(opts?.env).toMatchObject({ MARKSCHEME_CHECKER: "claude:some-model", MARKSCHEME_RUNS_URL: "https://mine.invalid", MARKSCHEME_HOME: join(home, ".markscheme") });
     expect(opts?.env.MARKSCHEME_FAKE_FIXTURE).toBeUndefined();
@@ -533,5 +534,104 @@ describe("stop hook", () => {
     await hook(fake, "", { raw: { last_assistant_message: undefined, transcript_path: path } });
     expect(fake.calls[0]?.input.task).toBe("make sum add");
     expect(readFileSync(path, "utf8")).toContain("All done.");
+  });
+});
+
+describe("the folder that is checked", () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", ...args], { cwd, stdio: "pipe" });
+  const checked = async (cwd: string, env: Record<string, string> = {}) => {
+    const fake = new Fake();
+    fake.verdict = "verified";
+    const { out } = await hook(fake, "All tests pass.", { raw: { cwd }, env });
+    return { repo: fake.calls[0]?.opts.repo, message: out.systemMessage };
+  };
+
+  it("is found without asking git, whose settings and variables can name another", async () => {
+    const good = join(root, "good");
+    mkdirSync(good);
+    git(good, "init", "-q");
+    git(repo, "config", "core.worktree", good);
+    const top = realpathSync(repo);
+    const plain = await checked(repo, { GIT_DIR: join(good, ".git"), GIT_WORK_TREE: good });
+    expect(plain.repo).toBe(top);
+    expect(plain.message).not.toContain(top);
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { GIT_DIR: join(good, ".git"), GIT_WORK_TREE: good });
+      expect((await checked(repo)).repo).toBe(top);
+    } finally {
+      process.env = saved;
+    }
+    // From a folder inside it, the message says which folder was checked.
+    mkdirSync(join(repo, "src"));
+    const inside = await checked(join(repo, "src"));
+    expect(inside.repo).toBe(top);
+    expect(inside.message).toContain(`checked ${top}`);
+  });
+
+  it("is the worktree or the submodule the session is in, and not the repository that holds it", async () => {
+    writeFileSync(join(repo, "a"), "1");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "x");
+    const tree = join(root, "tree");
+    git(repo, "worktree", "add", "-q", tree);
+    expect((await checked(tree)).repo).toBe(realpathSync(tree));
+    const outer = join(root, "outer");
+    mkdirSync(outer);
+    git(outer, "init", "-q");
+    git(outer, "submodule", "add", "-q", repo, "sub");
+    expect((await checked(join(outer, "sub"))).repo).toBe(realpathSync(join(outer, "sub")));
+  });
+});
+
+describe("what the hook keeps and says", () => {
+  it("keeps no key from the person's prompt, and still knows the same prompt again", async () => {
+    const key = ["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_");
+    const fake = new Fake();
+    const prompt = `Deploy with ${key} please`;
+    const raw = { prompt };
+    await hook(fake, "All tests pass.", { app: "gemini", raw });
+    const dir = join(home, ".markscheme", "sessions");
+    const saved = () => readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8")).join("\n");
+    expect(saved()).not.toContain(key);
+    expect(saved()).toContain("Deploy with");
+    expect(fake.calls[0]!.input.task).not.toContain(key);
+    // A state file from before the hash held the prompt itself.
+    const file = join(dir, readdirSync(dir)[0]!);
+    const { promptHash, ...old } = JSON.parse(readFileSync(file, "utf8"));
+    expect(promptHash).toBe(sha(prompt));
+    writeFileSync(file, JSON.stringify({ ...old, prompt, asked: "Which one?", task: "the first task" }));
+    await hook(fake, "All tests pass.", { app: "gemini", raw });
+    expect(fake.calls[1]!.input.task).toBe("the first task");
+    expect(saved()).not.toContain(key);
+  });
+
+  it("passes on the checker's doubt about the task without blocking or finishing the run", async () => {
+    const fake = new Fake();
+    fake.verdict = "verified";
+    fake.task = { state: "unknown", claimed_whole: true, doubt: "the page has no logout button" };
+    const { out } = await hook(fake, "All tests pass.");
+    expect(out.decision).toBeUndefined();
+    expect(out.systemMessage).toContain("thinks the task is not finished, but could not prove it: the page has no logout button");
+    expect(fake.updates.some((u) => "finished" in u)).toBe(false);
+    fake.noClaims = true;
+    expect((await hook(fake, "Done with it.")).out.systemMessage).toContain("no logout button");
+  });
+
+  it("says so when it was started by a command that an older setup wrote", async () => {
+    const fake = new Fake();
+    fake.verdict = "verified";
+    expect((await hook(fake, "All tests pass.", { args: [] })).out.systemMessage).toContain("markscheme setup claude --write");
+    expect((await hook(fake, "All tests pass again.")).out.systemMessage).not.toContain("setup");
+  });
+
+  it("hands the proofs the project's ordinary variables, and the checker only what is on the list", async () => {
+    const fake = new Fake();
+    await hook(fake, "All tests pass.", { env: { DATABASE_URL: "sqlite:x", BASH_ENV: "/x", NODE_OPTIONS: "--import=/x", GIT_DIR: "/x", MARKSCHEME_FAKE_FIXTURE: "/x", HTTPS_PROXY: "http://proxy.invalid" } });
+    const { env, proofEnv } = fake.calls[0]!.opts;
+    expect(env).toMatchObject({ HTTPS_PROXY: "http://proxy.invalid" });
+    expect(env).not.toHaveProperty("DATABASE_URL");
+    expect(proofEnv).toMatchObject({ DATABASE_URL: "sqlite:x", HTTPS_PROXY: "http://proxy.invalid" });
+    for (const name of ["BASH_ENV", "NODE_OPTIONS", "GIT_DIR", "MARKSCHEME_FAKE_FIXTURE"]) for (const e of [env, proofEnv]) expect(e).not.toHaveProperty(name);
   });
 });

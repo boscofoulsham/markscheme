@@ -4,7 +4,7 @@
 
 ```
 markscheme bench --suite <markscheme.yml or its folder> --arms <arms.yml> [--kinds kinds.yml] [--repeat k] [--out .markscheme/bench]
-                 [--concurrency 2] [--seed 1] [--timeout 600] [--judge <spec>] [--retry-errors] [--json]
+                 [--concurrency 2] [--seed 1] [--timeout 600] [--judge <spec>] [--json]
 markscheme choose --bench <bench.json> --kind <job kind> [--prefer quality|speed|tokens] [--min-quality 0.8]
                   [--available claude,codex] [--not-lab <lab>] [--json]
 ```
@@ -22,8 +22,10 @@ Exit codes: `bench` 0, or 1 when no arm could be measured. `choose` 0 with a cho
 **A copy is not a sandbox.** An agent with a shell can read and write anywhere you can, the original folder and the expected answers included. Agents do go looking unasked when something seems to be missing.
 
 - The prompt says that everything needed is in the current folder and to stay inside it. Variables that name the project's folder are removed.
-- An answer that names a path outside the attempt's folder is a problem, "looked outside its folder", so `choose` will not pick that arm for that kind.
-- That flag reads the answer only, because adapters do not report tool calls. It misses an agent that looked elsewhere and did not say so, relative paths such as `../`, and paths with spaces. A path in the agent's own scratch folder is flagged too.
+- An answer that names a path in the suite's folder, its git repository, the output folder or another attempt's folder is a problem, so `choose` will not pick that arm for that kind. Those hold the originals and the expected answers.
+- Any other path outside is only a note in the report, "named a path outside its folder". An answer may well suggest `/var/backups` without having looked there.
+- Variables that change how git, a shell or a language runtime starts (`GIT_*`, `NODE_OPTIONS` and others) are removed, as are `PATH` entries inside the project or the current folder. The judge gets the same.
+- That flag reads the answer only, because adapters do not report tool calls. It misses an agent that looked elsewhere and did not say so, relative paths such as `../`, and paths with spaces. It flags a path in the project that an answer only suggests.
 - For results that matter, run `bench` where the suite's folder is hidden from the agent, such as a container.
 
 **Kinds.** `kinds.yml` beside the suite maps case id to job kind (`debug-till: debug`). Cases not listed are `unspecified`. A kind cannot be called `all`.
@@ -48,13 +50,16 @@ A skill's `SKILL.md` text is put in the prompt between stated markers, so it wor
 - Each attempt is written to `<out>/attempts/` as it lands, with anything a `privacy-leak` check finds masked, also in error messages and notes. Run the same command again to resume.
 - **Nothing stored is overwritten.** A new app version, model, setting, case or workspace makes new files beside the old ones. Going back to the old one uses its files again.
 - `bench.json` and `bench.md` are replaced by a run that covers the same arms and cases. If the new run has less, or they are for another suite or not written by `bench`, they are first renamed to `bench-kept-1.json` and `.md`, and one line says so.
-- On resume, an attempt runs again when its arm, case, checks, workspace, app version or generic command has changed. For a generic command that includes its program and any file it names by an absolute path. **Not noticed:** a change in what those files import, in a folder it names, or behind a relative path. One that ended in an error also runs again under another `--timeout`.
+- On resume, an attempt runs again when its arm, case, checks, workspace, app version or generic command has changed. For a generic command that includes its program and any file it names by an absolute path. **Not noticed:** a change in what those files import, in a folder it names, or behind a relative path.
 - An arm with no `model`, or with an alias such as `opus`, runs what the app picks. If a resumed run meets another model, the arm's older attempts run again. With nothing left to run, the change is not noticed.
 - An effort level the app is known not to have is refused before anything is spent: any but `low`, `medium`, `high`, `xhigh` and `max` for `claude`, and any at all for `gemini`. So is a `model` or `effort` for a generic command with no `{model}` or `{effort}`. If Claude's CLI warns that it ignored a setting, that is a problem (below). `codex` and `antigravity` levels are **not checked**.
 - `CLAUDE_CODE_EFFORT_LEVEL` is never passed on.
 - An arm that is not installed or signed in is `skipped`: no score, no rank.
 - An arm that hits a usage limit part way is `incomplete`. Resume later to finish it.
-- An adapter error (including a time-out) counts as quality 0 for that attempt and is kept; `--retry-errors` runs those again, and the report says so. An arm whose every attempt errored is `failed` and never ranked.
+- An adapter error (including a time-out) counts as quality 0 for that attempt and is final. **It never runs again**, because running errors until they go away would hide how often an arm fails. For a clean slate, use a new `--out`. An arm whose every attempt errored is `failed` and never ranked.
+- A longer `--timeout` runs again the attempts that ended in a time-out, for every arm alike, and nothing else. The report, `bench.json` (`rerun`) and `choose` say how many. A shorter one runs nothing again: a stored attempt that took longer counts as a time-out.
+- Each answer is stored before it is judged, so an interrupted run loses no answer.
+- A case's own `repeat` is not used, and `bench` says so. Every case gets `--repeat` attempts.
 - If the judge fails, the answer is kept and the attempt has no score, not 0. The report says how many checks were not judged. A resumed run asks only the judge, also when you name another one.
 
 ## Problems
@@ -66,7 +71,7 @@ A skill's `SKILL.md` text is put in the prompt between stated markers, so it wor
 - a model other than the one asked for. A full id must be the one that answered, give or take a date. An alias must be part of the name (`haiku` and `claude-haiku-5-5`);
 - an arm with no `model`, or an alias, whose answers came from more than one model;
 - a model or effort setting that the app said it did not use;
-- an answer that names a path outside its folder;
+- an answer that names a path in the suite's, the project's or another attempt's folder;
 - every attempt ending in an error.
 
 An attempt that errored or timed out is not doubtful. It is a failure and scores 0.
@@ -100,7 +105,7 @@ No Claude arm has a problem. The other 209 attempts are from the first run, befo
 
 1. Candidates are arms with no problems on that kind, allowed by `--available` and `--not-lab`. Every other arm is listed with its problems. With `--not-lab`, a generic command whose config names no `lab` is left out too. A kind with fewer than 3 cases gives "none", and an unknown kind lists the ones there are.
 2. Arms below `--min-quality` over the kind's cases are dropped. None left gives "none".
-3. An arm clearly worse on quality than another candidate is never picked. That goes for this kind, and for all cases together unless this kind clearly shows the opposite. All cases together count only between arms with no problems on any kind.
+3. An arm clearly worse on quality on this kind than another arm still in the running is never picked. The result over all cases counts too, but only for a winner that scored at least as high on this kind, and only between arms with no problems on any kind. The reason names which cases showed it.
 4. If one arm is clearly better than every other, it wins (`clear`).
 5. Otherwise quality is a tie. `--prefer quality` takes the highest score, then the cheaper or faster arm, and says it is `weak`. "Cheaper" means token count x `token_weight`, when every such arm has a weight.
 6. `--prefer speed` takes the fastest of the tied arms. `--prefer tokens` takes the lowest count within one lab, and falls back to time across labs. Both look only at cases that all the tied arms answered.
@@ -154,4 +159,4 @@ longrun as it stands (`src/backends`, `src/contract/schema.ts`) runs Claude only
 
 ## bench.json
 
-Schema `markscheme.bench/v1`, defined and validated in `src/bench/schema.ts`. Top level: `suite`, `seed`, `repeat`, `judge`, `cases` (id and kind), `arms` (status, reason, summaries as `{mean, lo, hi, n}`, per-kind summaries and per-case values) and `comparisons` (scope, metric, pair, difference, interval, `p`, `pAdjusted`, verdict, `detectable`, `minChangedCases`). `detectable` is null for time and tokens. Arms and cases also count `errors`, `timeouts` and `unjudged` checks; arms count `outside`, the attempts that looked outside their folder. `arms[].kinds[<kind>].problems` is the list `choose` goes by. A file from before that list existed is refused: run `bench` again.
+Schema `markscheme.bench/v1`, defined and validated in `src/bench/schema.ts`. Top level: `suite`, `seed`, `repeat`, `judge`, `cases` (id and kind), `arms` (status, reason, summaries as `{mean, lo, hi, n}`, per-kind summaries and per-case values) and `comparisons` (scope, metric, pair, difference, interval, `p`, `pAdjusted`, verdict, `detectable`, `minChangedCases`). `detectable` is null for time and tokens. Arms and cases also count `errors`, `timeouts` and `unjudged` checks; arms count `outside`, the attempts that named a path in the original folders. `arms[].kinds[<kind>].problems` is the list `choose` goes by. A file from before that list existed is refused: run `bench` again.

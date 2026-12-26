@@ -7,6 +7,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { currentRepositories, findBinary } from "../agents/program.ts";
 
 /** After SIGTERM, how long a program gets to stop its own children. */
 export const TREE_GRACE_MS = 2000;
@@ -37,7 +38,9 @@ function linuxRows(): Row[] {
 }
 
 function psRows(): Row[] {
-  const text = execFileSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+  const ps = findBinary("ps", process.env, currentRepositories());
+  if (!ps) return [];
+  const text = execFileSync(ps, ["-A", "-o", "pid=,ppid=,pgid=,stat="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
   return text.split("\n").flatMap((line) => {
     const [pid, ppid, pgid, stat] = line.trim().split(/\s+/);
     return pid && ppid && pgid && !stat?.startsWith("Z") ? [{ pid: Number(pid), from: [Number(ppid), Number(pgid)], started: "" }] : [];

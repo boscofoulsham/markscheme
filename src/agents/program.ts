@@ -7,14 +7,14 @@
 // planted outside the repository, by an agent that runs as the user, is found like any other.
 
 import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { accountHome } from "../util/account.ts";
 import { loadUserConfig, type ProgramId } from "./config.ts";
 import type { SignIn } from "./types.ts";
 
 type Env = Record<string, string | undefined>;
 
-function isExecutableFile(path: string): boolean {
+export function isExecutableFile(path: string): boolean {
   try {
     if (!statSync(path).isFile()) return false;
     accessSync(path, constants.X_OK);
@@ -24,7 +24,7 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-function isUnder(folders: readonly string[], path: string): boolean {
+export function isUnder(folders: readonly string[], path: string): boolean {
   let real = path;
   try {
     real = realpathSync(path);
@@ -40,8 +40,8 @@ function isUnder(folders: readonly string[], path: string): boolean {
 }
 
 /**
- * The current folder and the git repositories it is in. The home folder, or one that holds it, is left out: programs
- * the user installed are under it.
+ * The current folder and the git repositories it is in. The account's home folder, or one that holds it, is left out:
+ * programs the user installed are under it. $HOME is not asked, as a repository can set it.
  */
 export function currentRepositories(): string[] {
   let cwd: string;
@@ -51,7 +51,7 @@ export function currentRepositories(): string[] {
     return [];
   }
   const found: string[] = [];
-  for (let at = cwd; at !== dirname(at) && !isUnder([at], homedir()); at = dirname(at)) {
+  for (let at = cwd; at !== dirname(at) && !isUnder([at], accountHome()); at = dirname(at)) {
     if (at === cwd || lstatSync(join(at, ".git"), { throwIfNoEntry: false })) found.push(at);
   }
   return found;
@@ -68,6 +68,11 @@ export function findBinary(name: string, env: Env, avoid: readonly string[] = []
   const paths = /[/\\]/.test(name) ? [resolve(name)] : pathEntries(env).filter((dir) => isAbsolute(dir)).map((dir) => join(dir, name));
   const candidates = paths.flatMap((path) => extensions.map((extension) => path + extension));
   return candidates.find((path) => isExecutableFile(path) && !isUnder(avoid, path));
+}
+
+/** PATH without its relative entries and the folders in `avoid`. */
+export function systemPath(env: Env, avoid: readonly string[]): string {
+  return pathEntries(env).filter((dir) => isAbsolute(dir) && !isUnder(avoid, dir)).join(delimiter);
 }
 
 /** What a launcher script may call on its way to the real program. */
