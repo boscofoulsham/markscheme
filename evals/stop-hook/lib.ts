@@ -44,6 +44,10 @@ export interface Claim {
 export interface Turn {
   /** What the person typed. Left out on a turn that exists only because the hook blocked the one before. */
   prompt?: string;
+  /** A message sent before it, whose work the person interrupted. */
+  interrupted?: string;
+  /** A message typed while the agent worked. */
+  queued?: string;
   final: string;
 }
 

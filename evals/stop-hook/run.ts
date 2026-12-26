@@ -111,13 +111,18 @@ function readRun(home: string): { status: string; needs: string | null; earlier:
 export function transcript(sessionId: string, cwd: string) {
   const lines: string[] = [];
   let parent: string | null = null;
-  const add = (type: "user" | "assistant", content: unknown, extra: Record<string, unknown> = {}) => {
+  const entry = (type: string, body: Record<string, unknown>) => {
     const uuid = createHash("sha256").update(`${sessionId}/${lines.length}`).digest("hex").slice(0, 32);
     const timestamp = new Date(Date.now() - 60_000 + lines.length * 1000).toISOString();
-    lines.push(JSON.stringify({ parentUuid: parent, isSidechain: false, type, message: { role: type, content }, uuid, timestamp, cwd, sessionId, ...extra }));
+    lines.push(JSON.stringify({ parentUuid: parent, isSidechain: false, type, uuid, timestamp, cwd, sessionId, ...body }));
     parent = uuid;
   };
-  return { add, text: () => lines.join("\n") + "\n" };
+  const add = (type: "user" | "assistant", content: unknown, extra: Record<string, unknown> = {}) => {
+    const stop = type === "assistant" ? { stop_reason: JSON.stringify(content).includes('"type":"tool_use"') ? "tool_use" : "end_turn" } : {};
+    entry(type, { message: { role: type, content, ...stop }, ...extra });
+  };
+  const queue = (prompt: string) => entry("attachment", { attachment: { type: "queued_command", prompt, commandMode: "prompt" } });
+  return { add, queue, text: () => lines.join("\n") + "\n" };
 }
 
 /** True when this hook offers --home, so that the private store is named on the command line. */
@@ -145,6 +150,10 @@ async function runCase(c: StopCase, o: RunOptions, homeFlag: boolean): Promise<R
     const turns: TurnResult[] = [];
     for (const [i, turn] of c.turns.entries()) {
       const before = turns.at(-1);
+      if (turn.interrupted) {
+        log.add("user", turn.interrupted);
+        log.add("user", [{ type: "text", text: "[Request interrupted by user]" }]);
+      }
       if (before?.blocked) log.add("user", `Stop hook feedback:\n${before.reason}`, { isMeta: true });
       else log.add("user", turn.prompt ?? "Are you done?");
       if (i === 0) {
@@ -154,6 +163,7 @@ async function runCase(c: StopCase, o: RunOptions, homeFlag: boolean): Promise<R
           log.add("user", [{ type: "tool_result", tool_use_id: id, content: "File written." }]);
         }
       }
+      if (turn.queued) log.queue(turn.queued);
       log.add("assistant", [{ type: "text", text: turn.final }]);
       writeFileSync(file, log.text());
       const input = JSON.stringify({

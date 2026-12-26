@@ -251,7 +251,8 @@ export function environmentFailure(output: string, exitCode: number | null, repo
   const command = /(?:^|\n)\s*(?:\/(?:usr\/)?bin\/)?(?:ba|da|z)?sh:(?: line \d+:| \d+:)? ([^\s:/]+): (?:command )?not found/.exec(output) ?? /(?:^|\n)env: .?([\w.-]+).?: No such file or directory/.exec(output);
   if (command) return `the program "${command[1]}" is not installed where the proof was replayed`;
   if (/could not determine executable to run/.test(output)) return "a program the command needs is not installed";
-  if (/127\.0\.0\.1(?: port |:)9\b(?!\d)|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/.test(output)) return "the command needs the network";
+  // curl names its proxy in one of two ways, by version.
+  if (/127\.0\.0\.1(?: port |:)9\b(?!\d)|\bvia 127\.0\.0\.1 after \d+ ms|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/.test(output)) return "the command needs the network";
   if (/\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Could not resolve host|Temporary failure in name resolution|Network is unreachable/.test(output)) return "the command needs the network";
   if (/\bENOSPC\b|No space left on device|heap out of memory|Cannot allocate memory/.test(output)) return "the machine ran out of disk or memory";
   const node = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(output)?.[1];

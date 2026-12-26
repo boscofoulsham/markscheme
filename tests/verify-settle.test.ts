@@ -48,8 +48,16 @@ describe("a check that stays inside", () => {
     expect(out).not.toContain("acme");
     // Failing for want of the web does not make a claim false.
     const web = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", "curl -sS http://acme.invalid/", "curl", 7)], repo, env });
-    expect(web.claims[0]).toMatchObject({ verdict: "unproven" });
+    expect(web.claims[0]!.verdict, web.claims[0]!.evidence).toBe("unproven");
     expect(web.claims[0]!.evidence).toContain("needs the network");
+  });
+
+  it.each([
+    "curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server",
+    "curl: (7) Failed to connect to acme.invalid port 80 via 127.0.0.1 after 0 ms: Could not connect to server",
+  ])("knows the dead proxy in the words of old and new versions of curl: %s", async (words) => {
+    const result = await settleFindings({ input: input(["w"]), findings: [finding(0, "refuted", `echo "${words}"; exit 7`, "curl", 7)], repo, env });
+    expect(result.claims[0]!.verdict, result.claims[0]!.evidence).toBe("unproven");
   });
 
   it("keeps what the checker says cannot be checked, and never lets it change a verdict", async () => {
