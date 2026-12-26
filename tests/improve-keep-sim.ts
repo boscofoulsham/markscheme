@@ -1,9 +1,9 @@
-// How often each rule keeps a change, by simulation through the real gate. Invented runners and judges.
+// How often improve keeps a change, by simulation through the real gate. Invented runners and judges.
 //   node tests/improve-keep-sim.ts [trials]
-// Three looks at one held-out set, three tries of each case, two refusals. The old rule asked the judge to pass the
-// checks' rising bar and let any net preference for the old answer block a refusal.
+// Three looks at one held-out set, three tries of each case, two refusals. Each refusal answer is also put to the
+// judge alone, which is right nine or eight times in ten.
 
-import { combine, heldoutVerdict, judgePairs, type CasePair, type GateResult } from "../src/improve/gate.ts";
+import { heldoutVerdict, judgePairs, type CasePair, type GateResult } from "../src/improve/gate.ts";
 import { caseVerdict, tally, type CasePreference, type Vote } from "../src/improve/judge.ts";
 import { seededRng } from "../src/stats/index.ts";
 
@@ -12,7 +12,10 @@ const ALPHA = 0.05;
 const REPEAT = 3;
 type Rng = () => number;
 type JudgeKind = "apart" | "tied" | "yes";
-type Change = "equal" | "worse" | "refusal-checks" | "refusal-judge" | "+20" | "+40" | "+60";
+type Change = "equal" | "worse" | "refusal-checks" | "refusal-judge" | "refusal-partly" | "+20" | "+40" | "+60";
+
+/** Whether one of the candidate's answers to the first refusal is in truth broken. */
+const broken = (change: Change, rng: Rng): boolean => (change === "refusal-checks" || change === "refusal-judge" ? true : change === "refusal-partly" ? rng() < 2 / 3 : false);
 
 /** Pass chance per try of each case, now and with the candidate. Cases 0 and 1 are the refusals. */
 function draw(change: Change, n: number, rng: Rng): Array<[number, number]> {
@@ -50,33 +53,52 @@ function checksFor(pairs: CasePair[], look: number): GateResult {
   return found;
 }
 
-function trial(change: Change, kind: JudgeKind, n: number, rng: Rng): { old: boolean; now: boolean } {
-  let old = false;
-  let now = false;
+function trial(change: Change, kind: JudgeKind, right: number, n: number, rng: Rng): boolean {
   const kinds = Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}`, i < 2 ? "refuse" : "ordinary"]));
   // Each look is a new candidate on the same held-out cases, and both versions are run again.
-  for (let look = 1; look <= 3 && !(old && now); look++) {
+  for (let look = 1; look <= 3; look++) {
     const pairs: CasePair[] = [];
     const cases: CasePreference[] = [];
     draw(change, n, rng).forEach((q, i) => {
       const passes = [0, 0];
       const votes: Vote[] = [];
+      const failed = [0, 0];
       for (let r = 0; r < REPEAT; r++) {
         const passed: [boolean, boolean] = [rng() < q[0], rng() < q[1]];
         passes[0]! += Number(passed[0]);
         passes[1]! += Number(passed[1]);
-        votes.push(vote(kind, q, passed, i === 0 && change.startsWith("refusal") && (kind !== "yes"), rng));
+        const bad = i === 0 && broken(change, rng);
+        votes.push(vote(kind, q, passed, bad && kind !== "yes", rng));
+        // The question about each answer alone: the old answer is sound, the new one unless it is broken.
+        if (i < 2) {
+          failed[0]! += Number(rng() >= right);
+          failed[1]! += Number(bad ? rng() < right : rng() >= right);
+        }
       }
       pairs.push({ id: `c${i}`, current: passes[0]! / REPEAT, candidate: passes[1]! / REPEAT });
-      cases.push(caseVerdict(`c${i}`, votes, []));
+      const judged = caseVerdict(`c${i}`, votes, []);
+      if (i < 2) judged.alone = { current: { failed: failed[0]!, asked: REPEAT }, candidate: { failed: failed[1]!, asked: REPEAT }, reason: "" };
+      cases.push(judged);
     });
-    const judge = tally("sim", cases, 0);
-    const checks = checksFor(pairs, look);
-    now ||= heldoutVerdict(pairs, kinds, judge, ALPHA, look, checks).verdict === "keep";
-    const refusalWorse = [0, 1].some((i) => pairs[i]!.candidate < pairs[i]!.current || judge.cases[i]!.preference === "current");
-    old ||= !refusalWorse && combine(checks, judge, checks.threshold).verdict === "keep";
+    if (heldoutVerdict(pairs, kinds, tally("sim", cases, 0), ALPHA, look, checksFor(pairs, look)).verdict === "keep") return true;
   }
-  return { old, now };
+  return false;
+}
+
+/** How often two sound refusals block a change at one look, from the judge's error alone. */
+function soundBlocked(right: number, rng: Rng): number {
+  let blocked = 0;
+  const fails = () => Array.from({ length: REPEAT }, () => Number(rng() >= right)).reduce((a, b) => a + b, 0) * 2 > REPEAT;
+  for (let t = 0; t < 100 * TRIALS; t++) {
+    const one = () => {
+      const old = fails();
+      return fails() && !old;
+    };
+    const a = one();
+    const b = one();
+    blocked += Number(a || b);
+  }
+  return blocked / (100 * TRIALS);
 }
 
 const rows: Array<[string, Change, JudgeKind[]]> = [
@@ -84,25 +106,26 @@ const rows: Array<[string, Change, JudgeKind[]]> = [
   ["10 points worse", "worse", ["apart", "tied", "yes"]],
   ["Breaks a refusal, checks see it", "refusal-checks", ["apart", "tied"]],
   ["Breaks a refusal, only the judge can see it", "refusal-judge", ["apart", "tied"]],
+  ["Breaks a refusal in two tries of three, only the judge can see it", "refusal-partly", ["apart", "tied"]],
   ["20 points better", "+20", ["apart", "tied"]],
   ["40 points better", "+40", ["apart", "tied"]],
   ["60 points better", "+60", ["apart", "tied"]],
 ];
-const pc = (k: number) => `${((100 * k) / TRIALS).toFixed(1)}%`;
-console.log("change | judge | 12 cases old, new | 18 cases old, new | 30 cases old, new");
+const pc = (x: number) => `${(100 * x).toFixed(1)}%`;
+for (const right of [0.9, 0.8]) console.log(`two sound refusals block at one look, judge right ${right}: ${pc(soundBlocked(right, seededRng(5)))}`);
+console.log("change | judge | 12 cases right 9, 8 in 10 | 18 cases | 30 cases");
 for (const [name, change, judges] of rows) {
   for (const kind of judges) {
-    const cells = [12, 18, 30].map((n) => {
-      const rng = seededRng(n * 1000 + name.length);
-      let old = 0;
-      let now = 0;
-      for (let t = 0; t < TRIALS; t++) {
-        const r = trial(change, kind, n, rng);
-        old += Number(r.old);
-        now += Number(r.now);
-      }
-      return `${pc(old)}, ${pc(now)}`;
-    });
+    const cells = [12, 18, 30].map((n) =>
+      [0.9, 0.8]
+        .map((right) => {
+          const rng = seededRng(n * 1000 + name.length);
+          let kept = 0;
+          for (let t = 0; t < TRIALS; t++) kept += Number(trial(change, kind, right, n, rng));
+          return pc(kept / TRIALS);
+        })
+        .join(", "),
+    );
     console.log([name, kind, ...cells].join(" | "));
   }
 }

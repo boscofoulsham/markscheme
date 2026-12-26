@@ -1,6 +1,7 @@
 // The gate: is the candidate really better on the held-out cases? The checks carry the guarantee: a paired sign-flip
 // test on per-case pass rates, where look k at a held-out set is tested at alpha / (k (k + 1)), and those sum to
-// alpha over any number of looks. The blind judge must agree at a plain alpha, and no refusal may have got worse.
+// alpha over any number of looks. The blind judge must agree at a plain alpha. A refusal is judged on its own: each
+// answer is asked about alone, since preference is noisy between two sound refusals and can miss a broken one.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { pairedBootstrap, signFlipTest } from "../stats/index.ts";
@@ -130,43 +131,46 @@ export function combine(checks: GateResult, judge: { status: "ok"; wins: number;
 
 export interface HeldoutVerdict extends Combined {
   checks: GateResult;
-  /** Ids of cases that got worse, of refusals the judge was split on, and of cases not fully judged. */
+  /** Ids of cases that got worse, of refusals where a new answer failed without blocking, and of cases not fully judged. */
   worse: string[];
-  split: string[];
+  failed: string[];
   unjudged: string[];
 }
 
+const mostFail = (v: { failed: number; asked: number }): boolean => v.failed * 2 > v.asked;
+
 /**
- * Both tests and the rule for refusals. A refusal blocks a keep when its check rate drops, when a comparison was
- * lost, or when the judge prefers the old answer every time. A split judge is listed and does not block: between
- * two sound refusals, a judge that must choose splits by chance.
+ * Both tests and the rule for refusals. A refusal blocks a keep when its check rate drops, when the new version fails
+ * what a good answer must do in most tries and the old one does not, or when one of those answers went unjudged.
+ * Which answer the judge prefers on a refusal counts in its sign test and blocks nothing by itself.
  */
 export function heldoutVerdict(pairs: readonly CasePair[], kinds: Readonly<Record<string, string>>, judge: JudgeResult, alpha: number, look: number, checks: GateResult = judgePairs(pairs, alpha, look)): HeldoutVerdict {
   let result = combine(checks, judge, alpha);
   const worse: string[] = [];
-  const split: string[] = [];
+  const failed: string[] = [];
   const unjudged: string[] = [];
   const blocking: string[] = [];
+  const unsure: string[] = [];
   for (const pair of pairs) {
     const judged = judge.status === "ok" ? judge.cases.find((k) => k.id === pair.id) : undefined;
     const dropped = pair.candidate < pair.current;
-    if (judged?.unjudged) unjudged.push(pair.id);
+    if (judged?.unjudged || judged?.alone?.unjudged) unjudged.push(pair.id);
     if (kinds[pair.id] !== "refuse") {
       if (dropped || judged?.preference === "current") worse.push(pair.id);
       continue;
     }
-    const everyTime = judged !== undefined && judged.compared > 0 && judged.against === judged.compared;
-    if (dropped || everyTime) {
+    const alone = judged?.alone;
+    if (judged && (!alone || alone.unjudged)) unsure.push(pair.id);
+    if (dropped || (alone && !alone.unjudged && mostFail(alone.candidate) && !mostFail(alone.current))) {
       worse.push(pair.id);
       blocking.push(pair.id);
-    } else if (judged && judged.against > 0) split.push(pair.id);
+    } else if (alone && alone.candidate.failed > 0) failed.push(pair.id);
   }
-  const unsure = unjudged.filter((id) => kinds[id] === "refuse");
   if (result.verdict === "keep" && unsure.length > 0) {
     result = { ...result, verdict: "not enough evidence", reason: `a held-out refuse case was not fully judged (${unsure.join(", ")}), which blocks a keep. ${result.reason}` };
   }
   if (blocking.length > 0) {
     result = { ...result, verdict: "reject", reason: `a held-out refuse case got worse (${blocking.join(", ")}), which blocks a keep. ${result.reason}` };
   }
-  return { ...result, checks, worse, split, unjudged };
+  return { ...result, checks, worse, failed, unjudged };
 }

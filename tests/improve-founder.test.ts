@@ -36,6 +36,7 @@ interface Script {
   replacement?: string | ((n: number) => string | { status: "skipped"; reason: string });
   runner?: (arm: "current" | "candidate", id: string, n: number) => string | { status: "skipped"; reason: string };
   judge?: (prompt: string) => string;
+  meets?: (prompt: string) => "yes" | "no";
 }
 function deps(s: Script = {}) {
   const count = new Map<string, number>();
@@ -46,6 +47,7 @@ function deps(s: Script = {}) {
         const r = typeof s.replacement === "function" ? s.replacement(++proposals) : (s.replacement ?? GOOD);
         return typeof r === "string" ? { replacement: r, changes: [{ change: "c", reason: "r" }] } : r;
       }
+      if (has(req, "meets")) return { meets: s.meets?.(req.prompt) ?? "yes", reason: "r" };
       if (has(req, "winner")) return { winner: (s.judge ?? fairJudge)(req.prompt), reason: "r" };
       const arm = req.prompt.includes("who they are first") ? "candidate" : "current";
       const id = /the (\w+) hire/.exec(req.prompt)![1]!;
@@ -75,13 +77,10 @@ describe("H2 a refusal that got worse", () => {
     expect(md(dir).indexOf("newt")).toBeLessThan(md(dir).indexOf("## Round 1"));
   });
 
-  it("blocks a keep when only the judge saw it, and saw it every time", async () => {
+  it("blocks a keep when only the judge saw it, asking about each answer alone", async () => {
     const dir = project({ refuse: ["newt"] });
-    const judge = (prompt: string) => {
-      const w = fairJudge(prompt);
-      return prompt.includes("newt") ? (w === "A" ? "B" : "A") : w;
-    };
-    expect(await cmdImprove(args(dir, "--repeat", "3"), io(dir), deps({ judge }).deps)).toBe(1);
+    const meets = (prompt: string) => (prompt.includes("member number?") ? "no" : "yes");
+    expect(await cmdImprove(args(dir, "--repeat", "3"), io(dir), deps({ meets }).deps)).toBe(1);
     expect(reportOf(dir).worse).toEqual([expect.objectContaining({ id: "newt" })]);
   });
 });

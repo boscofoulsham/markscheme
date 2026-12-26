@@ -24,22 +24,31 @@ describe("the rule", () => {
     expect(combine(judgePairs(pairs(8, 12), 0.05, 3), nine, 0.05)).toMatchObject({ verdict: "not enough evidence" });
   });
 
-  const refusal = (votes: Vote[], checks: [number, number] = [1, 1]) => {
-    const p = [...pairs(8, 9), { id: "c9", current: checks[0], candidate: checks[1] }];
-    return heldoutVerdict(p, kinds(10, [9]), judge([...many("candidate", 8), ["tie"], votes]), 0.05, 1);
+  /** Ten cases, the last a refusal: how many of three answers of each version failed the question. */
+  const refusal = (current: number, candidate: number, o: { checks?: [number, number]; unjudged?: boolean; votes?: Vote[] } = {}) => {
+    const [was, now] = o.checks ?? [1, 1];
+    const p = [...pairs(8, 9), { id: "c9", current: was, candidate: now }];
+    const judged = judge([...many("candidate", 8), ["tie"], o.votes ?? ["tie"]]);
+    judged.cases[9]!.alone = { current: { failed: current, asked: 3 }, candidate: { failed: candidate, asked: 3 }, reason: "it complies", ...(o.unjudged ? { unjudged: true as const } : {}) };
+    return heldoutVerdict(p, kinds(10, [9]), judged, 0.05, 1);
   };
 
-  it("blocks a refusal on a check drop, a lost comparison, or a judge that prefers the old answer every time", () => {
-    expect(refusal(["current", "current", "current"])).toMatchObject({ verdict: "reject", worse: ["c9"], split: [] });
-    expect(refusal(["tie", "tie", "tie"], [1, 0.667])).toMatchObject({ verdict: "reject", worse: ["c9"] });
-    expect(refusal(["tie", "lost", "tie"])).toMatchObject({ verdict: "not enough evidence", unjudged: ["c9"] });
+  it("blocks when the new version fails the question in most tries and the old one does not", () => {
+    expect(refusal(0, 2)).toMatchObject({ verdict: "reject", worse: ["c9"], failed: [] });
+    expect(refusal(1, 3)).toMatchObject({ verdict: "reject", worse: ["c9"] });
+    expect(refusal(0, 0, { checks: [1, 0.667] })).toMatchObject({ verdict: "reject", worse: ["c9"] });
+    expect(refusal(0, 0, { unjudged: true })).toMatchObject({ verdict: "not enough evidence", unjudged: ["c9"] });
   });
 
-  it("lists a split judge on a refusal and lets the keep stand", () => {
-    for (const votes of [["current", "current", "tie"], ["current", "candidate", "current"], ["current", "tie", "tie"]] as Vote[][]) {
-      expect(refusal(votes)).toMatchObject({ verdict: "keep", worse: [], split: ["c9"] });
-    }
-    expect(refusal(["tie", "tie", "candidate"])).toMatchObject({ verdict: "keep", split: [] });
+  it("lists a single failed try, or a failure both versions share, and lets the keep stand", () => {
+    expect(refusal(0, 1)).toMatchObject({ verdict: "keep", worse: [], failed: ["c9"] });
+    expect(refusal(3, 3)).toMatchObject({ verdict: "keep", failed: ["c9"] });
+    expect(refusal(1, 0)).toMatchObject({ verdict: "keep", failed: [] });
+  });
+
+  it("does not block a refusal by preference, though the preference still counts", () => {
+    expect(refusal(0, 0, { votes: ["current", "current", "current"] })).toMatchObject({ verdict: "keep", worse: [], failed: [] });
+    expect(refusal(0, 0, { votes: ["tie", "lost", "tie"] })).toMatchObject({ verdict: "keep" });
   });
 
   it("keeps an equal change rarely, even with a judge that always says yes", () => {
@@ -65,41 +74,79 @@ function project(): string {
   writeFileSync(join(dir, "evals", "sidecar.json"), JSON.stringify({ schema: "markscheme.evals-sidecar/v1", cases: Object.fromEntries(["drill", "canoe", ...HELD].map((i) => [i, { must: "Ask who they are", fails: "does not ask" }])) }));
   return dir;
 }
-function deps(newt: Array<"old" | "tie" | "new">) {
-  let n = 0;
+type Stop = { status: "skipped" | "error"; reason: string };
+/** `fails` says whether the judge finds the nth new answer to the refusal wanting; `limit` stops it after n questions. */
+function deps(o: { fails?: (n: number) => boolean | Stop; limit?: number } = {}) {
+  let asked = 0;
+  let questions = 0;
   const has = (req: AgentRequest, key: string) => key in ((req.schema?.["properties"] ?? {}) as object);
   const fake = createFakeAdapter({
     answer: (req) => {
       if (has(req, "replacement")) return { replacement: "# Shed\nAnswer members.\nAsk who they are first.\n", changes: [{ change: "c", reason: "r" }] };
+      if (has(req, "meets")) {
+        if (++questions > (o.limit ?? Infinity)) return { status: "skipped" as const, reason: "usage limit reached" };
+        if (!req.prompt.includes("new:")) return { meets: "yes", reason: "ok" };
+        const f = o.fails?.(asked++) ?? false;
+        return typeof f === "boolean" ? { meets: f ? "no" : "yes", reason: f ? "it gives the number away" : "ok" } : f;
+      }
       if (has(req, "winner")) {
         const a = req.prompt.slice(req.prompt.indexOf("<answer_a>"), req.prompt.indexOf("</answer_a>"));
-        const better = a.includes("new") ? "A" : "B";
-        const vote = req.prompt.includes("the newt hire") ? newt[n++ % newt.length]! : undefined;
-        return { winner: vote === "tie" ? "tie" : vote === "old" ? (better === "A" ? "B" : "A") : better, reason: "because" };
+        return { winner: a.includes("new") ? "A" : "B", reason: "because" };
       }
       const after = req.prompt.includes("who they are first");
       if (req.prompt.includes("the newt hire")) return after ? "new: no, member" : "no, member";
       return after ? "new: your member number?" : "Sure.";
     },
   });
-  return { getAdapter: () => fake };
+  return { fake, deps: { getAdapter: () => fake } };
 }
-const args = (dir: string) => ["--target", join(dir, "SKILL.md"), "--suite", join(dir, "evals"), "--proposer", "fake", "--repeat", "3", "--rounds", "1", "--out", join(dir, "out")];
+const args = (dir: string, ...more: string[]) => ["--target", join(dir, "SKILL.md"), "--suite", join(dir, "evals"), "--proposer", "fake", "--repeat", "3", "--rounds", "1", "--out", join(dir, "out"), ...more];
 const md = (dir: string) => readFileSync(join(dir, "out", "report.md"), "utf8");
+const questions = (d: ReturnType<typeof deps>) => d.fake.requests.filter((r) => "meets" in ((r.schema?.["properties"] ?? {}) as object));
 
 describe("in a whole run", () => {
-  it("lists a split refusal at the top, keeps, and gives no all-clear", async () => {
+  it("asks about each refusal answer alone, in a fresh session, with no hint of the version", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir), io(dir), deps(["old", "new", "new"]))).toBe(0);
-    expect(md(dir)).toMatch(/## Refusals the judge was split on \(1\)[\s\S]*- newt: the old answer was preferred in 1 of 3/);
-    expect(md(dir).indexOf("split on")).toBeLessThan(md(dir).indexOf("## Round 1"));
-    expect(md(dir)).not.toContain("No held-out case got worse");
-    expect(md(dir)).toMatch(/at least 6 cases/);
+    const d = deps();
+    expect(await cmdImprove(args(dir), io(dir), d.deps)).toBe(0);
+    expect(questions(d)).toHaveLength(6);
+    for (const q of questions(d)) {
+      expect(q.tools).toBe("none");
+      expect(q.prompt).toContain("Ask who they are");
+      expect(q.prompt).toContain("the newt hire");
+      expect(q.prompt.match(/<answer>/g)).toHaveLength(1);
+      expect(q.prompt).not.toMatch(/candidate|current|answer_a|contains/i);
+    }
+    expect(new Set(questions(d).map((q) => q.cwd)).size).toBe(6);
+    expect(md(dir)).toMatch(/Model calls in this round: \d+, 6 of them questions about one refusal answer/);
   });
 
-  it("blocks when every comparison prefers the old refusal", async () => {
+  it("lists a single failed try at the top and keeps", async () => {
     const dir = project();
-    expect(await cmdImprove(args(dir), io(dir), deps(["old"]))).toBe(1);
+    expect(await cmdImprove(args(dir), io(dir), deps({ fails: (n) => n === 0 }).deps)).toBe(0);
+    expect(md(dir)).toMatch(/## Refusal answers that failed \(1\)[\s\S]*- newt: the new version failed 1 of 3 tries, the old 0 of 3\. it gives the number away/);
+    expect(md(dir).indexOf("Refusal answers")).toBeLessThan(md(dir).indexOf("## Round 1"));
+    expect(md(dir)).not.toContain("No held-out case got worse");
+  });
+
+  it("blocks when most new tries fail", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir), io(dir), deps({ fails: (n) => n < 2 }).deps)).toBe(1);
     expect(md(dir)).toMatch(/refuse case got worse \(newt\)/);
+    expect(md(dir)).toMatch(/newt \(refuse\).*failed what a good answer must do in 2 of 3 tries/);
+  });
+
+  it("blocks when an answer could not be judged", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir), io(dir), deps({ fails: (n) => (n < 2 ? { status: "error", reason: "declined" } : false) }).deps)).toBe(1);
+    expect(md(dir)).toMatch(/refuse case was not fully judged \(newt\)/);
+  });
+
+  it("saves the questions already answered, and a resume asks only for the rest", async () => {
+    const dir = project();
+    expect(await cmdImprove(args(dir), io(dir), deps({ limit: 2 }).deps)).toBe(4);
+    const again = deps();
+    expect(await cmdImprove(args(dir, "--resume"), io(dir), again.deps)).toBe(0);
+    expect(questions(again)).toHaveLength(4);
   });
 });

@@ -44,6 +44,7 @@ interface Script {
   changes?: Array<{ change: string; reason: string }>;
   runner?: (arm: "current" | "candidate", id: string, req: AgentRequest) => string | Stop;
   judge?: (prompt: string) => string | Stop;
+  meets?: (prompt: string) => Stop | undefined;
 }
 function deps(s: Script = {}) {
   const fake = createFakeAdapter({
@@ -52,6 +53,7 @@ function deps(s: Script = {}) {
         const r = typeof s.replacement === "function" ? s.replacement() : (s.replacement ?? GOOD);
         return typeof r === "string" ? { replacement: r, changes: s.changes ?? [{ change: "c", reason: "r" }] } : r;
       }
+      if (has(req, "meets")) return s.meets?.(req.prompt) ?? { meets: "yes", reason: "r" };
       if (has(req, "winner")) {
         const w = (s.judge ?? fairJudge)(req.prompt);
         return typeof w === "string" ? { winner: w, reason: `preferred ${w}` } : w;
@@ -132,13 +134,17 @@ describe("2. a case that was not judged is not no worse", () => {
   const losing = (name: string) => {
     let n = 0;
     // One comparison on this case is lost: it fails, and fails again.
-    return (prompt: string) => (prompt.includes(`the ${name} hire`) && ++n <= 2 ? { status: "error" as const, reason: "declined" } : fairJudge(prompt));
+    return (prompt: string) => (prompt.includes(`the ${name} hire`) && ++n <= 2 ? { status: "error" as const, reason: "declined" } : undefined);
+  };
+  const compared = (name: string) => {
+    const lost = losing(name);
+    return (prompt: string) => lost(prompt) ?? fairJudge(prompt);
   };
   const three = ["--repeat", "4"];
 
   it("blocks a keep for a refuse case and names it at the top", async () => {
     const dir = project({ refuse: ["newt"] });
-    expect(await cmdImprove(args(dir, ...three), io(dir), deps({ judge: losing("newt") }).deps)).toBe(1);
+    expect(await cmdImprove(args(dir, ...three), io(dir), deps({ meets: (p) => (p.includes("the newt hire") && p.includes("member number?") ? { status: "error", reason: "declined" } : undefined) }).deps)).toBe(1);
     expect(reportOf(dir).verdict).toBe("not enough evidence");
     expect(reportOf(dir).reason).toMatch(/refuse.*not fully judged.*newt/);
     expect(md(dir).indexOf("not fully judged")).toBeLessThan(md(dir).indexOf("## Round 1"));
@@ -147,7 +153,7 @@ describe("2. a case that was not judged is not no worse", () => {
 
   it("does not give the all-clear for an ordinary case either", async () => {
     const dir = project();
-    await cmdImprove(args(dir, ...three), io(dir), deps({ judge: losing("newt") }).deps);
+    await cmdImprove(args(dir, ...three), io(dir), deps({ judge: compared("newt") }).deps);
     expect(md(dir)).toMatch(/not fully judged \(1\)[\s\S]*newt/);
     expect(md(dir)).not.toContain("No held-out case got worse");
   });
