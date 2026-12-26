@@ -20,6 +20,7 @@ import { onInterrupt } from "../util/interrupt.ts";
 import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
 import { changesStart, isSearchPath } from "../util/start-variables.ts";
+import { connectionTrouble } from "./connection.ts";
 import { partsInside } from "./environment.ts";
 import { parse, segments, shellScript, type Parsed, type Script, type Segment } from "./shell.ts";
 import type { Proof, ReplayedProof } from "./types.ts";
@@ -245,16 +246,28 @@ function declaredInPython(repo: string, name: string): boolean {
   return files.some((f) => word.test(textOf(join(repo, f))));
 }
 
+// curl names its proxy in one of two ways, by version.
+const DEAD_PROXY = /127\.0\.0\.1(?: port |:)9\b(?!\d)|\bvia 127\.0\.0\.1 after \d+ ms|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/;
+const NO_NETWORK = /\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|\bconnect E(?:PERM|ACCES)\b|UnknownHostException|Could not resolve host|Temporary failure in name resolution|Name or service not known|nodename nor servname|\bno such host\b|Network is unreachable|No route to host|\blookup \S+ on \S+:53: /i;
+/** curl -s says nothing of a name it cannot find (6) or a connection it cannot make (7). */
+const saysNothing = (ran: CommandOutcome): boolean => (ran.exitCode === 6 || ran.exitCode === 7) && ran.output.trim() === "";
+
+/** What a failing command says about a connection it could not make. That a client says so can be the claim itself, so it never stands in the way of a proof. */
+function noConnection(proof: Proof, ran: CommandOutcome, supports: "verified" | "refuted"): string | undefined {
+  const network = DEAD_PROXY.test(ran.output) || NO_NETWORK.test(ran.output) || (saysNothing(ran) && !/localhost|127\.0\.0\.1/.test(proof.command));
+  if (supports === "verified") return network ? "the command needs the network" : undefined;
+  if (!saysNothing(ran) && !connectionTrouble(ran.output, proof.command)) return undefined;
+  return network ? "the command needs the network" : "its output shows trouble with a connection, which says nothing about the claim: a check has a network of its own, so the command must start each service itself, or show another fault alone";
+}
+
 /** What the replay lacked, when the output says it failed for that reason. */
-export function environmentFailure(output: string, exitCode: number | null, repo: string): string | undefined {
+function environmentFailure(output: string, exitCode: number | null, repo: string): string | undefined {
   if (exitCode === null || exitCode === 137) return "the command was killed";
   const command = /(?:^|\n)\s*(?:\/(?:usr\/)?bin\/)?(?:ba|da|z)?sh:(?: line \d+:| \d+:)? ([^\s:/]+): (?:command )?not found/.exec(output) ?? /(?:^|\n)env: .?([\w.-]+).?: No such file or directory/.exec(output);
   if (command) return `the program "${command[1]}" is not installed where the proof was replayed`;
   if (/could not determine executable to run/.test(output)) return "a program the command needs is not installed";
-  // curl names its proxy in one of two ways, by version.
-  if (/127\.0\.0\.1(?: port |:)9\b(?!\d)|\bvia 127\.0\.0\.1 after \d+ ms|proxyconnect tcp|Cannot connect to proxy|Tunnel connection failed/.test(output)) return "the command needs the network";
-  if (/\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|\bconnect E(?:PERM|ACCES)\b|UnknownHostException|Could not resolve host|Temporary failure in name resolution|Name or service not known|nodename nor servname|\bno such host\b|Network is unreachable|No route to host|\blookup \S+ on \S+:53: /i.test(output)) return "the command needs the network";
   if (/container name \S+ is already in use|port is already allocated/.test(output)) return "a container of that name or on that port was already there";
+  if (/Timeout waiting to lock [\s\S]{0,300}in use by another Gradle instance/.test(output)) return "another Gradle was using the same cache";
   if (/sandbox_apply: Operation not permitted/.test(output)) return "the command makes a sandbox of its own, which cannot be done inside markscheme's";
   if (/\bENOSPC\b|No space left on device|heap out of memory|Cannot allocate memory/.test(output)) return "the machine ran out of disk or memory";
   const node = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(output)?.[1];
@@ -268,24 +281,6 @@ export function environmentFailure(output: string, exitCode: number | null, repo
   return undefined;
 }
 
-/** Ports where a service of the machine is expected, and not a server that a test starts. */
-const SERVICE_PORTS = new Set([1433, 1521, 2181, 2375, 2379, 3306, 4222, 4566, 5432, 5433, 5672, 5984, 6379, 6380, 7687, 8086, 8123, 8529, 9042, 9092, 9200, 11211, 15672, 26257, 27017]);
-const STARTS_SERVICE = /\b(?:pg_ctl|pg_ctlcluster|initdb|redis-server|valkey-server|mysqld\w*|mariadbd\w*|mongod|memcached|rabbitmq-server|nats-server|minio|service \S+ start)\b/;
-
-/** The port of a service that was not there, and that nothing in the command was to start. It then says nothing about the claim. */
-function missingService(output: string, command: string): number | undefined {
-  for (const line of output.split("\n")) {
-    if (line.length > 2000 || !/refused|couldn't connect|can't connect/i.test(line)) continue;
-    for (const m of line.matchAll(/(?::|\bport[ =]|\.PGSQL\.)(\d{2,5})\b/g)) {
-      const port = Number(m[1]);
-      // Above are the ports that a system gives out: a test's own server had one of those.
-      if (port >= 32_768) continue;
-      if (SERVICE_PORTS.has(port) ? !STARTS_SERVICE.test(command) : !new RegExp(`\\b${port}\\b`).test(command)) return port;
-    }
-  }
-  return undefined;
-}
-
 export interface CommandOutcome {
   /** Null when the command was killed by a signal or did not start. */
   exitCode: number | null;
@@ -296,17 +291,17 @@ export interface CommandOutcome {
   ms: number;
 }
 
+/** What was missing here, so that the failure of a command says nothing about the claim. */
+export const lacked = (proof: Proof, ran: CommandOutcome, supports: "verified" | "refuted", repo: string): string | undefined =>
+  environmentFailure(ran.output, ran.exitCode, repo) ?? noConnection(proof, ran, supports);
+
 export function judgeReplay(proof: Proof, ran: CommandOutcome, supports: "verified" | "refuted", repo: string): { replay: ReplayedProof["replay"]; note?: string } {
   if (ran.timedOut) return { replay: "timeout", note: "the command did not finish in time" };
   if (ran.exitCode !== proof.exit_code) return { replay: "different", note: `it exited with ${ran.exitCode ?? "a signal"}, not ${proof.exit_code}` };
   if (!outputContains(ran.output, proof.output_contains)) return { replay: "different", note: `the output did not contain the quoted text${ran.truncated ? " (the middle of a long output is not kept)" : ""}` };
   if (supports === "refuted" || ran.exitCode !== 0) {
-    const lacking = environmentFailure(ran.output, ran.exitCode, repo);
+    const lacking = lacked(proof, ran, supports, repo);
     if (lacking) return { replay: "different", note: lacking };
-    // curl -s says nothing of a name it cannot find (6) or a connection it cannot make (7).
-    if ((ran.exitCode === 6 || ran.exitCode === 7) && ran.output.trim() === "" && !/localhost|127\.0\.0\.1/.test(proof.command)) return { replay: "different", note: "the command needs the network" };
-    const port = missingService(ran.output, proof.command);
-    if (port !== undefined) return { replay: "different", note: `nothing answered on port ${port}: a check has a network of its own, so the command must start the service itself` };
   }
   if (supports === "refuted" && ran.exitCode !== 0 && normalise(proof.output_contains) === "" && normalise(ran.output) !== "") {
     return { replay: "different", note: "the command failed and printed why, but none of that was quoted, so it may not have failed for the checker's reason" };
@@ -376,7 +371,7 @@ function proofPath(env: Env, cwd: string): { path: string | undefined; bash: str
   const theirs = entries.filter((dir) => isUnder(avoid, dir));
   const planted = NEUTRAL.filter((name) => entries.some((dir) => isExecutableFile(join(dir, name)) && (theirs.includes(dir) || isUnder(avoid, join(dir, name)))));
   if (planted.length === 0 || process.platform === "win32") return { path: env.PATH === undefined ? undefined : entries.join(delimiter), bash, remove: () => {} };
-  const folder = mkdtempSync(join(tmpdir(), "markscheme-path-"));
+  const folder = mkdtempSync(join(env.TMPDIR ?? tmpdir(), "markscheme-path-"));
   for (const name of planted) {
     const real = name === "bash" ? bash : outside(name);
     if (real) symlinkSync(real, join(folder, name));

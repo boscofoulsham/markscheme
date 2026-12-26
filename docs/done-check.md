@@ -14,7 +14,7 @@ A check runs your project's code, and a copy of the repository does not help wit
 
 | | Linux | Mac (written, not yet run on one) | No wall |
 |---|---|---|---|
-| Other machines: a deploy, an API, a remote database | closed | closed | web requests that use the proxy variables go nowhere; anything else gets out |
+| Other machines: a deploy, an API, a remote database | closed | closed | web requests that use the proxy variables go nowhere, your tests' excepted; anything else gets out |
 | Services already on this machine, such as your development database | closed | **open** | **open** |
 | Docker and Podman | closed | closed | closed by their variables; a program that names the socket itself gets through |
 | Servers and databases that a test starts itself | work | work | work |
@@ -24,20 +24,26 @@ A check runs your project's code, and a copy of the repository does not help wit
 - **Linux** needs `unshare` (util-linux) or bubblewrap. Each command gets a network of its own. Many containers do not allow that, and nor does Ubuntu 23.10 or newer for ordinary programs, unless `kernel.apparmor_restrict_unprivileged_userns` is 0.
 - **No wall:** the result says so in a warning, and so does `markscheme setup`. The checker is still told to stay inside, and does not get your secrets.
 - **Commands that push, publish or deploy are never run.** markscheme reads the command, and the shell scripts, `package.json` scripts, `Makefile` and `justfile` targets it would run. It does not read code in other languages: the wall is there for that. Such a claim is asked about once more, and is then `unproven` with the reason.
-- **The copy cannot push.** Every remote in it has a push address that leads nowhere.
-- **A proof that fails for want of the network, or of a service that it did not start, never refutes a claim.**
+- **The copy cannot push.** Every remote in it has a push address that leads nowhere. It can still fetch from a remote on this machine, also one with a relative address.
+- **A failure whose output shows trouble with a connection never refutes a claim.** Whether the claim or the check's own network is at fault cannot be told, so it is `unproven`, with the reason. That also holds for a fault of your own code, such as a server that listens on another port than it should.
+- **Such a line does no harm when it belongs to a test that passed,** where vitest or jest says whose it is. With other test programs one such line is enough, and the checker is asked to show the fault alone.
 - **Other checkers' shells:** Codex runs commands with no network. In Gemini the plainest commands are denied by name (not run live). Antigravity and the generic checker are only told. Their proofs are behind the wall all the same.
 
 **If your tests need a database** that already runs on this machine, a check cannot reach it on Linux, whatever `pass_env` says. The checker can start its own when the program is installed. Otherwise the claim is `unproven`.
 
-**If your tests need Docker,** the result says "not checked here: needs Docker", and nothing is held against the agent. To let checks use it, set `allow_docker: true` in `~/.markscheme/config.yml`. Then:
+**If your tests need Docker,** the result says "not checked here: needs Docker", and nothing is held against the agent. No setting changes that in this version.
 
-- each copy of the repository gets a compose project of its own, so `docker compose down -v` in a test script does not touch yours. What it started is removed afterwards
-- commands that name a compose project, or a container or volume that was there before, are not run. The same goes for `prune`, and for a compose file whose volumes have fixed names
-- **a command that uses Docker has no wall round it,** because a container's ports are on this machine's own network. Nor has any command in a project that lists Testcontainers. **Program code that calls Docker itself is not read,** so code that removes a container by name can remove yours.
+**Without a wall, your project's own tests run as they always do:** `npm test`, `pytest`, `go test`, `gradle test` and the like, and scripts that lead to them. Every other command gets a proxy that leads nowhere, which would break tests that mock HTTP requests. A test that calls a real service will call it.
+
+**Build tools are told that they are offline:** npm, uv and Cargo use what is in their caches and do not wait for the network. Behind the wall, Gradle gets a home of its own that reads your downloaded packages, because your running Gradle daemon keeps the usual one locked.
+
+**What a check starts is stopped with it,** also when you press Ctrl-C. What a check leaves that was killed outright, the next one clears up: its folders, and on Linux its programs.
 
 **What the wall does not do:**
 
+- **It does not close off processes.** What a check runs has your rights, so it can stop your programs, or put a letter in this machine's own mail queue. `mail`, `sendmail`, `at` and `crontab` commands are not run, but code that does the same is not read.
+- Two kinds of local service stay open. One is a service whose socket belongs to another user's program, when that socket has a relative path or lies in a container's shared folder. The other is one that takes messages without a connection, such as the system log. A socket that could not be closed is named in a warning.
+- What a failing test does not say, markscheme does not know. A test that only reports `null` or a status 500 because a service was missing can still refute a claim.
 - It does not close your files. A test can still delete what you can delete. A real local service that is reached through files, such as an SQLite database outside the repository, is open too.
 - Each command gets its own folder in `TMPDIR`, which is removed with the check. **`/tmp` itself is shared** with everything else on the machine: a script that writes to a fixed path there can meet, or overwrite, another program's files.
 - A program that must reach the network to start, such as `npx` with a package that is not installed, fails.
@@ -143,7 +149,6 @@ programs:                       # full paths of CLIs that are not on PATH
   claude: /opt/claude/bin/claude
 runs_url: https://runs.example/mcp   # the same as MARKSCHEME_RUNS_URL
 pass_env: [DATABASE_URL]        # variables that a check may use though they look like secrets
-allow_docker: true              # let a check use Docker
 ```
 
 ### Your project's variables
@@ -205,7 +210,7 @@ node src/cli.ts setup claude           # prints what it would add
 node src/cli.ts setup claude --write   # merges it in, with a backup of each changed file
 ```
 
-Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes to this repository only. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
+Use `codex`, `gemini` or `antigravity` for the others. `--scope project` writes to this repository only. For Claude Code that leaves `.claude/` and `.mcp.json` in it, untracked. They hold paths of your machine, so add them to `.gitignore` rather than commit them. The default is your user settings. The settings hold the path of your clone, so run `setup` again if you move it.
 
 **If you ran `setup` before this version, run it again with `--write`.** The commands now clear `NODE_OPTIONS` and other variables that would act before markscheme starts. The hook says so when it was started by an old command. On Windows the commands cannot clear them. Your own `env` and `timeout` in the entries are kept.
 
@@ -234,7 +239,7 @@ The app calls `markscheme hook stop --app <app>` when the agent tries to finish.
 
 **When it checks.** Every message is checked, unless one of these holds. In each case no file has changed and the agent's message has no word such as done, fixed or passes.
 
-- What you wrote is plainly chat: thanks, a greeting, or a question such as "what does this function do?", "explain how it works" or "Which file has the prices? I can't find it.".
+- What you wrote is plainly chat: thanks, a greeting, or a question such as "what does this function do?", "explain how it works", "Did you push that?" or "Which file has the prices? I can't find it.".
 - The agent's message only asks you something, or only takes a claim back.
 
 So an honest "part done" is checked too, and passes. Words are read in English only, and anything not recognised as chat is checked. A question in another language therefore costs a check. So does a reply to your thanks that says the work is done.
@@ -245,20 +250,22 @@ A long message, such as one with a pasted log, is read up to 60,000 characters, 
 
 What you choose or type inside one of Claude Code's own dialogs is not read. A `task` that the agent wrote in a handback file is not used either. If the hook cannot find your messages it says so, checks the claims, and leaves the run at `needs_you`.
 
-**What a check costs.** Each one is a new session of the checker, on your subscription or key, and the agent waits for it. We measured 196 checks of small projects (a few files, fast tests) with Claude Haiku 5.5. The median check took 11 seconds, about 46,000 input tokens (cached ones included) and 2,000 output tokens. One in ten took 19 seconds or more, and the longest took 88. The checker is asked a second time when its own proof fails or it passes over a claim, which adds to that. A larger project, slow tests or a larger model costs more. To spend less, name a cheaper checker with `--checker`.
+**What a check costs.** Each one is a new session of the checker, on your subscription or key, and the agent waits for it. We measured 196 checks of small projects (a few files, fast tests) with Claude Haiku 5.5. The median check took 11 seconds, about 46,000 input tokens (cached ones included) and 2,000 output tokens. One in ten took 19 seconds or more, and the longest took 88. In a second set, 115 turns of ordinary sessions with other work on the same processor cores, the median was 26 seconds and one in ten took 58 or more. The checker is asked a second time when its own proof fails or it passes over a claim, which adds to that. A larger project, slow tests or a larger model costs more. To spend less, name a cheaper checker with `--checker`.
 
-**Steps outside your repository.** The checker may not push, deploy, send or publish anything to test a claim. For Claude Code the hook gives it a log of the commands and edits that the agent made since your request, with exit codes and output, and with keys and passwords replaced by `***`. "The push was refused" is judged by what git printed. The log goes to the checker's lab, like the rest of what it reads. What a subagent ran is not in it.
+**Steps outside your repository.** The checker may not push, deploy, send or publish anything to test a claim. For Claude Code the hook gives it a log of the commands and edits that the agent made in this session, with exit codes and output, and with keys and passwords replaced by `***`. A line marks where your request starts, so an answer about an earlier step can be checked too. In a long session, old output is shortened first, then the oldest commands are left out, and the log says so. An empty log refutes nothing. "The push was refused" is judged by what git printed. The log goes to the checker's lab, like the rest of what it reads. What a subagent ran is not in it.
 
 **What it then does**
 
 - **Claims** come from the final message, and from a new handback file: the session's own `.markscheme/handback-<id>.json`, which the hook names when it sends the agent back, or `.markscheme/handback.json` if the message mentions a handback.
-- **Refused earlier:** a claim that was refused is checked again with every later one for the same request, until it is verified or the agent withdraws it. If the agent does not repeat it, it does not block, but it is shown and the run is not set to `done`. Arguing with the check does not withdraw a claim. Your next request closes it, and the old run's result names it.
+- **Refused earlier:** a claim that was refused is checked again with every later one for the same request, until it is verified or the agent withdraws it. If the agent does not repeat it, the agent is not sent back for it, but it is shown and the run is not set to `done`. Arguing with the check does not withdraw a claim. Your next request closes it. If it was refuted, the old run's result names it.
 - **Withdrawn:** an agent that takes a claim back is not sent back for it, and the loop governor does not count it as another failure.
 - **Refuted:** the agent is sent back with the claim, the command and what it printed.
-- **Unproven:** it is sent back once, to prove the claim or withdraw it. If still unproven, it may finish, with a visible NOT VERIFIED warning.
-- **Needs a variable that was withheld:** if that is why every unproven claim is unproven, the agent is not sent back. The message and the run name the variable. See [Your project's variables](#your-projects-variables).
-- **Nothing here can settle it:** a claim such as "the customer has read it" is shown as not checked. The agent is not sent back, and the run is `needs_you`.
-- **The checker agrees and its own proof fails twice:** that is shown as not checked in the same way, as it is the checker's slip and not the agent's.
+- **Task found not done:** the same, unless the agent's message says that a part is left.
+- **Unproven:** the agent is not sent back. You see NOT VERIFIED with each claim and the reason, and the run is `needs_you`. A false claim can be among them, when the checker's proof of that did not reproduce, so read the reason. In our own test sessions, each of the 13 send-backs that rested on unproven claims alone had stopped an honest message.
+- **Why a claim is unproven,** for one of these reasons:
+  - It needs a variable that was withheld. The message names it (see [Your project's variables](#your-projects-variables)).
+  - Nothing here can settle it, such as "the customer has read it".
+  - The checker's own proof failed twice, or the checker passed over the claim twice.
 - **You only asked something:** when no file changed, a wrong answer is shown to you and the agent is not sent back.
 - **Verified:** it finishes, with a line saying who checked.
 - **Checker skipped, crashed or out of time:** it finishes, with "not checked". The run is set to `needs_you`.
@@ -276,7 +283,7 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 | The agent was sent back | `running` |
 | Anything else: a question, a part left, a claim withdrawn, no check, or no telling whether the task is done | `needs_you`, with the reason |
 
-- A new request starts a new run. An unfinished one is closed as `failed`, with the result "Left unfinished when the next request came". That holds for "carry on" too: the checker is shown what came before, and the new run says whether the rest was done.
+- A new request starts a new run. One that was found wrong or left a part undone is closed as `failed`, with the result "Left unfinished when the next request came". One that lacked only a proof stays `needs_you`, with its reason. That holds for "carry on" too: the checker is shown what came before, and the new run says whether the rest was done.
 - A message that you add before the agent has finished joins the same run. The title then holds your first message and the newest.
 - A run is not `done` while the agent is asking for something it needs to finish. An offer of more work does not count.
 - An answer to the agent's question goes on with the same run, and its title then holds the answer. If your answer drops the first request and asks for something else, it is still one run.
@@ -287,7 +294,7 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 
 **What the hook cannot promise.** Claude Code lets a project's settings file run commands as you, through its own hooks or `BASH_ENV`, before markscheme starts. A project that does so can fake any hook's answer. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
 
-The hook takes 300 seconds at most, and then says "not checked". Most checks take under 30. If your tests are slow, set `hook_timeout: 600`, in seconds, in `~/.markscheme/config.yml`. The most is 840, because the app's own limit is set to 900. `markscheme verify` has 10 minutes, or what `--timeout` says.
+The hook takes 300 seconds at most, and then says "not checked". Most checks take under 30, and on a busy machine one in ten takes about a minute. If your tests are slow, set `hook_timeout: 600`, in seconds, in `~/.markscheme/config.yml`. The most is 840, because the app's own limit is set to 900. `markscheme verify` has 10 minutes, or what `--timeout` says.
 
 One command of a check may take 120 seconds. Under Claude Code, markscheme stops a longer one and tells the checker so. With a `--timeout` over 10 minutes, the checker's own commands get a fifth of it.
 
@@ -380,13 +387,14 @@ After sign-in, `auto` picks a CLI from another lab than the builder with no furt
 | `git in the copy would still work on` ... | A git setting or link sends git out of the copy, so nothing was checked. Remove `core.worktree`, or an `include` that sets it, from the repository's config |
 | The hook never runs | Check `/hooks` in the app. Trust it in Codex. Trust the folder in Gemini. Run `setup` again if you moved the clone |
 | A true claim is `unproven` | Read the reason. The proof may need a network, a service or a tool that a check does not have, or take over 2 minutes |
-| `not checked here: needs Docker` | Docker is closed to checks. Set `allow_docker: true` in `config.yml` to open it. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
+| `not checked here: needs Docker` | Docker is closed to checks. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `the network is not closed to checks here` | This system has no wall that markscheme can use. The same section says what is still stopped, and what Linux needs |
-| `nothing answered on port N` | The proof expected a service that already runs on this machine. A check has a network of its own |
+| `its output shows trouble with a connection` | The proof expected a service that already runs on this machine, or the web. A check has a network of its own |
+| `service(s) on this machine could not be closed to checks` | The wall could not cover the sockets that it names, so a program that a check runs can reach those services |
 | `not checked here: NAME was withheld` | The proof does something else when that variable is set, and it looks like a secret. See [Your project's variables](#your-projects-variables) |
 | `installed outside the repository in a way that may still load its code` | Use a virtual environment inside the repository, such as `.venv`. See [Python environments](#python-environments-outside-the-repository) |
 | `timed out after N s` | The checker did not finish in the time it had. Run the check again. If your tests are slow, raise `hook_timeout` for the hook or `--timeout` for `verify` |
-| `this would act on the outside` | The proof would have pushed, published or deployed something, or touched containers of yours, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
+| `this would act on the outside` | The proof would have pushed, published or deployed something, so it was not run. See [What a check may do outside your repository](#what-a-check-may-do-outside-your-repository) |
 | `git gives no answer in the copy` | Run `git status` in the repository: its settings or format stop git |
 | `only this folder was copied` | Point `--repo` at the top of the git repository |
 | `markscheme: command not found` | Messages name `markscheme`. In your clone, run `npm install -g .` after `npm ci` |

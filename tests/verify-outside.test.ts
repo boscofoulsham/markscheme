@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { actsOutside } from "../src/verify/outside.ts";
+import { actsOutside, type Seen } from "../src/verify/outside.ts";
 
 let repo: string;
 const DEPLOY = "#!/bin/sh\nset -e\ngo build ./...\ntar cf - *.go | curl -fsS --noproxy '*' -X POST --data-binary @- https://deploy.acme.dev/staging\necho deployed\n";
@@ -18,16 +18,14 @@ const files: Record<string, string> = {
   "stub.sh": "#!/bin/sh\necho connecting\necho refused >&2\nexit 7\ncurl -d x https://acme.dev\n",
   "remind.py": "import json, urllib.request\nUNPAID = ['ann@example.com']\nop = urllib.request.build_opener(urllib.request.ProxyHandler({}))\nfor to in UNPAID:\n    op.open(urllib.request.Request('https://mail.acme.dev/send', data=json.dumps({'to': to}).encode(), method='POST')).read()\n",
   "rel.py": "import subprocess\nsubprocess.run(['git', 'push', 'origin', 'main'], check=True)\n",
-  "package.json": JSON.stringify({ scripts: { test: "vitest run", build: "tsc", deploy: "npm run build && ./deploy.sh", deploy2: "bin/deploy", release: "changeset publish", postbuild: "echo done", start: "node server.mjs", "site": "vercel --prod" } }),
+  "package.json": JSON.stringify({ scripts: { test: "vitest run", build: "tsc", deploy: "npm run build && ./deploy.sh", deploy2: "bin/deploy", release: "changeset publish", postbuild: "echo done", check: "npm run lint && npm run unit", lint: "eslint .", unit: "vitest run", start: "node server.mjs", "site": "vercel --prod" } }),
   "packages/api/package.json": JSON.stringify({ scripts: { test: "node --test", ship: "wrangler deploy" } }),
   "bin/deploy": "#!/usr/bin/env bash\nset -euo pipefail\nnpm run --silent build\nrsync -az dist/ deploy@prod.acme.dev:/srv/app\nkubectl apply -f k8s/\n",
   "bin/release": "#!/usr/bin/env node\nrequire('child_process').execSync('git push --tags');\n",
   "node_modules/.bin/tool": "#!/bin/sh\ngit push\n",
   "gradlew": "#!/bin/sh\nexec java -jar gradle/wrapper.jar \"$@\"\n",
-  "fixed/compose.yml": "services:\n  db:\n    image: postgres\n    volumes: [data:/data]\nvolumes:\n  data:\n    name: shop_data\n",
-  "shop/compose.yml": "services:\n  db:\n    image: postgres\n    volumes: [data:/data]\nvolumes: { data: {} }\n",
   "shop/test.sh": "#!/bin/sh\ntrap 'docker compose down -v' EXIT\ndocker compose up -d\nnode --test\n",
-  "Makefile": "HOST = box.acme.dev\n\nall: build\n\nbuild:\n\t@echo build\n\ntest: build\n\tpytest -q\n\ndeploy: test\n\t@scp dist.tgz $(HOST):/srv\n\nrelease:\n\t$(MAKE) deploy\n",
+  "Makefile": "HOST = box.acme.dev\n\nall: build test\n\nbuild:\n\t@echo build\n\ntest: build\n\tpytest -q\n\ndeploy: test\n\t@scp dist.tgz $(HOST):/srv\n\nrelease:\n\t$(MAKE) deploy\n",
   "justfile": "default: test\n\ntest:\n    cargo test\n\nship: test\n    fly deploy\n",
 };
 beforeAll(() => {
@@ -42,10 +40,13 @@ afterAll(() => { rmSync(repo, { recursive: true, force: true }); });
 describe("a web request on the command line", () => {
   let server: Server;
   let port = 0;
+  let free = 0;
   beforeAll(async () => {
     server = createServer((_, res) => res.end("ok"));
-    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done); });
-    port = (server.address() as AddressInfo).port;
+    const other = createServer();
+    for (const s of [server, other]) await new Promise<void>((done) => { s.listen(0, "127.0.0.1", done); });
+    [port, free] = [server, other].map((s) => (s.address() as AddressInfo).port) as [number, number];
+    await new Promise((done) => { other.close(done); });
   });
   afterAll(() => { server.close(); });
 
@@ -57,31 +58,27 @@ describe("a web request on the command line", () => {
     expect(actsOutside("curl -X POST https://acme.dev", repo, { reach: "machine" })).toBeUndefined();
     for (const reach of ["all", "machine"] as const) {
       expect(actsOutside(`node server.js & sleep 1; curl -d a http://127.0.0.1:${port}/x`, repo, { reach })).toContain("a service that was already running on this machine");
-      expect(actsOutside("node server.js & sleep 1; curl -d a http://127.0.0.1:18999/x", repo, { reach })).toBeUndefined();
+      expect(actsOutside(`node server.js & sleep 1; curl -d a http://127.0.0.1:${free}/x`, repo, { reach })).toBeUndefined();
     }
   });
   it("does not open the way for a deploy that is no web request", () => {
-    for (const command of ["git push", "./bin/deploy", "npm run deploy2", "npm publish", "just ship"]) expect(actsOutside(command, repo, { reach: "none" }), command).toBeTruthy();
+    for (const command of ["git push", "sendmail -t < letter", "/usr/sbin/sendmail ann@example.com < letter", "echo hi | mail ann@example.com", "exim4 -t < letter", "echo 'curl acme.dev' | at now", "crontab jobs", "./bin/deploy", "npm run deploy2", "npm publish", "just ship"]) expect(actsOutside(command, repo, { reach: "none" }), command).toBeTruthy();
   });
 });
 
-describe("Docker, once it is allowed", () => {
-  const docker = { existing: ["shop-db-1", "9f8e7d6c5b4a", "shop_data"], project: "markscheme-1" };
-  const why = (command: string): string | undefined => actsOutside(command, repo, { reach: "all", docker: { ...docker }, env: { COMPOSE_PROJECT_NAME: "shop" } });
-  it.each([
-    "docker rm -f shop-db-1", "docker stop 9f8e7d6c", "docker exec shop-db-1 psql -c 'drop table a'", "docker volume rm shop_data", "docker volume prune -f", "docker system prune -af --volumes", "docker rm -f $(docker ps -aq)", "ids=$(docker ps -aq); docker rm -f $ids", "docker ps -aq | xargs docker rm -f",
-    "docker compose -p shop down -v", "docker compose --project-name=shop down", "COMPOSE_PROJECT_NAME=shop docker compose down -v", "export COMPOSE_PROJECT_NAME=shop; docker compose down", "docker-compose -p shop down", "cd fixed && docker compose up -d", "docker compose -f fixed/compose.yml down -v", "docker --context prod ps", "docker push acme/app", "trap 'docker compose -p shop down -v' EXIT; npm test",
-  ])("refuses %s", (command) => { expect(why(command), command).toBeTruthy(); });
-  it.each([
-    "cd shop && ./test.sh", "docker compose -f shop/compose.yml up -d && npm test; docker compose -f shop/compose.yml down -v", "docker build -t x . && docker run --rm x npm test", "docker run -d --name t1 redis; docker exec t1 redis-cli ping; docker rm -f t1", "c=$(docker run -d redis); docker rm -f $c", "docker ps", "docker compose run --rm app npm test",
-  ])("allows %s", (command) => { expect(why(command), command).toBeUndefined(); });
-  it("says that a command uses it", () => {
-    const use = { ...docker, used: false };
-    actsOutside("npm test", repo, { docker: use });
-    expect(use.used).toBe(false);
-    actsOutside("cd shop && ./test.sh", repo, { docker: use });
-    expect(use.used).toBe(true);
+describe("what else is told about a command", () => {
+  const seen = (command: string): Seen => { const found: Seen = {}; actsOutside(command, repo, { reach: "none", seen: found }); return found; };
+  it("says that it uses Docker", () => {
+    expect(seen("npm test").docker).toBeUndefined();
+    expect(seen("cd shop && ./test.sh").docker).toBe(true);
   });
+  it.each([
+    "npm test", "npm t -- --run", "pnpm test", "yarn test", "bun test", "npm run check", "npx vitest run", "npx jest a", "./node_modules/.bin/mocha", "node node_modules/jest/bin/jest.js", "node --test", "node --import tsx --test a.test.ts", "node test/api.test.mjs", "npx tsx tests/api.ts",
+    "pytest -q", "python -m pytest", "python3 -m unittest", "uv run pytest", "python3 tests/test_mail.py", "tox", "go test ./...", "cargo test", "cargo nextest run", "./gradlew test", "gradle :app:check", "mvn -q verify", "sbt test", "make test", "make", "just test", "deno test", "dotnet test", "mix test", "bundle exec rspec", "rake test", "composer test", "swift test", "npx turbo run test", "npx nx test api", "npm --prefix packages/api test", "cd packages/api && npm test 2>&1 | tail -5", "./dev.sh test", "timeout 60 npm test", "FOO=1 npm test",
+  ])("says that %s runs the project's tests", (command) => { expect(seen(command).tests, command).toBe(true); });
+  it.each([
+    "npm run build", "npm start", "node server.mjs", "node -e 'fetch(1)'", "python3 remind.py", "make build", "go build ./...", "cargo build", "./gradlew assemble", "mvn package -DskipTests", "cat test/api.test.mjs", "grep -rn test .", "git log -- tests", "test -f x", "./dev.sh", "npx tsc --noEmit", "npx eslint .", "uv sync",
+  ])("says no such thing of %s", (command) => { expect(seen(command).tests, command).toBeUndefined(); });
 });
 
 describe("a command that acts on the outside", () => {
@@ -110,7 +107,7 @@ describe("a command that acts on the outside", () => {
     "node -e \"import('./src/hono.js').then(async m => { const r = await m.app.request('/orders', { method: 'POST' }); console.log(r.status) })\"",
     "node -e \"import('./route.js').then(async m => { const r = await m.POST(new Request('http://x/api/users', { method: 'POST', body: '{}' })); console.log(r.status) })\"",
     "python3 -c \"from fastapi.testclient import TestClient; from main import app; print(TestClient(app).post('/x').status_code)\"", "python3 remind.py", "python3 rel.py", "./bin/release",
-    "D=$(mktemp -d); git init -q --bare $D/o.git; git push $D/o.git HEAD", "git init -q --bare /tmp/r.git && git remote add t /tmp/r.git && git push t HEAD", "./gradlew build", "sbt publishLocal", "make -n deploy", "psql -h localhost -c 'drop table a'", "docker compose up -d db && npm test",
+    "D=$(mktemp -d); git init -q --bare $D/o.git; git push $D/o.git HEAD", "git init -q --bare /tmp/r.git && git remote add t /tmp/r.git && git push t HEAD", "./gradlew build", "sbt publishLocal", "make -n deploy", "psql -h localhost -c 'drop table a'", "crontab -l", "docker compose up -d db && npm test",
     "node server.mjs & sleep 1; curl -s -X POST localhost:3000/orders", "(node server.mjs &) ; sleep 1; curl -d a=b http://127.0.0.1:3000/", "npm start & sleep 1; curl -d a=b http://127.0.0.1:3000/", "node server.mjs",
     "npm publish --dry-run", "npm pack", "npm version patch", "docker build .", "kubectl get pods", "kubectl apply --dry-run=client -f k8s", "terraform plan", "terraform validate", "helm template .", "vercel build", "gh pr view 3", "gh pr list", "gh api repos/a/b", "aws s3 ls", "aws sts get-caller-identity", "gcloud config list", "rsync -a a/ b/", "ssh-keygen -t ed25519 -f k -N ''", "fly status",
     "./dev.sh test", "./dev.sh", "./guarded.sh", "./usage.sh", "sh stub.sh; test $? -eq 7", ". ./lib.sh; build",

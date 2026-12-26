@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeOff, findWall, linuxWalls, macProfile, needsClosed, noWallNote, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
+import { closeOff, findWall, linuxWalls, macProfile, needsClosed, notCovered, noWallNote, socketsToClose, through, whatHolds, type Wall } from "../src/verify/wall.ts";
 import { runCommand } from "../src/verify/replay.ts";
+import { settleFindings } from "../src/verify/settle.ts";
 
 const has = (program: string): boolean => spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
 const linux = process.platform === "linux";
@@ -30,7 +31,7 @@ describe.skipIf(!linux)("the wall on Linux", () => {
     sock.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const run = (wall: Wall, command: string, timeoutMs = 20_000) => runCommand(command, { cwd: dir, env: { PATH: process.env.PATH }, timeoutMs, behind: (argv) => through(wall, argv, socketsToClose({}, false)) });
+  const run = (wall: Wall, command: string, timeoutMs = 20_000) => runCommand(command, { cwd: dir, env: { PATH: process.env.PATH }, timeoutMs, behind: (argv) => through(wall, argv, socketsToClose({})) });
   const ask = (to: string): string => `node -e 'require("net").connect(${to}).on("data",d=>console.log(String(d))).on("error",e=>{console.log(e.code);process.exit(3)})'`;
 
   const walls = linuxWalls(process.env, []).map((wall) => [`${wall.kind}${wall.asRoot ? " as root" : ""}`, wall] as const);
@@ -59,6 +60,39 @@ describe.skipIf(!linux)("the wall on Linux", () => {
       expect(calls).toBe(0);
       // Those that the command makes itself work.
       expect((await run(wall, `node -e 'const s=require("net").createServer(c=>c.end("mine")).listen("own.sock",()=>require("net").connect("own.sock").on("data",d=>{console.log(String(d));s.close()}))'`)).output).toBe("mine\n");
+    }, 30_000);
+
+    it("closes those made with a relative path, and those of a program with a network of its own", async () => {
+      const listen = (path: string): string => `require("net").createServer((c) => c.end("theirs")).listen(${JSON.stringify(path)}, () => console.log("up")); setTimeout(() => {}, 60000)`;
+      const [program, ...args] = through(wall, [process.execPath, "-e", listen(join(dir, "ns.sock"))], []);
+      const others = [spawn(process.execPath, ["-e", listen("rel.sock")], { cwd: dir }), spawn(program!, args)];
+      try {
+        await Promise.all(others.map((child) => new Promise((done) => { child.stdout.once("data", done); })));
+        for (const name of ["rel.sock", "ns.sock"]) {
+          expect(spawnSync("sh", ["-c", ask(`"${join(dir, name)}"`)], { encoding: "utf8" }).stdout, name).toBe("theirs\n");
+          expect((await run(wall, ask(`"${join(dir, name)}"`))).exitCode, name).toBe(3);
+        }
+      } finally {
+        for (const child of others) child.kill("SIGKILL");
+      }
+    }, 30_000);
+
+    it("finds out when a socket could not be closed", async () => {
+      const sockets = [join(dir, "db.sock")];
+      expect(await notCovered(wall, sockets)).toEqual([]);
+      const fake = join(dir, "fake");
+      mkdirSync(fake);
+      writeFileSync(join(fake, "mount"), "#!/bin/sh\nexit 32\n", { mode: 0o755 });
+      const failing = linuxWalls({ PATH: `${fake}:${process.env.PATH}` }, []).find((w) => w.kind === "unshare");
+      if (wall.kind !== "unshare" || !failing) return;
+      expect(await notCovered(failing, sockets)).toEqual(sockets);
+      const result = await settleFindings({ input: { task: "", claims: [{ text: "a" }], files_changed: [], commands_run: [] }, findings: [], repo: fake, env: { ...process.env, DOCKER_HOST: `unix://${sockets[0]}` }, wall: { wall: failing } });
+      expect(result.warnings.join()).toMatch(/could not be closed to checks, so a program that a check runs can reach them: .*db\.sock/);
+    }, 30_000);
+
+    it("finds localhost for a program that asks for an address beside 127.0.0.1", async () => {
+      if (!has("python3") || wall.kind !== "unshare") return;
+      expect((await run(wall, `python3 -c 'import socket as s; print(s.getaddrinfo("localhost", 80, s.AF_INET, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)[0][4][0])'`)).output).toBe("127.0.0.1\n");
     }, 30_000);
 
     it("changes nothing else: who runs it, where, its files, its code and its output", async () => {
@@ -105,27 +139,20 @@ describe.skipIf(!linux)("the wall on Linux", () => {
 });
 
 describe("Docker", () => {
-  it("is out of reach by default, by every name it goes by", () => {
+  it("is out of reach, by every name it goes by", () => {
     const env: Record<string, string | undefined> = { DOCKER_HOST: "tcp://10.0.0.1:2375", DOCKER_CONTEXT: "prod", DOCKER_TLS_VERIFY: "1", CONTAINER_CONNECTION: "x", COMPOSE_PROJECT_NAME: "shop", HTTPS_PROXY: "http://proxy" };
-    closeOff(env, { wall: here, project: "ms-1" });
+    closeOff(env, { wall: here });
     expect(env.DOCKER_HOST).toMatch(/^unix:\/\/.*docker-is-closed/);
     expect(env.CONTAINER_HOST).toBe(env.DOCKER_HOST);
     expect(env.DOCKER_CONTEXT).toBeUndefined();
     expect(env.CONTAINER_CONNECTION).toBeUndefined();
-    expect(env.COMPOSE_PROJECT_NAME).toBe("ms-1");
-    if (linux) expect(socketsToClose({ DOCKER_HOST: "unix:///tmp" }, false)).toContain("/tmp");
-  });
-
-  it("stays where it was when it is allowed, under a project name of the check's own", () => {
-    const env: Record<string, string | undefined> = { DOCKER_HOST: "unix:///tmp", DOCKER_CONTEXT: "desktop" };
-    closeOff(env, { wall: here, docker: true, project: "ms-1" });
-    expect(env).toMatchObject({ DOCKER_HOST: "unix:///tmp", DOCKER_CONTEXT: "desktop", COMPOSE_PROJECT_NAME: "ms-1" });
-    expect(socketsToClose({ DOCKER_HOST: "unix:///tmp" }, true)).not.toContain("/tmp");
+    expect(env.COMPOSE_PROJECT_NAME).not.toBe("shop");
+    if (linux) expect(socketsToClose({ DOCKER_HOST: "unix:///tmp" })).toContain("/tmp");
   });
 
   it("is recognised as what a failing command lacked", () => {
     const env: Record<string, string | undefined> = {};
-    closeOff(env, { project: "x" });
+    closeOff(env, {});
     const said = `Cannot connect to the Docker daemon at ${env.DOCKER_HOST}. Is the docker daemon running?`;
     for (const text of [said, "Error: Could not find a valid Docker environment", "docker.errors.DockerException: Error while fetching server API version: ('Connection aborted.', FileNotFoundError(2, 'No such file or directory'))", "Could not find a working container runtime strategy", "failed to connect to the docker API at unix:///var/run/docker.sock"]) expect(needsClosed(text)).toBe("Docker");
     for (const text of ["docker: 3 passed", "Cannot connect to the database"]) expect(needsClosed(text)).toBeUndefined();
@@ -135,14 +162,50 @@ describe("Docker", () => {
 describe("without a wall", () => {
   it("sends web requests nowhere, those of Node among them", () => {
     const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128" };
-    closeOff(env, { project: "x" });
+    closeOff(env, {});
     expect(env).toMatchObject({ HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", NODE_USE_ENV_PROXY: "1" });
     expect(env.NO_PROXY).toContain("127.0.0.1");
   });
+  it("leaves the project's own tests the variables that they always have", () => {
+    const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128", DOCKER_CONTEXT: "prod" };
+    closeOff(env, { tests: true });
+    expect(env.https_proxy).toBe("http://proxy.example:3128");
+    expect(env.HTTPS_PROXY ?? env.NODE_USE_ENV_PROXY ?? env.DOCKER_CONTEXT).toBeUndefined();
+  });
   it("sets no proxy where there is one, as nothing gets out in any case", () => {
     const env: Record<string, string | undefined> = { https_proxy: "http://proxy.example:3128", NO_PROXY: "x" };
-    closeOff(env, { wall: { kind: "unshare", program: "/usr/bin/unshare", closes: "machine" }, project: "x" });
+    closeOff(env, { wall: { kind: "unshare", program: "/usr/bin/unshare", closes: "machine" } });
     expect(Object.keys(env).filter((name) => /proxy/i.test(name))).toEqual([]);
+  });
+});
+
+describe("build tools", () => {
+  const home = mkdtempSync(join(tmpdir(), "ms-gradle-"));
+  afterAll(() => { rmSync(home, { recursive: true, force: true }); });
+  it("are told that there is no network, but for the project's own tests where there is no wall", () => {
+    for (const [how, said] of [[{ wall: here }, true], [{}, true], [{ tests: true }, false], [{ wall: here, tests: true }, true]] as const) {
+      if ("wall" in how && !here) continue;
+      const env: Record<string, string | undefined> = {};
+      closeOff(env, how);
+      expect(env.UV_OFFLINE === "1" && env.npm_config_fetch_retries === "0" && env.CARGO_NET_OFFLINE === "true").toBe(said);
+    }
+  });
+  it("get a Gradle home of their own behind the wall, where the person's daemon cannot lock them out", () => {
+    const theirs = join(home, ".gradle");
+    mkdirSync(join(theirs, "caches/modules-2"), { recursive: true });
+    writeFileSync(join(theirs, "gradle.properties"), "a=b\n");
+    mkdirSync(join(home, "t"));
+    const wall = { kind: "unshare", program: "/x", closes: "machine" } as const;
+    for (let i = 0; i < 2; i++) {
+      const env: Record<string, string | undefined> = { HOME: home, TMPDIR: join(home, "t") };
+      closeOff(env, { wall, tests: true });
+      expect(env).toMatchObject({ GRADLE_USER_HOME: join(home, "t/gradle"), GRADLE_RO_DEP_CACHE: join(theirs, "caches") });
+      expect(readFileSync(join(home, "t/gradle/gradle.properties"), "utf8")).toBe("a=b\n");
+    }
+    // Without a wall the daemon can be reached.
+    const env: Record<string, string | undefined> = { HOME: home, TMPDIR: join(home, "t") };
+    closeOff(env, {});
+    expect(env.GRADLE_USER_HOME).toBeUndefined();
   });
 });
 

@@ -345,17 +345,13 @@ describe("runDoneCheck", () => {
       expect(cannot.requests).toHaveLength(1);
     });
 
-    it("tells the checker what it can still reach, and lets it use Docker only when the person does", async () => {
+    it("tells the checker what it can still reach", async () => {
       const prompt = async (more: object): Promise<string> => { const adapter = saying({}); await runDoneCheck(input, options([adapter], { fresh: true, ...more })); return adapter.requests[0]!.prompt; };
       const open = await prompt({ wall: { why: "made up" } });
       expect(open).toContain("On this system no such network could be made");
       expect(open).toContain("Docker and its like are closed to you");
-      const home = join(base, "docker-home");
-      mkdirSync(home);
-      writeFileSync(join(home, "config.yml"), "allow_docker: true\n");
-      const walled = await prompt({ wall: { wall: { kind: "sandbox-exec", program: "/none", closes: "outside" } }, env: { ...options([]).env, MARKSCHEME_HOME: home } });
+      const walled = await prompt({ wall: { wall: { kind: "sandbox-exec", program: "/none", closes: "outside" } } });
       expect(walled).toContain("services that already run on this machine still answer");
-      expect(walled).toContain("You may use Docker");
     });
 
     it("does not take its own refusal for the checker's word that a claim cannot be checked", async () => {
@@ -391,7 +387,7 @@ describe("runDoneCheck", () => {
       await runDoneCheck(input, options([adapter]));
       expect(ran[0]).toMatch(/^126 .*act on the outside.*deploy\.sh/s);
       expect(ran[1]).toMatch(/^126 .*git push origin main/s);
-      expect(ran[2]).toMatch(/^3 c b\n\S+\nmarkscheme-[0-9a-f]{8} unix:\S*closed\S*\n$/);
+      expect(ran[2]).toMatch(/^3 c b\n\S+\nmarkscheme-check unix:\S*closed\S*\n$/);
       expect(existsSync(join(base, "deployed"))).toBe(false);
     });
   });

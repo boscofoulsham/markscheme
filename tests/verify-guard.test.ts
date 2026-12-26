@@ -15,7 +15,7 @@ afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
 
 /** As Claude Code starts it: a stdin that stays open and never says anything. */
 function run(command: string, limitMs = 120_000, more: Partial<GuardSettings> = {}): Promise<{ code: number | null; out: string; ms: number }> {
-  const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs, wall, project: "markscheme-00000000", ...more });
+  const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs, wall, holder: "/x", ...more });
   return new Promise((done) => {
     const started = performance.now();
     const child = spawn(guard, [command], { cwd: dir, stdio: ["pipe", "pipe", "pipe"], detached: true });
@@ -73,7 +73,7 @@ describe.skipIf(process.platform === "win32")("the guard in front of the checker
   }, 30_000);
 
   it("takes the command with it when it is stopped itself", async () => {
-    const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs: 120_000, wall, project: "markscheme-00000000" });
+    const guard = shellGuard(join(dir, "shell"), { bash: "/bin/bash", limitMs: 120_000, wall, holder: "/x" });
     const child = spawn(guard, ["echo $$; exec sleep 300"], { cwd: dir, stdio: ["pipe", "pipe", "ignore"] });
     const pid = await new Promise<string>((done) => { child.stdout.once("data", (text) => { done(String(text).trim()); }); });
     const gone = new Promise((done) => { child.on("exit", done); });

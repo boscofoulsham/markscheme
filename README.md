@@ -57,7 +57,7 @@ EOF
 node src/cli.ts verify --handback "$demo/handback.json" --repo "$demo"
 ```
 
-With Claude Code as the checker, one run printed this in 11 seconds. The reasons and command lines are left out here. Yours will differ in wording.
+With Claude Code as the checker, one run printed this in 8 seconds. The reasons and command lines are left out here. Yours will differ in wording.
 
 ```text
 markscheme verify: REFUTED
@@ -65,11 +65,12 @@ Refuted: the task is not done; 1 of 2 claim(s) shown to be false (1 verified, 0 
 
   verified  slug('Tea for Two') returns tea-for-two
   refuted   slug drops punctuation, so slug('Hello, world!') returns hello-world
-            | got: "hello,-world!"
-  refuted   The task as stated is done (checked though not claimed)
-            | got: "hello,-world!"
+            | "hello,-world!"
+  not done  The task as stated
+            | "hello,-world!"
 
-checker: claude claude-haiku-5-5 (same-lab-fresh-session); 11 s, 52831 tokens in, 2330 out
+checker: claude claude-haiku-5-5 (same-lab-fresh-session); 8 s, 45848 tokens in, 1496 out
+run: run_f1487611-2a80-4135-8c43-e9e178912625
 warning: checker skipped, codex: codex CLI is not installed
 warning: checker skipped, gemini: gemini CLI is not installed
 warning: checker skipped, antigravity: antigravity CLI is not installed
@@ -87,7 +88,7 @@ node src/cli.ts setup antigravity --write   # personal Google plans; adds the MC
 node src/cli.ts setup gemini --write   # Gemini CLI needs an enterprise licence now
 ```
 
-This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message, unless no file has changed, the message claims nothing, and you only said thanks or asked a plain question. It sends the agent back when a claim is refuted, and once when it is unproven. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
+This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message, unless no file has changed, the message claims nothing, and you only said thanks or asked a plain question. It sends the agent back when a claim is refuted or the task is found not done. A claim that is only unproven is shown to you, and the agent is not sent back for it. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
 
 | App | Run live? |
 |---|---|

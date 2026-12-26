@@ -8,12 +8,13 @@
 // installed outside the repository, are shared with the original. Sockets, pipes and devices are left out.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, constants, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findRepository, git, gitProgram } from "../util/git.ts";
 import { onInterrupt } from "../util/interrupt.ts";
+import { makeHolder } from "./holder.ts";
 
 export { onInterrupt };
 
@@ -400,7 +401,7 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
   if (tooBroadToCheck(source)) throw new Error("refusing to copy the home folder or a folder that holds it: point --repo at the project");
 
   let root = opts.root;
-  if (root === undefined) root = mkdtempSync(join(realpathSync(tmpdir()), "markscheme-verify-"));
+  if (root === undefined) root = makeHolder();
   else await mkdir(root, { mode: 0o700 });
   const held = root;
   const forget = onInterrupt(() => removeNow(held));

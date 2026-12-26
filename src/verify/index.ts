@@ -7,12 +7,11 @@
 // where the system can do that (wall.ts). The user's files are not closed to them.
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { loadUserConfig } from "../agents/config.ts";
 import { findBinary } from "../agents/program.ts";
 import type { AgentAdapter, AgentResult, Lab } from "../agents/types.ts";
 import { UsageError } from "../errors.ts";
@@ -22,11 +21,12 @@ import { redactTyped, secretValues } from "../secrets.ts";
 import type { CliIo, CommandHandler } from "../types.ts";
 import { cleanOneLine, stripUnsafeChars } from "../util/text.ts";
 import { HARNESS_VERSION } from "../version.ts";
-import { dockerNow, newProject, removeProject, stopLeftovers, whyRefused } from "./bounds.ts";
+import { whyRefused } from "./bounds.ts";
 import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof, type ParsedFindings } from "./brief.ts";
 import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
 import { DEFAULT_PROOF_TIMEOUT_MS, refusalsIn, shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
+import { COPY_VARIABLE, makeHolder, stopLeftovers, sweepHolders } from "./holder.ts";
 import { redactResult } from "./redact.ts";
 import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
@@ -353,28 +353,26 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   if (opts.signal?.aborted) stop();
   const forgetStop = onInterrupt(stop);
   // One folder for the checker's copies, so that the environment can point into it before the copy exists.
-  const holder = mkdtempSync(join(realpathSync(tmpdir()), "markscheme-verify-"));
+  sweepHolders();
+  const holder = makeHolder();
   const forgetHolder = onInterrupt(() => removeNow(holder));
-  const composeProject = newProject();
-  let clearDocker = (): void => {};
+  const forgetLeftovers = onInterrupt(() => stopLeftovers(holder));
   let checked: Checked | undefined;
   const reasons: string[] = [];
   try {
     const root = join(holder, "copy");
     const env = repoEnv(checkerEnvironment(opts.env, project), pathSpellings(repo), join(root, basename(await realpath(repo))));
     delete env[SESSION_LOG];
+    env[COPY_VARIABLE] = basename(holder);
     if (opts.sessionLog !== undefined) env[SESSION_LOG] = join(root, LOG_FILE);
     const found = opts.wall ?? (await findWall(opts.env, { avoid: pathSpellings(repo) }));
-    const allowDocker = loadUserConfig(opts.env).allowDocker === true;
-    const docker = allowDocker ? dockerNow(project.env, pathSpellings(repo)) : undefined;
-    if (allowDocker) clearDocker = () => removeProject(composeProject, project.env, pathSpellings(repo));
-    const limits = { docker: allowDocker, ...(found.wall?.closes === "machine" ? {} : { reaches: found.wall ? "machine" as const : "all" as const }) };
+    const limits = found.wall?.closes === "machine" ? {} : { reaches: found.wall ? "machine" as const : "all" as const };
     const refusals = join(holder, "refusals");
-    const tmp = join(holder, "tmp");
+    const tmp = join(holder, "t");
     await mkdir(tmp, { mode: 0o700 });
     const bash = findBinary("bash", opts.env, pathSpellings(repo));
     const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), {
-      bash, wall: found.wall, docker, project: composeProject, tmp, refusals,
+      bash, wall: found.wall, holder, tmp, refusals,
       limitMs: Math.max(DEFAULT_PROOF_TIMEOUT_MS, (opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 5),
     });
     /** The copy for a checker, with the session log beside it. */
@@ -521,8 +519,8 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     return posted;
   } finally {
     opts.signal?.removeEventListener("abort", stop);
-    stopLeftovers(composeProject);
-    clearDocker();
+    stopLeftovers(holder);
+    forgetLeftovers();
     await rm(holder, { recursive: true, force: true });
     forgetHolder();
     forgetStop();

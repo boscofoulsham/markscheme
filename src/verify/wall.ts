@@ -10,11 +10,12 @@
 // outside must not. Where there is none, `closeOff` still points the usual variables at nothing, and the result says so.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { currentRepositories, findBinary } from "../agents/program.ts";
+import { ownGradle, sayOffline } from "./offline.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -38,8 +39,10 @@ export interface FoundWall {
   why?: string;
 }
 
-const PERL_UP = 'use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0) or exit 1; my $r = pack("a16 s x14", "lo", 0); ioctl($s, 0x8913, $r) or exit 1; my $f = unpack("x16 s", $r); ioctl($s, 0x8914, pack("a16 s x14", "lo", $f | 1)) or exit 1;';
-const PYTHON_UP = 'import fcntl,socket,struct; s=socket.socket(); r=fcntl.ioctl(s,0x8913,struct.pack("16sh14x",b"lo",0)); fcntl.ioctl(s,0x8914,struct.pack("16sh14x",b"lo",struct.unpack("16sh14x",r)[1]|1))';
+/** An address beside 127.0.0.1, kept for documentation: without one, some programs find no IPv4 for "localhost" (AI_ADDRCONFIG). */
+const OWN_ADDRESS = "198.51.100.1";
+const PERL_UP = `use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0) or exit 1; my $r = pack("a16 s x14", "lo", 0); ioctl($s, 0x8913, $r) or exit 1; my $f = unpack("x16 s", $r); ioctl($s, 0x8914, pack("a16 s x14", "lo", $f | 1)) or exit 1; ioctl($s, 0x8916, pack("a16 a16 x8", "lo:1", sockaddr_in(0, inet_aton("${OWN_ADDRESS}")))); exit 0;`;
+const PYTHON_UP = `import fcntl,socket,struct; s=socket.socket(); r=fcntl.ioctl(s,0x8913,struct.pack("16sh14x",b"lo",0)); fcntl.ioctl(s,0x8914,struct.pack("16sh14x",b"lo",struct.unpack("16sh14x",r)[1]|1)); fcntl.ioctl(s,0x8916,struct.pack("16sHH4s16x",b"lo:1",2,0,socket.inet_aton("${OWN_ADDRESS}")))`;
 
 const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
@@ -51,8 +54,8 @@ export function linuxWalls(env: Env, avoid: readonly string[], who?: { uid: numb
   const walls: Wall[] = [];
   const [unshare, sh, mount] = [find("unshare"), find("sh"), find("mount")];
   if (unshare && sh && mount) {
-    const ways = [["ip", "link set lo up"], ["perl", `-e ${quoted(PERL_UP)}`], ["python3", `-I -S -c ${quoted(PYTHON_UP)}`]] as const;
-    const up = ways.flatMap(([name, args]) => { const path = find(name); return path ? [`${quoted(path)} ${args} 2>/dev/null`] : []; });
+    const ways = [["ip", ["link set lo up", `addr add ${OWN_ADDRESS}/32 dev lo`]], ["perl", [`-e ${quoted(PERL_UP)}`]], ["python3", [`-I -S -c ${quoted(PYTHON_UP)}`]]] as const;
+    const up = ways.flatMap(([name, steps]) => { const path = find(name); return path ? [steps.map((args) => `${quoted(path)} ${args} 2>/dev/null`).join(" && ")] : []; });
     if (up.length > 0) {
       const prepare = `${up.join(" || ")}; n=$1; shift; while [ "$n" -gt 0 ]; do ${quoted(mount)} --bind /dev/null "$1" 2>/dev/null; n=$((n - 1)); shift; done; exec "$@"`;
       const base = { kind: "unshare", program: unshare, closes: "machine", sh, prepare } as const;
@@ -109,6 +112,14 @@ s.listen(0, "127.0.0.1", async () => {
   say(far === "answers" || far === "no word" ? "other machines can still be reached" : "held");
 });`;
 
+const saidBy = (program: string, args: string[]): Promise<string> => new Promise((done) => {
+  const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH }, timeout: PROBE_MS, killSignal: "SIGKILL" });
+  let text = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { text += String(chunk); });
+  child.on("error", (err) => done(err.message));
+  child.on("close", () => done(text.trim()));
+});
+
 /** Tries a wall out. Undefined when it holds, else what went wrong. */
 export async function whatHolds(wall: Wall): Promise<string | undefined> {
   const service = createServer((c) => c.end());
@@ -116,13 +127,7 @@ export async function whatHolds(wall: Wall): Promise<string | undefined> {
     await new Promise<void>((done, fail) => service.on("error", fail).listen(0, "127.0.0.1", done));
     const port = (service.address() as { port: number }).port;
     const [program, ...args] = through(wall, [process.execPath, "-e", PROBE, String(port), wall.closes, String(process.getuid?.() ?? "")], []);
-    const said = await new Promise<string>((done) => {
-      const child = spawn(program!, args, { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH }, timeout: PROBE_MS, killSignal: "SIGKILL" });
-      let text = "";
-      for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { text += String(chunk); });
-      child.on("error", (err) => done(err.message));
-      child.on("close", () => done(text.trim()));
-    });
+    const said = await saidBy(program!, args);
     return said === "held" ? undefined : said.split("\n")[0]!.slice(0, 200) || "it gave no answer";
   } catch (err) {
     return err instanceof Error ? err.message : "it could not be tried";
@@ -160,6 +165,9 @@ export function findWall(env: Env, opts: { fresh?: boolean; avoid?: readonly str
   return opts.fresh ? look() : (once ??= look());
 }
 
+export const notCoveredNote = (sockets: readonly string[]): string =>
+  `${sockets.length} service(s) on this machine could not be closed to checks, so a program that a check runs can reach them: ${sockets.slice(0, 5).join(", ")}${sockets.length > 5 ? ", ..." : ""}`;
+
 export const noWallNote = (found: FoundWall): string =>
   `the network is not closed to checks here (${found.why ?? "no wall was found"}), so a program that a check runs can reach other machines and services on this one: only commands that markscheme can see would push, publish, deploy or send are stopped`;
 
@@ -168,12 +176,11 @@ export const noWallNote = (found: FoundWall): string =>
 // ---------------------------------------------------------------------------
 
 const CLOSED_DOCKER = "unix:///markscheme/docker-is-closed-to-checks";
-const CONTAINERS = /docker|podman|containerd|colima|orbstack|\.rd\/|crio|buildkit/i;
 /** A display and the package store of Nix: tests need them, and nothing can be lost through them. */
 const LEFT_OPEN = /^\/tmp\/\.X11-unix\/|\/wayland-\d+$|^\/nix\//;
 
-/** The sockets to close to a check: Docker's and its like, unless allowed, and on Linux all that something listens on. */
-export function socketsToClose(env: Env, docker: boolean): string[] {
+/** The sockets to close to a check: Docker's and its like, and on Linux all that something listens on. */
+export function socketsToClose(env: Env): string[] {
   const home = env.HOME ?? homedir();
   const run = env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 0}`;
   const known = [
@@ -182,33 +189,73 @@ export function socketsToClose(env: Env, docker: boolean): string[] {
     ...[".docker/run/docker.sock", ".docker/desktop/docker.sock", ".colima/default/docker.sock", ".colima/docker.sock", ".orbstack/run/docker.sock", ".rd/docker.sock", ".lima/docker/sock/docker.sock"].map((path) => join(home, path)),
     ...[env.DOCKER_HOST, env.CONTAINER_HOST].flatMap((host) => (host?.startsWith("unix://") ? [host.slice("unix://".length)] : [])),
   ];
-  let listening: string[] = [];
-  try {
-    listening = readFileSync("/proc/net/unix", "utf8").split("\n").flatMap((line) => {
-      const [, , , flags, , , , ...path] = line.split(" ").filter(Boolean);
-      return flags === "00010000" && path[0]?.startsWith("/") ? [path.join(" ")] : [];
-    });
-  } catch {
-    // Not Linux.
+  const paths = [...known.filter((path) => existsSync(path)), ...listeningSockets().filter((path) => !LEFT_OPEN.test(path))];
+  return [...new Set(paths.flatMap((path) => { try { return [realpathSync(path)]; } catch { return []; } }))].slice(0, 5000);
+}
+
+const readable = (path: string): string => { try { return readFileSync(path, "utf8"); } catch { return ""; } };
+const linkAt = (path: string): string => { try { return readlinkSync(path); } catch { return ""; } };
+const listed = (path: string): string[] => { try { return readdirSync(path); } catch { return []; } };
+const isSocket = (path: string): boolean => { try { return statSync(path).isSocket(); } catch { return false; } };
+
+/**
+ * The files of this machine that a program listens on (Linux). A program with a network of its own is asked too, as its
+ * socket can be in a folder that it shares with this machine: a container's in a volume, for example. A socket that was
+ * made with a relative path is looked for in the folder where its program is now.
+ */
+function listeningSockets(): string[] {
+  const pids = listed("/proc").filter((name) => /^\d+$/.test(name));
+  // One program of each network is enough.
+  const networks = new Map([["", "self"], ...pids.map((pid) => [linkAt(`/proc/${pid}/ns/net`), pid] as const)]);
+  networks.set(linkAt("/proc/self/ns/net"), "self");
+  const found: string[] = [];
+  const relative = new Map<string, string>();
+  for (const pid of new Set(networks.values())) {
+    for (const line of readable(`/proc/${pid}/net/unix`).split("\n")) {
+      const [, , , flags, , , inode, ...rest] = line.split(" ").filter(Boolean);
+      const path = rest.join(" ");
+      if (flags !== "00010000" || path === "" || path.startsWith("@")) continue;
+      if (path.startsWith("/")) found.push(path);
+      else relative.set(`socket:[${inode}]`, path);
+    }
   }
-  const paths = [...(docker ? [] : known), ...listening.filter((path) => !LEFT_OPEN.test(path) && !(docker && (known.includes(path) || CONTAINERS.test(path))))];
-  return [...new Set(paths.flatMap((path) => { try { return existsSync(path) ? [realpathSync(path)] : []; } catch { return []; } }))].slice(0, 500);
+  for (const pid of relative.size > 0 ? pids : []) {
+    for (const fd of listed(`/proc/${pid}/fd`)) {
+      const path = relative.get(linkAt(`/proc/${pid}/fd/${fd}`));
+      if (path !== undefined) found.push(resolve(linkAt(`/proc/${pid}/cwd`), path));
+    }
+  }
+  return found.filter(isSocket);
+}
+
+/** Which of these sockets are still there behind the wall, as covering them up did not work. */
+export async function notCovered(wall: Wall, sockets: readonly string[]): Promise<string[]> {
+  if (sockets.length === 0 || wall.kind === "sandbox-exec") return [];
+  const look = 'for (const path of process.argv.slice(1)) try { if (require("fs").statSync(path).isSocket()) console.log(path); } catch {} console.log("looked");';
+  const [program, ...args] = through(wall, [process.execPath, "-e", look, ...sockets], sockets);
+  const said = (await saidBy(program!, args)).split("\n");
+  return said.includes("looked") ? said.filter((line) => sockets.includes(line)) : [...sockets];
 }
 
 /** Nothing listens there, and the port names itself in the error. */
 const DEAD_PROXY = "http://127.0.0.1:9";
 
-/** Changes the variables of a command to match: where there is no wall, web requests are sent nowhere, this machine excepted. */
-export function closeOff(env: Env, { wall, docker = false, project }: { wall?: Wall | undefined; docker?: boolean; project: string }): void {
-  for (const name of Object.keys(env)) if (/^(npm_config_)?(https?|all|ftp|no)?_?proxy$/i.test(name)) delete env[name];
-  if (!wall) {
+/**
+ * Changes the variables of a command to match. Where there is no wall, web requests are sent nowhere, this machine
+ * excepted. But not those of the project's own tests: a mocked request never leaves the program, and a proxy breaks it.
+ */
+export function closeOff(env: Env, { wall, tests = false }: { wall?: Wall | undefined; tests?: boolean | undefined }): void {
+  if (wall || !tests) for (const name of Object.keys(env)) if (/^(npm_config_)?(https?|all|ftp|no)?_?proxy$/i.test(name)) delete env[name];
+  if (wall || !tests) sayOffline(env);
+  if (wall?.closes === "machine") ownGradle(env);
+  if (!wall && !tests) {
     for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY"]) env[name] = env[name.toLowerCase()] = DEAD_PROXY;
     env.NO_PROXY = env.no_proxy = ["localhost", "127.0.0.1", "::1", "0.0.0.0", hostname()].join(",");
     // Node reads the others only when it is told to.
     env.NODE_USE_ENV_PROXY = "1";
   }
-  env.COMPOSE_PROJECT_NAME = project;
-  if (docker) return;
+  // Should a script point docker compose at the person's Docker again, it does not find their project.
+  env.COMPOSE_PROJECT_NAME = "markscheme-check";
   for (const name of ["DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "CONTAINER_CONNECTION", "TESTCONTAINERS_HOST_OVERRIDE"]) delete env[name];
   env.DOCKER_HOST = env.CONTAINER_HOST = env.CONTAINERD_ADDRESS = CLOSED_DOCKER;
 }

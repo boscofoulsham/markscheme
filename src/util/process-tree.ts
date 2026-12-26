@@ -21,9 +21,9 @@ interface Row {
   started: string;
 }
 
-function linuxRows(): Row[] {
+function linuxRows(names = readdirSync("/proc")): Row[] {
   const rows: Row[] = [];
-  for (const name of readdirSync("/proc")) {
+  for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
     try {
       const text = readFileSync(`/proc/${name}/stat`, "utf8");
@@ -36,6 +36,9 @@ function linuxRows(): Row[] {
   }
   return rows;
 }
+
+/** Tells a process from a later one with the same pid: when it started. Empty when that is not known (Linux only). */
+export const startedAt = (pid: number): string => (process.platform === "linux" ? linuxRows([String(pid)])[0]?.started : undefined) ?? "";
 
 function psRows(): Row[] {
   const ps = findBinary("ps", process.env, currentRepositories());
