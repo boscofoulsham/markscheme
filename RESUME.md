@@ -5,7 +5,7 @@ Updated 27 December 2026. **v3.0.0 is released.** The design, and why it changed
 ## What is measured
 
 - The held-out splits were run once, on the code of this version. The results are in [the guide](docs/done-check.md#benchmark-on-seeded-lies). They are no longer held out for whoever has read them.
-- Fresh reviews of each part ended with nothing high or medium open.
+- Every high or medium fault that the fresh reviews found is fixed. The last fixes were tested but not reviewed again: three in `improve`, and git signing in the done check.
 
 ## Not run live
 
