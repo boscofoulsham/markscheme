@@ -1,6 +1,6 @@
 # Changelog
 
-Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v3`: the `v3` tag moves to each v3 release. `v1` and `v2` stay where they are, so a workflow that names them does not change.
+Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`. Its tags `v1` and `v2` stay where they are, so a workflow that names them does not change. Version 3.0.0 adds commands to the CLI and changes nothing in the action's inputs or outputs.
 
 ## 3.0.0 (27 December 2026)
 

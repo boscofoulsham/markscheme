@@ -11,7 +11,7 @@ The report holds every case input and output, like `results.json`. On a public r
 1. Set `publish-report: "true"` on the step that publishes. In the three-job template, that is the `publish` job:
 
    ```yaml
-   - uses: boscofoulsham/markscheme@v3
+   - uses: boscofoulsham/markscheme@v2
      with:
        mode: publish
        publish-report: "true"

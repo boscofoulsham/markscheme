@@ -1,6 +1,6 @@
 # Where v3 stands
 
-Updated 27 December 2026. **v3.0.0 is released.** The design, and why it changed after reviews, is in [docs/V3.md](docs/V3.md).
+Updated 27 December 2026. **v3.0.0 is on `main`.** Its tag is not made yet: a cloud session cannot push tags, so it takes a release in the browser. The design, and why it changed after reviews, is in [docs/V3.md](docs/V3.md).
 
 ## What is measured
 
