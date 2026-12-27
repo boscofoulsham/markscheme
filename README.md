@@ -110,6 +110,14 @@ With no check, none of the false ones is caught. The projects are small and inve
 
 Everything else is in [docs/done-check.md](docs/done-check.md): how it decides, settings, the hook, the MCP tools, troubleshooting and the JSON.
 
+## Part of a set
+
+Each works alone. Together they are one setup for running agents:
+
+- [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace): the memory, and the live list of jobs.
+- **markscheme**: this repo, checks whether "done" is true.
+- [longrun](https://github.com/boscofoulsham/longrun): long jobs that survive being cut off. It can't sign in to mcp-commonplace yet, so for now it keeps its jobs in local files.
+
 ## The loop governor
 
 A review loop that keeps finding the same kind of failure will not be fixed by one more round. `markscheme loop` records each round and answers `continue`, `diagnose`, `redesign` or `stop`. It refuses further rounds until a diagnosis is written down. It asks no model. The stop hook uses it too.
