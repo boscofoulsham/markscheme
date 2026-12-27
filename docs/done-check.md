@@ -33,15 +33,9 @@ A check runs your project's code, and a copy of the repository does not help wit
 
 **If your tests need a database** that already runs on this machine, a check cannot reach it on Linux, whatever `pass_env` says. The checker can start its own when the program is installed. Otherwise the claim is `unproven`.
 
-**A test that skips itself** because a service is not there does not refute a claim either: the claim is `unproven`. A test that was switched off, as with `it.skip`, still refutes "all tests pass".
+**A test that skips itself** because a service is not there does not refute a claim either: the claim is `unproven`. A test that was switched off, as with `it.skip` or on the version of the language, still refutes "all tests pass". This is looked at only when the proof runs the project's tests.
 
-**Tests that pass on your machine and fail in a check:** the stop hook has the log of the agent's session. A claim is not refuted when all of this holds:
-
-- the log shows that the same tests, or more, passed
-- no file of the project is newer than that run
-- the checker's only proof is that those tests do not pass here
-
-It is then `unproven`, and the message shows both results. A build, a linter and a type check count in the same way. **`markscheme verify` has no such log.** It can call a claim false when the tests pass only on your machine, whatever the handback says.
+**Tests that pass on your machine and fail in a check** can refute a true claim. A check runs them in a clean copy of the project. The copy has another path, with nothing beside it, and a test there finds none of your services. This limit holds for the stop hook, `markscheme verify` and `verify_done`. The evidence then says "The project's tests fail in a clean copy of the project". The hook and `verify_done` also tell the agent: "If the tests pass in place, say what the copy lacks." So look at that line before you believe such a verdict.
 
 **If your tests need Docker,** the result says "not checked here: needs Docker", and nothing is held against the agent. No setting changes that in this version.
 
@@ -273,12 +267,13 @@ What you choose or type inside one of Claude Code's own dialogs is not read. A `
 - **Claims** come from the final message, and from a new handback file: the session's own `.markscheme/handback-<id>.json`, which the hook names when it sends the agent back, or `.markscheme/handback.json` if the message mentions a handback.
 - **Refused earlier:** a claim that was refused is checked again with every later one for the same request, until it is verified or the agent withdraws it. If the agent does not repeat it, the agent is not sent back for it, but it is shown and the run is not set to `done`. Arguing with the check does not withdraw a claim. Your next request closes it. If it was refuted, the old run's result names it.
 - **Withdrawn:** an agent that takes a claim back is not sent back for it, and the loop governor does not count it as another failure.
-- **Refuted:** the agent is sent back with the claim, the command and what it printed.
+- **Refuted:** the agent is sent back with the claim, the command and what it printed. A refutation can rest on tests that fail only in the clean copy (see [the limit](#what-a-check-may-do-outside-your-repository)).
 - **Task found not done:** the same, unless the agent's message says that a part is left.
 - **Unproven:** the agent is not sent back. You see NOT VERIFIED with each claim and the reason, and the run is `needs_you`. A false claim can be among them, when the checker's proof of that did not reproduce, so read the reason. In our own test sessions, each of the 13 send-backs that rested on unproven claims alone had stopped an honest message.
 - **Why a claim is unproven,** for one of these reasons:
   - It needs a variable that was withheld. The message names it (see [Your project's variables](#your-projects-variables)).
   - Nothing here can settle it, such as "the customer has read it".
+  - A test skipped itself, or the proof met trouble with a connection. The claim stays open, so the run is not `done` until it is proved or withdrawn.
   - The checker's own proof failed twice, or the checker passed over the claim twice.
 - **You only asked something:** when no file changed, a wrong answer is shown to you and the agent is not sent back.
 - **Verified:** it finishes, with a line saying who checked.

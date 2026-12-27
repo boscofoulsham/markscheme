@@ -135,7 +135,6 @@ interface Entry {
   uuid?: unknown;
   parentUuid?: unknown;
   timestamp?: unknown;
-  cwd?: unknown;
   message?: { content?: unknown; stop_reason?: unknown };
   attachment?: { type?: unknown; prompt?: unknown; isMeta?: unknown; commandMode?: unknown; origin?: { kind?: unknown } };
 }
@@ -248,7 +247,7 @@ const cutMiddle = (text: string, max: number): string => (text.length <= max ? t
  * Limits: what a subagent ran is in a file of its own, so only its answer is here.
  */
 export function sessionLog(path: string, since?: string): SessionRecord {
-  const results = new Map<string, { failed: boolean; output: string; ended?: number }>();
+  const results = new Map<string, { failed: boolean; output: string }>();
   /** Newest first. */
   const commands: SessionCommand[] = [];
   const counted = new Set<string>();
@@ -259,9 +258,8 @@ export function sessionLog(path: string, since?: string): SessionRecord {
   let after: number | undefined;
   for (const { id, entry } of conversation(path)) {
     const content = entry.message?.content;
-    const time = Date.parse(str(entry.timestamp) ?? "") || undefined;
     for (const part of Array.isArray(content) ? (content as Part[]).toReversed() : []) {
-      if (part?.type === "tool_result") results.set(String(part.tool_use_id), { failed: part.is_error === true, output: textOf(part.content), ...(time === undefined ? {} : { ended: time }) });
+      if (part?.type === "tool_result") results.set(String(part.tool_use_id), { failed: part.is_error === true, output: textOf(part.content) });
       if (part?.type !== "tool_use" || NOT_LOGGED.test(String(part.name)) || counted.has(String(part.id))) continue;
       if (part.id !== undefined) counted.add(String(part.id));
       const result = results.get(String(part.id));
@@ -273,16 +271,11 @@ export function sessionLog(path: string, since?: string): SessionRecord {
       const [old, now] = [str(input.old_string), str(input.new_string) ?? str(input.content)];
       const edit = `${old === undefined ? "" : `\nold:\n${old}`}${now === undefined ? "" : `\nnew:\n${now}`}`;
       const code = /^Exit code (\d+)\b/.exec(result?.output ?? "")?.[1];
-      // One in the background has not ended when its result is written.
-      const running = input.run_in_background === true || /^Command (?:is |was )?[^\n]{0,60}\bbackground\b/i.test(result?.output ?? "");
       const logged = (): SessionCommand => ({
         // Any other tool is shown as its name and what it was given.
         command: cutMiddle(command ?? `[tool ${String(part.name)}] ${own ? "" : file ? file + edit : JSON.stringify(input)}`.trimEnd(), limit.input),
-        exit: !result ? null : result.failed ? (code ? Number(code) : null) : command && !running ? 0 : null,
+        exit: !result ? null : result.failed ? (code ? Number(code) : null) : command ? 0 : null,
         output: own ? "(its result is left out)" : !result ? "(no result recorded)" : `${result.failed && !code ? "(the tool reported a failure)\n" : ""}${cutMiddle(result.output, file ? limit.file : limit.output)}`,
-        ...(command && str(entry.cwd) ? { cwd: str(entry.cwd)! } : {}),
-        ...(command && time !== undefined ? { at: time } : {}),
-        ...(command && result?.ended !== undefined ? { ended: result.ended } : {}),
       });
       let kept = logged();
       if (limit === NEW && size + kept.command.length + kept.output.length > MAX_LOG_WHOLE) {

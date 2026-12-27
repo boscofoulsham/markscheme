@@ -17,7 +17,7 @@ import { basename, join, parse, relative, resolve } from "node:path";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunStatus, RunStore } from "../runstate/types.ts";
 import { findRepository } from "../util/git.ts";
-import type { SessionCommand } from "../verify/session-log.ts";
+import { askWhatLacks } from "../verify/clean-copy.ts";
 import type { ClaimResult, HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
@@ -53,8 +53,6 @@ export interface CheckOptions {
   store?: RunStore | null;
   /** What the agent ran since the request, as session-log.ts writes it. */
   sessionLog?: string;
-  /** The same as a list, with the times. */
-  ran?: SessionCommand[];
   /** The stand-in checker for tests is never used here, whatever the settings say. */
   refuseFake?: boolean;
 }
@@ -132,6 +130,8 @@ function howToAnswer(file: string): string {
 
 function refutedReason(result: VerifyResult, file: string): string {
   const lines = ["[markscheme] An independent check refuted what you said. You cannot finish on it."];
+  const lacks = askWhatLacks(result);
+  if (lacks) lines.push(lacks);
   for (const claim of result.claims.filter((c) => c.verdict === "refuted")) {
     lines.push("", claim.implicit ? "The task as asked is not done." : `Claim: ${clip(claim.text, 300)}`, `Why: ${clip(claim.evidence, 500)}`);
     for (const proof of claim.proofs.filter((p) => p.replay === "reproduced").slice(0, 2)) {
@@ -519,8 +519,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   saveState(env, app.id, sessionId, state);
 
   const ran = event.log?.(turn.since);
-  const commands = ran && redacted(ran.commands, env);
-  const log = ran && `${ran.leftOut > 0 ? `(the ${ran.leftOut} oldest commands are left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(commands!, ran.before)}`;
+  const log = ran && `${ran.leftOut > 0 ? `(the ${ran.leftOut} oldest commands are left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(redacted(ran.commands, env), ran.before)}`;
 
   // The check is stopped a little before the app's own limit, so the person sees "not checked" and not silence.
   const deadline = Date.now() + budgetMs;
@@ -543,7 +542,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
           // Given even when there is a file: a thin file must not hide a false "done", and only the message says
           // whether the agent was open about what is left.
           ...(message ? { finalMessage: message } : {}),
-          ...(log !== undefined ? { sessionLog: log, ran: commands! } : {}),
+          ...(log !== undefined ? { sessionLog: log } : {}),
         }),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {

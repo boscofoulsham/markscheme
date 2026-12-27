@@ -8,6 +8,7 @@ import { createVerifyTools, type VerifyDeps, type VerifyToolOptions } from "../s
 import { registerTool, ToolTable, type ToolContext } from "../src/mcp/tools.ts";
 import { toolTable } from "../src/mcp/index.ts";
 import { finalStatus, runsUrl } from "../src/runstate/index.ts";
+import { IN_COPY } from "../src/verify/clean-copy.ts";
 import type { HandbackInput, VerifyResult } from "../src/verify/types.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "mcp-tools-"));
@@ -61,6 +62,9 @@ describe("verify tools", () => {
     expect(out.isError).toBeUndefined();
     expect(out.text).toContain("REFUTED");
     expect(out.text).toContain("Do not report this as done");
+    expect(out.text).not.toContain("what the copy lacks");
+    const tests = { ...result(), claims: [{ ...result().claims[0]!, evidence: `${IN_COPY}one test fails` }] };
+    expect((await tools(fake({ runDoneCheck: async () => tests })).verify_done!.call(args, ctx())).text).toContain("then call verify_done again. If the tests pass in place, say what the copy lacks.");
     const s = out.structured as any;
     expect(s.status).toBe("done");
     expect(s.verdict).toBe("refuted");

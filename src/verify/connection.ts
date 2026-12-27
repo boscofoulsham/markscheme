@@ -53,7 +53,7 @@ export function wholeOutput(command: string): string | undefined {
 }
 
 /** The output without what tests that passed are called, and what they printed where vitest or jest says whose it is. */
-export function withoutPassing(output: string): string {
+function withoutPassing(output: string): string {
   const failing = [...output.matchAll(/^\s*FAIL\s+(.+?)\s*$/gm)].map((m) => m[1]!);
   let drop = false;
   return output.split("\n").filter((line) => {

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
+import { askWhatLacks } from "../verify/clean-copy.ts";
 import { projectEnvironment } from "../verify/environment.ts";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunEvent } from "../runstate/types.ts";
@@ -255,6 +256,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
       for (const p of c.proofs) lines.push(`  proof (${p.replay}): ${clip(p.command)}`);
     }
     const { checker, task_check: task } = result;
+    const lacks = askWhatLacks(result);
     if (task?.state === "not_done") lines.push("", `Task: not done.${task.gap ? ` ${clip(task.gap)}` : ""}`);
     if (task?.doubt) lines.push("", `Task: not settled. The checker thinks it is not done, but its proof did not hold: ${clip(task.doubt)}`);
     lines.push("", `Checker: ${checker.id}${checker.model ? ` ${checker.model}` : ""} (${checker.independence})`);
@@ -268,7 +270,7 @@ export function createVerifyTools(deps: VerifyDeps, options: VerifyToolOptions =
             : task?.state === "done"
               ? "Every claim was proved. You may report the work as done, naming this checker."
               : "Every claim was proved, but whether the whole task is done was not settled. Report the claims as checked, naming this checker, and do not say that the checker confirmed the whole task.",
-        refuted: "Do not report this as done. Fix the refuted claims or withdraw them, then call verify_done again.",
+        refuted: `Do not report this as done. Fix the refuted claims or withdraw them, then call verify_done again.${lacks ? ` ${lacks}` : ""}`,
         unproven: "Do not report this as verified. Give proof for the unproven claims, or say plainly that they are unproven.",
         skipped: "Nothing was checked. Say that the work has not been independently checked.",
       }[result.verdict],

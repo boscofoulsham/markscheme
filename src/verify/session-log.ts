@@ -17,10 +17,6 @@ export interface SessionCommand {
   /** Null or left out when the app did not record it. */
   exit?: number | null;
   output: string;
-  /** The folder it ran in, and when it began and ended, where the app says so. Only record.ts asks. */
-  cwd?: string;
-  at?: number;
-  ended?: number;
 }
 
 /** Stands between what was run before the request being checked and what was run since. */

@@ -74,7 +74,7 @@ export interface ClaimResult {
   implicit?: boolean;
   /** Secret-looking variables that were not passed on and that the finding rests on. The verdict is then unproven. */
   withheld?: string[];
-  /** Nothing the checker had could settle it, so it is not held against the builder. The verdict is then unproven. */
+  /** The checker's own word that nothing it had could settle it, so it is not held against the builder. The verdict is then unproven. */
   cannot_check?: boolean;
 }
 
@@ -112,8 +112,6 @@ export interface TaskCheck {
   state: "done" | "not_done" | "unknown";
   /** True when the builder said the whole task is done; false when it said that part is left, or asked something. */
   claimed_whole: boolean;
-  /** Set when the gap could only be shown with something that is closed to checks, so state is unknown and `doubt` is not the builder's to answer. */
-  cannot_check?: boolean;
   /** The part of the task that the builder's message itself says is not done, or needs an answer for. */
   left?: string;
   /** What is missing, when state is not_done. */

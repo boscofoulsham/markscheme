@@ -345,6 +345,20 @@ describe("runDoneCheck", () => {
       expect(cannot.requests).toHaveLength(1);
     });
 
+    it("keeps a claim open that it called false at first, whatever it says when asked again", async () => {
+      writeFileSync(join(repo, "package.json"), '{"scripts":{"test":"node --test --test-reporter=tap"}}');
+      const cannot = { verdict: "unproven", cannot_check: true, reason: "Redis is closed", proofs: [] };
+      for (const test of ["(t) => t.skip('needs Redis')", "() => { throw new Error('connect ECONNREFUSED 127.0.0.1:6379'); }"]) {
+        writeFileSync(join(repo, "a.test.js"), `require("node:test")("a", ${test});\n`);
+        const exit_code = test.includes("throw") ? 1 : 0;
+        const adapter = saying({ verdict: "refuted", proofs: [{ command: "npm test", exit_code, output_contains: "# pass 0" }] }, cannot);
+        const { claims: [claim] } = await runDoneCheck(input, options([adapter], { fresh: true }));
+        expect(adapter.requests).toHaveLength(2);
+        expect(claim).toMatchObject({ verdict: "unproven", evidence: expect.stringContaining("Redis is closed") });
+        expect(claim).not.toHaveProperty("cannot_check");
+      }
+    });
+
     it("tells the checker what it can still reach", async () => {
       const prompt = async (more: object): Promise<string> => { const adapter = saying({}); await runDoneCheck(input, options([adapter], { fresh: true, ...more })); return adapter.requests[0]!.prompt; };
       const open = await prompt({ wall: { why: "made up" } });

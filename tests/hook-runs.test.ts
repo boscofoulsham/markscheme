@@ -9,6 +9,7 @@ import { SETUP_VERSION } from "../src/agents/trusted.ts";
 import { runHook, type CheckOptions, type GovernorState } from "../src/hook/index.ts";
 import { cmdRuns } from "../src/runstate/index.ts";
 import { LocalRunStore } from "../src/runstate/local.ts";
+import { IN_COPY } from "../src/verify/clean-copy.ts";
 import { REQUEST_MARK } from "../src/verify/session-log.ts";
 import type { CarriedClaim, HandbackInput, TaskCheck, Verdict, VerifyResult } from "../src/verify/types.ts";
 
@@ -544,6 +545,31 @@ describe("what the checker is given and what it may not settle", () => {
     const { blocked, message } = await stop("Deploy it.", "Deployed.", check as unknown as Answer);
     expect([blocked, message]).toEqual([false, expect.stringContaining('Not proved: "deployed"')]);
     expect((await runs())[0]?.status).toBe("needs_you");
+  });
+
+  it("a claim that the check could not test is not in the send-back, and keeps the run open until it is proved or withdrawn", async () => {
+    const first: Answer = { claims: [["it rounds", "refuted"], ["the Redis tests pass", "unproven"]], task: { state: "not_done", gap: "no rounding" } };
+    const second: Answer = { claims: [["it rounds", "verified"]], task: { state: "done", claimed_whole: true } };
+    for (const [end, status] of [[{ text: "the Redis tests pass" }, "needs_you"], [{ text: "the Redis tests pass", verdict: "verified" }, "done"], [{ text: "the Redis tests pass", withdrawn: true }, "done"]] as [Partial<CarriedClaim>, string][]) {
+      const { blocked, reason, message } = await stop("Round the total.", "It rounds. The Redis tests pass.", first);
+      expect(blocked).toBe(true);
+      expect(reason).toContain("Claim: it rounds");
+      expect(reason).not.toContain("Redis");
+      expect(message).toContain('Not proved: "the Redis tests pass"');
+      const after = await stop(null, "It rounds now.", { ...second, carried: [end] });
+      expect(calls.at(-1)?.input.claims.map((c) => c.text)).toContain("the Redis tests pass");
+      expect(after.blocked).toBe(false);
+      expect((await runs()).at(-1)?.status, JSON.stringify(end)).toBe(status);
+    }
+  });
+
+  it("when tests failed in a clean copy, the agent is asked what the copy lacks", async () => {
+    const check = answer({ claims: [["all tests pass", "refuted"]] });
+    expect((await stop("Fix Price.", "All tests pass.", check as unknown as Answer)).reason).not.toContain("what the copy lacks");
+    check.claims[0]!.evidence = `${IN_COPY}One fails. Ran: npm test (exit 1).`;
+    const { reason } = await stop("Fix Price again.", "All tests pass.", check as unknown as Answer);
+    expect(reason).toContain("If the tests pass in place, say what the copy lacks.");
+    expect(reason).toContain("Why: The project's tests fail in a clean copy of the project. One fails.");
   });
 
   it("an answer to a question put first goes on with the run", async () => {

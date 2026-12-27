@@ -28,7 +28,7 @@ import { DEFAULT_PROOF_TIMEOUT_MS, refusalsIn, shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
 import { clearHolder, COPY_VARIABLE, makeHolder, stopLeftovers, sweepHolders, temporaryOf } from "./holder.ts";
 import { redactResult } from "./redact.ts";
-import { LOG_FILE, SESSION_LOG, type SessionCommand } from "./session-log.ts";
+import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
 import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
 import { findWall, type FoundWall } from "./wall.ts";
@@ -63,8 +63,6 @@ export interface DoneCheckOptions {
    * and the proofs can read it, so that what was done on the outside is judged without doing it again.
    */
   sessionLog?: string;
-  /** The same commands as a list. A pass among them that is still good is not refuted by the same run failing here (record.ts). */
-  ran?: readonly SessionCommand[];
   /** What closes the network to the check. Looked for when it is left out. */
   wall?: FoundWall;
   signal?: AbortSignal;
@@ -154,7 +152,7 @@ async function cacheFile(opts: DoneCheckOptions, project: ProjectEnvironment, re
     return undefined;
   }
   const key = createHash("sha256")
-    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env), ...(opts.sessionLog === undefined ? [] : [createHash("sha256").update(opts.sessionLog).update(JSON.stringify(opts.ran ?? [])).digest("hex")])]))
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env), ...(opts.sessionLog === undefined ? [] : [createHash("sha256").update(opts.sessionLog).digest("hex")])]))
     .digest("hex");
   return join(dir, `${key}.json`);
 }
@@ -302,7 +300,7 @@ function failedProofs(parsed: ParsedFindings, result: VerifyResult, refused: Rea
     return now?.verdict === "unproven" ? [{ claim, text, why: now.evidence }] : [];
   });
   const claims = [...decided, ...passedOver].sort((a, b) => a.claim - b.claim);
-  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown" && !result.task_check.withheld && !result.task_check.cannot_check;
+  const lostGap = parsed.task?.verdict === "not_done" && result.task_check?.state === "unknown" && !result.task_check.withheld;
   return { claims, ...(lostGap ? { task: `The earlier checker said the task is not done, but its proof did not hold. Its reason: ${parsed.task!.reason}` } : {}) };
 }
 
@@ -472,7 +470,6 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       wall: found,
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
       ...(opts.sessionLog === undefined ? {} : { sessionLog: opts.sessionLog }),
-      ...(opts.ran ? { ran: opts.ran } : {}),
     });
 
     /** What the checker says when asked again about the lost verdicts alone, or undefined when it could not be asked. */
@@ -502,8 +499,12 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     // Not when a proof could not be run here at all: a second one would meet the same trouble.
     if ((failed.claims.length > 0 || failed.task !== undefined) && !settled.warnings.some((w) => w.startsWith(REPLAY_TROUBLE))) {
       const second = await askAgain(first.parsed, failed).catch(() => undefined);
-      if (second) settled = mergeSecondLook(settled, await settle(withoutRefusals(second, refusalsIn(refusals)).parsed), failed.task !== undefined);
-      else settled.warnings.push("a claim or the task was left open, and the checker could not be asked again");
+      if (second) {
+        settled = mergeSecondLook(settled, await settle(withoutRefusals(second, refusalsIn(refusals)).parsed), failed.task !== undefined);
+        // Called false at first, so it is not let go because that could not be shown.
+        const doubted = first.parsed.findings.filter((f) => f.verdict === "refuted").map((f) => first.parsed.claims[f.claim]!.text);
+        for (const claim of [...settled.claims, ...(settled.carried ?? [])]) if (doubted.includes(claim.text)) delete claim.cannot_check;
+      } else settled.warnings.push("a claim or the task was left open, and the checker could not be asked again");
     }
     const result: VerifyResult = { ...settled, usage: { ...usage, ms: elapsed() } };
     if (abort.signal.aborted) return await skip("the check was interrupted");

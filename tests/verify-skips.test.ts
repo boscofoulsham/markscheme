@@ -2,10 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ownRun } from "../src/verify/record.ts";
+import { askWhatLacks } from "../src/verify/clean-copy.ts";
 import { settleFindings } from "../src/verify/settle.ts";
-import type { SessionCommand } from "../src/verify/session-log.ts";
-import { skippedItself, skipsIn } from "../src/verify/skips.ts";
+import { noneRan, onlyTests, skippedItself, skipsIn } from "../src/verify/skips.ts";
 
 let repo: string;
 beforeEach(() => { repo = mkdtempSync(join(tmpdir(), "ms-skip-test-")); });
@@ -38,10 +37,27 @@ describe("a test that is skipped", () => {
     expect(skipsIn("#[ignore = \"requires docker\"]\nfn x() {}").off).toBe(false);
   });
 
-  const why = (output: string, command = "npm test", exit = 0): string | undefined => {
-    const run = ownRun(command, output, exit, repo);
-    return run && skippedItself(run, output, repo);
-  };
+  it("on the version of the language is switched off, as that is the same everywhere", () => {
+    const code = [
+      "@pytest.mark.skipif(sys.version_info >= (3, 0), reason='broken, fix later')\ndef test_x(): pass", "@pytest.mark.skipif('sys.version_info > (3,)', reason='x')\ndef test_x(): pass", "it.skipIf(process.versions.node > '1')('x', () => {})", "test('x', { skip: process.version !== 'v1' }, () => {})",
+      "def test_x():\n    if sys.version_info >= (3,):\n        pytest.skip('x')",
+    ];
+    for (const each of code) expect(skipsIn(`${each}\n${asked[9]}`), each).toEqual({ off: true, asked: false });
+    expect(skipsIn(`if sys.version_info < (3, 11):\n    import tomli\n${asked[9]}`)).toEqual({ off: false, asked: true });
+  });
+
+  it("is looked at only in a run of the project's tests that does nothing else", () => {
+    put({ "package.json": '{"scripts":{"test":"node --test","import":"node import.js","start":"node app.js"}}', "test/a.test.js": "", "import.js": "" });
+    for (const command of ["npm test", "npm test 2>&1 | tail -20", "npx vitest run; echo done", "node --test test/a.test.js", "python -m pytest -q -rs", "redis-server --port 1 & sleep 1; npm test"]) expect(onlyTests(command, repo, {}), command).toBe(true);
+    for (const command of ["npm run import", "npm start", "node import.js", "npm test; node import.js", "npm test && git diff --exit-code", "cat out.txt", "grep skip test/a.test.js"]) expect(onlyTests(command, repo, {}), command).toBe(false);
+  });
+
+  it("is not the same as a test that is not there, nor is a file that the copy lacks", () => {
+    for (const output of ["no tests ran in 0.01s", "3 deselected in 0.01s", "ERROR: file or directory not found: tests/test_x.py", "ERROR: not found: /a/test_x.py::test_y", "No test files found, exiting with code 1", "Could not find '/a/test/x.test.js'", "# tests 0"]) expect(noneRan(output), output).toBe(true);
+    for (const output of ["Module not found: Error: Can't resolve '../shared'", "Error: Could not find 'fixtures/a.json'", "1 failed, 3 deselected in 0.01s", "# tests 10"]) expect(noneRan(output), output).toBe(false);
+  });
+
+  const why = (output: string, command = "npm test", exit = 0): string | undefined => skippedItself(command, output, exit, repo);
   const plain = "ℹ pass 1\nℹ fail 0\nℹ skipped 1";
   it("for want of something shows nothing, going by the output or by the test's file", () => {
     put({ "package.json": '{"scripts":{"test":"node --test"}}' });
@@ -68,17 +84,12 @@ describe("settling a refutation that rests on the project's own tests", () => {
   const proof = (command: string, output_contains = "", exit_code = 0) => ({ command, exit_code, output_contains });
   const settle = (proofs: object[], more: object = {}) => settleFindings({ input: { task: "", claims: [{ text: "All tests pass" }], files_changed: [], commands_run: [] }, findings: [{ claim: 0, verdict: "refuted", reason: "one is skipped", proofs }], repo, env, ...more });
   const skips = proof("npm test 2>&1 | tail -20", "# skipped 1");
-  const ran = async (command: string, output: string): Promise<SessionCommand[]> => {
-    await new Promise((done) => setTimeout(done, 20));
-    const at = Date.now();
-    await new Promise((done) => setTimeout(done, 20));
-    return [{ command, output, exit: 0, cwd: repo, at, ended: Date.now() }];
-  };
-
   it("a skip for want of a service is not checked here, and one that was put in still refutes", async () => {
     project("test('b', async (t) => { if (!process.env.NOT_HERE) return t.skip('Meilisearch is not up'); });");
     const [claim] = (await settle([skips])).claims;
-    expect(claim).toMatchObject({ verdict: "unproven", cannot_check: true, evidence: expect.stringContaining('a test skips itself when something it needs is not there ("Meilisearch is not up"). The checker\'s words: one is skipped') });
+    expect(claim).toMatchObject({ verdict: "unproven", evidence: expect.stringContaining('a test skips itself when something it needs is not there ("Meilisearch is not up"). The checker\'s words: one is skipped') });
+    // Only the checker itself says that nothing could settle it.
+    expect(claim).not.toHaveProperty("cannot_check");
     // Another proof can still show it.
     expect((await settle([skips, proof("grep -x 41 value.txt", "41")])).claims[0]).toMatchObject({ verdict: "refuted" });
     for (const test of ["test.skip('b', () => { throw new Error('x'); });", "test('b', { skip: true }, () => {});", "test('b', (t) => { t.skip(); throw new Error('x'); });"]) {
@@ -87,21 +98,28 @@ describe("settling a refutation that rests on the project's own tests", () => {
     }
   });
 
-  it("a failure gives way to a pass on record, with both results, and not to a file that changed since or to words", async () => {
+  it("another script that prints how many it skipped is not a run of tests", async () => {
+    project("test('b', { skip: !process.env.NOT_HERE }, () => {});");
+    put({ "package.json": '{"scripts":{"test":"node --test","import":"node import.js"}}', "import.js": 'console.log("Imported 5 rows, 2 skipped");\n' });
+    const { claims: [claim] } = await settle([proof("npm run import", "2 skipped")]);
+    expect(claim).toMatchObject({ verdict: "refuted" });
+    expect(claim!.evidence).not.toContain("clean copy");
+  });
+
+  it("a failure says that the tests failed in a clean copy, and a test that is not there says no such thing", async () => {
     project("test('b', () => { if (!process.env.NOT_HERE) throw new Error('boom'); });");
     const fails = proof("npm test", "# fail 1", 1);
-    expect((await settle([fails])).claims[0]).toMatchObject({ verdict: "refuted" });
-    const log = await ran("npm test", "# tests 2\n# pass 2\n# fail 0\n# skipped 0");
-    const { claims: [claim] } = await settle([fails], { ran: log });
-    expect(claim).toMatchObject({ verdict: "unproven", cannot_check: true });
-    expect(claim!.evidence).toMatch(/^On record: `npm test` passed in the session at \d{4}-\d\d-\d\d \d\d:\d\d UTC \("# pass 2"\), and no file of the project has changed since\. .*the same did not pass \("not ok 2 - b"\)/);
-    expect((await settle([fails], { ran: await ran("echo '# pass 2'", "# pass 2") })).claims[0]).toMatchObject({ verdict: "refuted" });
-    // The task, by the same rule.
-    const task = { task: "", claims: [], files_changed: [], commands_run: [] };
+    const result = await settle([fails]);
+    expect(result.claims[0]).toMatchObject({ verdict: "refuted", evidence: expect.stringMatching(/^The project's tests fail in a clean copy of the project\. one is skipped Ran: npm test/) });
+    expect(askWhatLacks(result)).toBe("If the tests pass in place, say what the copy lacks.");
     const answer = { findings: [], task: { verdict: "not_done", reason: "tests fail", proofs: [fails] } };
-    expect((await settle([], { input: { ...task, task: "make the tests pass" }, findings: answer, ran: log })).task_check).toMatchObject({ state: "unknown", cannot_check: true, doubt: expect.stringContaining("On record") });
-    expect((await settle([], { input: { ...task, task: "make the tests pass" }, findings: answer })).task_check).toMatchObject({ state: "not_done" });
-    put({ "value.txt": "42\n" });
-    expect((await settle([fails], { ran: log })).claims[0]).toMatchObject({ verdict: "refuted" });
+    const task = await settle([], { input: { task: "make the tests pass", claims: [], files_changed: [], commands_run: [] }, findings: answer, finalMessage: undefined });
+    expect(task.task_check).toMatchObject({ state: "not_done" });
+    expect(askWhatLacks(task)).toBeDefined();
+    for (const other of [proof("node --test --test-reporter=tap test/none.test.js", "Could not find", 1), proof("grep -x 41 value.txt", "41")]) {
+      const { claims: [claim], ...rest } = await settle([other]);
+      expect(claim, other.command).toMatchObject({ verdict: "refuted", evidence: expect.not.stringContaining("clean copy") });
+      expect(askWhatLacks({ ...rest, claims: [claim!] })).toBeUndefined();
+    }
   });
 });

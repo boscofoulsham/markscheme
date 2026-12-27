@@ -103,10 +103,12 @@ describe("a check that stays inside", () => {
     const findings = { findings: [finding(0, "refuted", "node up.js", "Cannot connect", 1), finding(2, "refuted", "bash -x test.sh", "docker compose", 127), finding(3, "refuted", "bash -x test.sh", "docker compose", 1), { claim: 1, verdict: "unproven", cannot_check: true, reason: "this needs Docker", proofs: [] }], task: task("not_done", "node up.js", { proofs: [{ command: "node up.js", exit_code: 1, output_contains: "" }] }) };
     const result = await settleFindings({ input: input(["a", "b", "c", "d"]), findings, repo, env });
     for (const claim of result.claims) {
-      expect(claim).toMatchObject({ verdict: "unproven", cannot_check: true });
+      expect(claim.verdict).toBe("unproven");
+      // The checker's own word, and never the code's.
+      expect(claim.cannot_check).toBe(claim.text === "b" ? true : undefined);
       expect(claim.evidence).toMatch(/^not checked here: needs Docker\. /);
     }
-    expect(result.task_check).toMatchObject({ state: "unknown", cannot_check: true });
+    expect(result.task_check).toMatchObject({ state: "unknown", doubt: expect.stringContaining("needs Docker") });
   });
 
   it.each([
