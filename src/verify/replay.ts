@@ -19,7 +19,7 @@ import { currentRepositories, findBinary, isExecutableFile, isUnder } from "../a
 import { onInterrupt } from "../util/interrupt.ts";
 import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
-import { changesStart, isSearchPath, signNothing } from "../util/start-variables.ts";
+import { changesStart, isSearchPath } from "../util/start-variables.ts";
 import { connectionTrouble } from "./connection.ts";
 import { partsInside } from "./environment.ts";
 import { parse, segments, shellScript, type Parsed, type Script, type Segment } from "./shell.ts";
@@ -268,6 +268,8 @@ function environmentFailure(output: string, exitCode: number | null, repo: strin
   if (/could not determine executable to run/.test(output)) return "a program the command needs is not installed";
   if (/container name \S+ is already in use|port is already allocated/.test(output)) return "a container of that name or on that port was already there";
   if (/Timeout waiting to lock [\s\S]{0,300}in use by another Gradle instance/.test(output)) return "another Gradle was using the same cache";
+  // Not switched off for checks: git would then tell a checker that signing is off when it is on.
+  if (/failed to write commit object|unable to sign the tag|gpg failed to sign the data/.test(output)) return "git could not sign a commit or tag, as the key is not within reach of a check";
   if (/sandbox_apply: Operation not permitted/.test(output)) return "the command makes a sandbox of its own, which cannot be done inside markscheme's";
   if (/\bENOSPC\b|No space left on device|heap out of memory|Cannot allocate memory/.test(output)) return "the machine ran out of disk or memory";
   const node = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(output)?.[1];
@@ -391,7 +393,6 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
       const kept = v === undefined ? undefined : isSearchPath(name) ? partsInside(v, opts.cwd) : changesStart(name) ? undefined : v;
       return kept === undefined ? [] : [[name, kept]];
     })) as NodeJS.ProcessEnv;
-    signNothing(env);
     const { path, bash, remove } = proofPath(env, opts.cwd);
     if (path !== undefined) env.PATH = path;
     const failed = (reason: string): void => (remove(), resolve({ exitCode: null, output: reason, timedOut: false, truncated: false, ms: performance.now() - started }));

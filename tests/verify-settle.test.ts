@@ -197,11 +197,20 @@ describe("a check that stays inside", () => {
   });
 });
 
-describe("a commit in a check", () => {
-  it("is not signed, whatever the person's git says", async () => {
+describe("a check where git is set to sign", () => {
+  const signed = (): Record<string, string | undefined> => {
     writeFileSync(join(repo, ".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = /not/there\n");
-    const command = "mkdir a && cd a && git init -q && git commit -q --allow-empty -m first && git tag -m one v1 && git log --format=%s";
-    expect((await settleFindings({ input: input(["it commits"]), findings: [finding(0, "verified", command, "first")], repo, env: { ...env, HOME: repo } })).claims[0]).toMatchObject({ verdict: "verified" });
+    return { ...env, HOME: repo };
+  };
+  it("does not call a claim false because the key is out of reach", async () => {
+    const start = "mkdir a && cd a && git init -q && git";
+    for (const command of [`${start} commit --allow-empty -m first`, `${start} -c commit.gpgsign=false commit -q --allow-empty -m first && git tag -m one v1`, `${start} -c gpg.format=ssh -c user.signingkey='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1xWbG0m1v8oJ0m3m9mYk0rJ0Zc0o3s3p0m0m0m0m0m' commit --allow-empty -m first`]) {
+      expect((await settleFindings({ input: input(["it commits"]), findings: [finding(0, "refuted", command, "", 128)], repo, env: signed() })).claims[0], command).toMatchObject({ verdict: "unproven", evidence: expect.stringContaining("could not sign") });
+    }
+  });
+  it("shows the setting as it is", async () => {
+    const claims = (await settleFindings({ input: input(["signing is off", "signing is on"]), findings: [finding(0, "verified", "git config --get commit.gpgsign", "false"), finding(1, "verified", "git config --get commit.gpgsign", "true")], repo, env: signed() })).claims;
+    expect(claims.map((c) => c.verdict)).toEqual(["unproven", "verified"]);
   });
 });
 

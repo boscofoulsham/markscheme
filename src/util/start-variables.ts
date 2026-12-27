@@ -35,13 +35,3 @@ export const isSearchPath = (name: string): boolean => /^(PYTHONPATH|RUBYLIB|PER
 export function changesStart(name: string): boolean {
   return BEFORE_NODE.includes(name) || SHELL.test(name) || GIT.test(name) || RUNTIME.test(name);
 }
-
-/** A commit that git is set to sign fails where the key's agent cannot be reached. These come after any setting that is there already. */
-export function signNothing(env: Record<string, string | undefined>): void {
-  let count = Number(env.GIT_CONFIG_COUNT) || 0;
-  for (const key of ["commit.gpgsign", "tag.gpgsign"]) {
-    env[`GIT_CONFIG_KEY_${count}`] = key;
-    env[`GIT_CONFIG_VALUE_${count++}`] = "false";
-  }
-  env.GIT_CONFIG_COUNT = String(count);
-}
