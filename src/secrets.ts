@@ -415,7 +415,7 @@ function assignsCredential(secret: string, before: string, after: string): boole
  * cache_key).
  */
 const CONFIG_SECRET_KEYS =
-  "password|passwd|passphrase|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
+  "password|passwd|passphrase|pass|secret|client_?secret|secret_?key(?:_?base)?|(?:aws_)?secret_?access_?key|api_?key|(?:access|refresh|auth|id|private)_?token|token";
 /** CONFIG_SECRET_KEYS as a whole key, in any letter case. */
 const CONFIG_SECRET_KEY = new RegExp(`^(?:${CONFIG_SECRET_KEYS})$`, "i");
 
@@ -734,14 +734,14 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   { pattern: /("private_?key"\s*:\s*")((?:[^"\\]|\\.)+)/gi, accepts: always },
   // A JSON string field that holds another secret, in any letter case and with or without "_": password, passphrase,
   // secret, client_secret, secret_key, secret_access_key (secretKey and secretAccessKey, as in an S3 or MinIO client's
-  // settings), token, access_token, refresh_token and id_token (an OAuth token response), api_key and apikey, and auth
+  // settings), token, access_token, refresh_token and id_token (an OAuth token response), SessionToken (AWS), api_key and apikey, and auth
   // and identitytoken (a Docker config.json or DOCKER_AUTH_CONFIG). The whole string is the secret (isJsonSecret).
   // It counts whatever its shape (isQuotedSecret), so {"password": "correct-horse-battery-staple"} is redacted, and
   // {"password": "at least 12 characters"} and {"api_key": "<your key>"} are kept. For a bare token, secret or auth
   // (AMBIGUOUS_JSON_KEY) it must not be joined words (isLabelledSecret), so {"token": "next_page_cursor"} is kept.
   {
     pattern:
-      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
+      /("(?:password|passphrase|secret|client_?secret|secret_?(?:access_?)?key|(?:access_?|refresh_?|id_?|session_?)?token|api_?key|auth|identitytoken)"\s*:\s*")((?:[^"\\]|\\.)+)/gi,
     accepts: isJsonSecret,
   },
   // A whole quoted string that a secret name sets, closed by the same quote on the same line (isQuotedSecretLiteral):
@@ -821,7 +821,7 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
   // A password given on the command line of a tool that takes one, after the tool's name (COMMAND_ARGS): curl's -u,
   // -U, --user and --proxy-user user:password (only the password is redacted), the MySQL and MariaDB tools' -p<password>
   // and --password=<password> (MYSQL_COMMANDS; "-p password" with a space asks for the password, and -P is the port),
-  // docker, podman, buildah and skopeo login's -p and --password, and sshpass -p. The password must be a credential
+  // docker, podman, buildah and skopeo login's -p and --password, redis-cli's -a and --pass, and sshpass -p. The password must be a credential
   // literal (isCredentialLiteral), so `curl -u "$USER:$PASS"` and `mysql -p` are kept. The -p of other tools (mkdir -p,
   // cp -p, docker run -p 8080:80, ssh -p 2222) is never read, since each rule starts at its own command's name.
   {
@@ -840,6 +840,15 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
       `((?<![\\w.-])(?:docker|podman|buildah|skopeo)[ \\t]+login${COMMAND_ARGS}[ \\t]+(?:-p[ \\t]*|--password(?:[ \\t]+|=))['"]?)(${CREDENTIAL_CHARS})`,
       "g",
     ),
+    accepts: isCredentialLiteral,
+  },
+  {
+    pattern: new RegExp(`((?<![\\w.-])(?:redis|valkey)-cli${COMMAND_ARGS}[ \\t]+(?:-a[ \\t]*|--pass(?:[ \\t]+|=))['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: isCredentialLiteral,
+  },
+  // echo <password> | docker login --password-stdin.
+  {
+    pattern: new RegExp(`((?<![\\w.-])(?:echo|printf)(?:[ \\t]+-\\w{1,3}){0,3}(?:[ \\t]+['"]?%s(?:\\\\n)?['"]?)?[ \\t]+['"]?)(${CREDENTIAL_CHARS})(?=['"]?[ \\t]{0,20}\\|[^\\n|;]{0,300}--password-stdin)`, "g"),
     accepts: isCredentialLiteral,
   },
   {
@@ -922,6 +931,17 @@ const SECRET_VALUE_RULES: readonly ValueRule[] = [
       `(^[ \\t]*(?:-[ \\t]+)?(?:${CONFIG_SECRET_KEYS}|\\w*?(?:password|passwd|passphrase)|(?:\\w*_)?pwd)[ \\t]*[:=][ \\t]*['"]?)(${CREDENTIAL_CHARS})`,
       "gim",
     ),
+    accepts: isCredentialLiteral,
+  },
+  // NAME=value with no spaces round the "=", as a shell or a person writes it. Code seldom does, so words such as "and"
+  // after it do not make it code: "DB_PASSWORD=hunter2horse and the token is in the vault".
+  {
+    pattern: new RegExp(`((?:^|[\\s;,'"\`(])[A-Z][A-Z0-9_]*=['"]?)(${CREDENTIAL_CHARS})`, "g"),
+    accepts: (secret, before, after) => redactsWholeValue(before.replace(/^[^A-Z]+|=['"]?$/g, ""), secret) && looksLikeCredential(secret) && !looksLikeCodePath(secret) && !/^[([]/.test(after),
+  },
+  // "The password is hunter2horse." in prose.
+  {
+    pattern: /(\b(?:password|passwd|passphrase|pwd)\s*(?:\bis\b|\bwas\b)\s*['"`]?)([^\s'"`,;&#<>()[\]{}]*[^\s'"`,;&#<>()[\]{}.!?:])/gi,
     accepts: isCredentialLiteral,
   },
   // A Slack or Discord webhook URL, whose path is the secret.
@@ -1261,6 +1281,52 @@ export function redactText(text: string, secrets: readonly string[]): string {
   for (const secret of secrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
   for (const rule of SECRET_VALUE_RULES) out = redactMatches(out, rule);
   return out;
+}
+
+/** What a sentence says about a password, as opposed to what the password is. */
+const SAID_OF_A_PASSWORD =
+  /^(?:a|an|the|not|no|now|never|always|too|very|only|also|still|in|on|at|from|for|to|of|with|by|as|and|or|if|it|that|this|what|where|when|how|optional|empty|blank|null|wrong|right|correct|incorrect|invalid|valid|weak|strong|short|long|safe|unsafe|field|input|reset|set|sent|kept|shown|hidden|lost|visible|plain|string|text|must|should|will|can|may|\w+(?:ed|ing|able|ible))$/i;
+const TYPED_ASSIGNMENT = /(?<![\w$])([A-Za-z_]\w*)(=\s*['"]?)([^\s'"`;,&]+)/g;
+/**
+ * "password is X", "password is: X", "Password: X", "**Password:** X", and the same of an API key. Group 1 is what
+ * comes before the value and is kept, 2 the name, 3 the separator, then a quoted value (4 the quote, 5 the text) or a
+ * bare word (6). Markdown marks are taken only where one is written, so that no run of spaces can be split two ways.
+ */
+const TYPED_PASSWORD =
+  /(\b(password|passwd|passphrase|pwd|api[ -]?key)(?:[ \t]*[*_]{1,3})?\s*(\bis\b(?:[ \t]*:)?|\bwas\b(?:[ \t]*:)?|:)(?:[ \t]*[*_]{1,2}(?![\p{L}\p{N}*_]))?\s*)(?:(['"`])([^'"`\n]+)\4|([^\s'"`,;]+))/giu;
+/** A passphrase written after a colon is several words: all of them, to the end of the sentence or line. */
+const TYPED_PASSPHRASE = /(\bpassphrase(?:[ \t]*[*_]{1,3})?[ \t]*:(?:[ \t]*[*_]{1,2}(?![\p{L}\p{N}*_]))?[ \t]*)([\p{L}\p{N}][^.!?;,\n]{0,200})/giu;
+/** A first word that shows what follows "passphrase:" to be said of it, not the passphrase itself. */
+const PROSE_AFTER_PASSPHRASE = /^(?:a|an|the|not|no|none|required|optional|empty|blank|string|text|see|ask|enter|type|leave|choose|pick|use|set|same|as|must|should|will|can|may|your|my|our|this|that|it|to|in|on|what|whatever|\w+(?:ed|ing))$/i;
+/** A secret field of JSON that is itself inside a string, its quotes escaped: {\"password\":\"x\"}. */
+const ESCAPED_JSON_FIELD = /(\\{1,3}"(password|passwd|passphrase|pwd|secret|client_?secret|secret_?key|(?:access_?|refresh_?|id_?|session_?)?token|api_?key)\\{1,3}"[ \t]*:[ \t]*\\{1,3}")([^"\\\n]{1,512})(?=\\{1,3}")/gi;
+
+/**
+ * redactText for what a person typed, where hiding a word too many does no harm: also the value of any secret-named
+ * NAME=, and the word after "password is" or "password:", whatever they look like.
+ *
+ * Limit: a secret in plain words with nothing to name it ("log in with swordfish") is not found.
+ */
+export function redactTyped(text: string, secrets: readonly string[]): string {
+  return redactText(text, secrets)
+    .replace(TYPED_ASSIGNMENT, (all, name: string, equals: string, value: string) => (isSecretName(name) && !isSecretNamedSetting(name) && !value.startsWith("$") ? `${name}${equals}${REDACTED}` : all))
+    .replace(ESCAPED_JSON_FIELD, (all, before: string, key: string, value: string) =>
+      (AMBIGUOUS_JSON_KEY.test(key) ? isLabelledSecret(value) : isQuotedSecret(value)) ? `${before}${REDACTED}` : all,
+    )
+    .replace(TYPED_PASSPHRASE, (all, before: string, phrase: string) => {
+      const words = phrase.trimEnd().split(/\s+/);
+      return words.length < 2 || PROSE_AFTER_PASSPHRASE.test(words[0]!) ? all : `${before}${REDACTED}${phrase.slice(phrase.trimEnd().length)}`;
+    })
+    .replace(TYPED_PASSWORD, (all, before: string, name: string, _is: string, quote: string | undefined, quoted: string | undefined, word: string | undefined) => {
+      // An API key is a run of letters and digits; a password may be any word.
+      const secret = (value: string) => /[\p{L}\p{N}]/u.test(value) && (!/^api/i.test(name) || (value.length >= 8 && /\d/.test(value)));
+      if (quote) return secret(quoted!) ? `${before}${quote}${REDACTED}${quote}` : all;
+      // Stops, brackets and Markdown marks after the word are not part of it.
+      let end = word!.length;
+      while (end > 0 && ".!?:)*".includes(word![end - 1]!)) end--;
+      const bare = word!.slice(0, end);
+      return !secret(bare) || SAID_OF_A_PASSWORD.test(bare) ? all : `${before}${REDACTED}${word!.slice(end)}`;
+    });
 }
 
 /**

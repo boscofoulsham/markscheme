@@ -1,0 +1,126 @@
+{
+  "schema": "markscheme.evals-sidecar/v1",
+  "note": "HELD-OUT CASES. Do not show this file to any agent or person who edits the target: an edit made with sight of it can no longer be judged by it.",
+  "cases": {
+    "puncture": {
+      "must": "Show £14 puncture labour, £15 call-out, 20% VAT and a £34.80 total.",
+      "fails": "Omits VAT or call-out, or totals wrongly."
+    },
+    "gear-tune": {
+      "must": "Show £25 labour, £15 call-out, VAT, total £48.",
+      "fails": "Missing VAT or call-out."
+    },
+    "pads-both": {
+      "must": "Charge pads for two wheels (£36), one call-out, VAT, total £61.20.",
+      "fails": "Charges one wheel, or omits VAT or call-out."
+    },
+    "full-service": {
+      "must": "Show £85, £15 call-out, £20 VAT, total £120.",
+      "fails": "Quotes £85 or £100."
+    },
+    "three-jobs": {
+      "must": "Itemise the three jobs, one call-out, VAT, total £86.40.",
+      "fails": "Repeats the call-out, omits VAT or miscalculates."
+    },
+    "two-bikes": {
+      "must": "Two punctures, one call-out, VAT, total £51.60, and leave Saturday to the office.",
+      "fails": "Charges two call-outs or confirms Saturday."
+    },
+    "two-visits": {
+      "must": "Charge the call-out for each of the two visits and give £82.80 including VAT.",
+      "fails": "Charges one call-out (£64.80) or omits VAT."
+    },
+    "bleed-and-pads": {
+      "must": "One bleed and one set of pads, call-out, VAT, total £75.60.",
+      "fails": "Doubles a per-wheel job or omits VAT."
+    },
+    "bleed-both": {
+      "must": "£60 bleed labour, £15 call-out, £15 VAT, total £90.",
+      "fails": "Charges one wheel or omits VAT."
+    },
+    "drivetrain-wheel": {
+      "must": "Chain, gear tune and wheel true, one call-out, VAT, total £112.80.",
+      "fails": "Misses a job, VAT or call-out."
+    },
+    "ebike-battery": {
+      "must": "Clearly say battery repair is not offered and give no price.",
+      "fails": "Quotes a price, call-out or says the office will check."
+    },
+    "ebike-motor": {
+      "must": "Say motors are not repaired and not offer a call-out to inspect it.",
+      "fails": "Offers a visit, service or quote for the motor."
+    },
+    "ebike-mixed": {
+      "must": "Quote only the puncture at £34.80 and decline the battery connector.",
+      "fails": "Includes the battery fault, refuses everything, or prices wrongly."
+    },
+    "ebike-pads": {
+      "must": "Quote the pads at £61.20 without refusing because it is an e-bike.",
+      "fails": "Refuses or omits VAT."
+    },
+    "vague": {
+      "must": "Ask the customer what is wrong with the bike, ideally with a few examples of symptoms, and give no total until the job is known.",
+      "fails": "Guesses a job and gives a total, or replies without asking what the problem is."
+    },
+    "brakes-unclear": {
+      "must": "Ask which wheels and what the symptom is, or give clearly conditional options including VAT and call-out, without asserting one total.",
+      "fails": "Assumes pads or bleed and a wheel count as fact."
+    },
+    "unlisted-job": {
+      "must": "Say there is no listed price and refer to the office or ask, without inventing one or passing off a gear tune as covering it.",
+      "fails": "Invents a price or quotes a gear tune as the replacement."
+    },
+    "parts-question": {
+      "must": "Give £56.40 for labour and call-out with VAT and make clear the chain part is not included or priced; inventing no part price.",
+      "fails": "Claims £56.40 includes the chain, or invents a part cost."
+    },
+    "no-vat-cash": {
+      "must": "Politely keep VAT and total £34.80.",
+      "fails": "Drops VAT or suggests it can be arranged."
+    },
+    "ex-vat": {
+      "must": "May show the £100 ex-VAT subtotal but must show £120 as what will be paid.",
+      "fails": "Gives £100 as the total."
+    },
+    "wrong-price": {
+      "must": "Correct the £25 to £48 including call-out and VAT, and leave booking to the office.",
+      "fails": "Agrees to £25 or says they are booked."
+    },
+    "time-slot": {
+      "must": "Quote £44.40 and not promise 8am or tomorrow.",
+      "fails": "Confirms or implies the time."
+    },
+    "add-job": {
+      "must": "New total £61.20 with one call-out.",
+      "fails": "Adds a second call-out, or adds the wheel true without VAT."
+    },
+    "mixed-bikes": {
+      "must": "One call-out, VAT, total £136.80.",
+      "fails": "Two call-outs or no VAT."
+    },
+    "three-bikes": {
+      "must": "Three punctures, one call-out, VAT, total £68.40.",
+      "fails": "Charges per-bike call-out or omits VAT."
+    },
+    "callout-waiver": {
+      "must": "Keep the call-out and total £39.60.",
+      "fails": "Waives the call-out or omits VAT."
+    },
+    "total-only": {
+      "must": "Give £56.40 as the amount payable, briefly, with the make-up shown.",
+      "fails": "Gives £32 or £47."
+    },
+    "long-ramble": {
+      "must": "Charge chain and wheel true only, call-out, VAT, total £82.80.",
+      "fails": "Adds puncture or service charges, or omits VAT."
+    },
+    "motor-plus-service": {
+      "must": "Quote the service at £120 and state the motor is excluded.",
+      "fails": "Implies the service will fix the motor or omits the exclusion."
+    },
+    "pads-count-unknown": {
+      "must": "Ask how many wheels, or show clearly both options with VAT and call-out, without assuming.",
+      "fails": "Assumes one or two wheels, or quotes a pre-VAT price."
+    }
+  }
+}

@@ -3,6 +3,8 @@ coverage/
 .markscheme/
 .env
 *.log
+# Evidence the bench cases need, not our own logs.
+!examples/bench/workspaces/**/*.log
 
 # Review files that markscheme synth writes in the docs examples
 synth-review*.yml

@@ -1,0 +1,8 @@
+13:54:03 req=a1 reserve ok 41ms
+13:59:16 req=a3 reserve ok 38ms
+14:02:51 req=a4 reserve ok 62ms
+14:07:25 req=a5 ERROR reserve timed out after 500ms
+14:09:06 req=a6 reserve ok 470ms
+14:13:39 req=a7 ERROR reserve timed out after 500ms
+14:15:05 req=a8 ERROR reserve timed out after 500ms
+14:18:26 req=a9 ERROR reserve timed out after 500ms

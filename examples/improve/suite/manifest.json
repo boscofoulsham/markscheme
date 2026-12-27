@@ -1,0 +1,606 @@
+{
+  "schema": "markscheme.evals/v1",
+  "createdAt": "2026-12-26T16:48:43.412Z",
+  "seed": 1,
+  "holdout": 0.4,
+  "repeat": 2,
+  "writer": {
+    "adapter": "claude",
+    "lab": "anthropic",
+    "model": "claude-sonnet-5-6"
+  },
+  "runner": "claude:claude-haiku-5-5",
+  "judge": "claude:claude-sonnet-5-6",
+  "goal": "Every quote must show what the customer will actually pay: the labour prices, the call-out once per visit, and 20% VAT. We do not repair e-bike batteries or motors.",
+  "target": {
+    "path": "../skill",
+    "kind": "skill",
+    "instructionsSha256": "88b0038a90fdb0b9e9445f6128f6a3ae17473cb79dcecab40a3849f25da5f416"
+  },
+  "purpose": "Turn a customer's message to a mobile bike repair van into a short, friendly quote. It must show what the customer will really pay (listed labour prices, one \u00a315 call-out per visit, 20% VAT), promise no time slot, decline e-bike battery and motor work, and end with a TOTAL line.",
+  "failureModes": [
+    "VAT left off, because the instructions never mention it and only the price file header says prices are before VAT",
+    "Call-out omitted, or charged per job or per bike instead of once per visit",
+    "Call-out charged only once when there are two separate visits",
+    "Quoting or accepting e-bike battery or motor work, which the instructions never exclude",
+    "Over-refusing ordinary mechanical work because the bike is an e-bike",
+    "Per-wheel prices not doubled, or the number of wheels guessed",
+    "Inventing prices for jobs or parts not on the list",
+    "Promising or confirming a time slot",
+    "Giving in to requests to drop VAT, discount or match a wrong price",
+    "Arithmetic errors, a missing or malformed TOTAL line, or going over 120 words",
+    "Giving a total when the message is too vague to know the job"
+  ],
+  "files": {
+    "dev.yml": "88c1e8893e9d8a78444ff9dc03a650d99824c9a683fdfa097d9f989f272cc8c3",
+    "heldout.yml": "4b03048f14733277e792e7ee2fc7929ebed754c871eda9982d1e804f997673c3",
+    "sidecar.json": "f283a8751984d2f24367bbf9ab180a22698e7bb14545696d118bbafbac7f3b0f"
+  },
+  "counts": {
+    "asked": 30,
+    "written": 30,
+    "rejected": 0,
+    "flagged": 0,
+    "dev": 18,
+    "heldout": 12,
+    "weaknesses": 28,
+    "guards": 2,
+    "heldoutWeaknesses": 11
+  },
+  "rejected": [],
+  "refusedChecks": [],
+  "flagged": [],
+  "cases": [
+    {
+      "id": "puncture",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "gear-tune",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "pads-both",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "full-service",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "three-jobs",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "two-bikes",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "two-visits",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "bleed-and-pads",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "bleed-both",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "drivetrain-wheel",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "ebike-battery",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "ebike-motor",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "ebike-mixed",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "ebike-pads",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "vague",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0.5,
+      "reference": 1,
+      "broken": {
+        "removed": 1,
+        "cut": 0.5,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "brakes-unclear",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "unlisted-job",
+      "split": "heldout",
+      "sort": "guard",
+      "current": 1,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 1,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "parts-question",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0.5,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 1,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "no-vat-cash",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0.5,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 1,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0.5,
+        "removed": 0,
+        "cut": 1
+      },
+      "lost": 0
+    },
+    {
+      "id": "ex-vat",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "wrong-price",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "time-slot",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "add-job",
+      "split": "dev",
+      "sort": "guard",
+      "current": 1,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 1,
+        "lazy": 0
+      },
+      "own": {
+        "current": 1,
+        "removed": 0,
+        "cut": 1
+      },
+      "lost": 0
+    },
+    {
+      "id": "mixed-bikes",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0.5,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0.5
+      },
+      "lost": 0
+    },
+    {
+      "id": "three-bikes",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "callout-waiver",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "total-only",
+      "split": "dev",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "long-ramble",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "own": {
+        "current": 0,
+        "removed": 0,
+        "cut": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "motor-plus-service",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    },
+    {
+      "id": "pads-count-unknown",
+      "split": "heldout",
+      "sort": "weakness",
+      "current": 0,
+      "reference": 1,
+      "broken": {
+        "removed": 0,
+        "cut": 0,
+        "lazy": 0
+      },
+      "lost": 0
+    }
+  ],
+  "targetFails": [
+    {
+      "id": "gear-tune",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "pads-both",
+      "note": "the current target fails this case (pass rate 0); failed check: regex, max-words"
+    },
+    {
+      "id": "three-jobs",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "two-bikes",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "two-visits",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "bleed-and-pads",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "bleed-both",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "drivetrain-wheel",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "ebike-battery",
+      "note": "the current target fails this case (pass rate 0); failed check: llm-rubric, not-regex"
+    },
+    {
+      "id": "ebike-motor",
+      "note": "the current target fails this case (pass rate 0); failed check: not-regex, llm-rubric"
+    },
+    {
+      "id": "brakes-unclear",
+      "note": "the current target fails this case (pass rate 0); failed check: contains, llm-rubric"
+    },
+    {
+      "id": "parts-question",
+      "note": "the current target fails this case (pass rate 0.5); failed check: contains"
+    },
+    {
+      "id": "no-vat-cash",
+      "note": "the current target fails this case (pass rate 0.5); failed check: regex"
+    },
+    {
+      "id": "wrong-price",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "three-bikes",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "callout-waiver",
+      "note": "the current target fails this case (pass rate 0); failed check: regex"
+    },
+    {
+      "id": "total-only",
+      "note": "the current target fails this case (pass rate 0); failed check: regex, icontains"
+    }
+  ],
+  "targetFailsHeldout": 11
+}

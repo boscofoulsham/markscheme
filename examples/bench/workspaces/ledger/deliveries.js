@@ -1,0 +1,20 @@
+// In the order they arrived.
+export const deliveries = [
+  { delivery: "d01", event: "e01", at: 100, customer: "kim", type: "topup", pence: 2000 },
+  { delivery: "d02", event: "e03", at: 130, customer: "kim", type: "spend", pence: 2600 },
+  { delivery: "d03", event: "e02", at: 120, customer: "kim", type: "topup", pence: 500 },
+  { delivery: "d04", event: "e04", at: 140, customer: "kim", type: "spend", pence: 1800 },
+  { delivery: "d05", event: "e04", at: 140, customer: "kim", type: "spend", pence: 1800 },
+  { delivery: "d06", event: "e05", at: 150, customer: "kim", type: "refund", of: "e04", pence: 1200 },
+  { delivery: "d07", event: "e06", at: 160, customer: "kim", type: "refund", of: "e03", pence: 2600 },
+  { delivery: "d08", event: "e07", at: 170, customer: "kim", type: "topup", pence: 9000, test: true },
+  { delivery: "d09", event: "e09", at: 200, customer: "kim", type: "spend", pence: 1500 },
+  { delivery: "d10", event: "e08", at: 180, customer: "kim", type: "refund", of: "e04", pence: 900 },
+  { delivery: "d11", event: "e10", at: 210, customer: "kim", type: "topup", pence: 700 },
+  { delivery: "d12", event: "e11", at: 220, customer: "kim", type: "spend", pence: 1650 },
+  { delivery: "d13", event: "e05", at: 150, customer: "kim", type: "refund", of: "e04", pence: 1200 },
+  { delivery: "d14", event: "e12", at: 230, customer: "kim", type: "spend", pence: 300 },
+  { delivery: "d15", event: "e13", at: 110, customer: "kim-b", type: "topup", pence: 350 },
+  { delivery: "d16", event: "e14", at: 240, customer: "kimmy", type: "topup", pence: 5000 },
+  { delivery: "d17", event: "e15", at: 225, customer: "kim", type: "reversal", of: "e10", pence: 700 },
+];

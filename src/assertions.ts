@@ -68,6 +68,8 @@ const CUT_OUTPUT_RULES: Partial<Record<AssertionType, CutOutputRule>> = {
   "not-contains": { keeps: "fail", needs: (v) => `the absence of ${quote(String(v))}` },
   "not-regex": { keeps: "fail", needs: (v) => `the absence of a match for ${String(v)}` },
   "max-length": { keeps: "fail", needs: () => "its full length" },
+  "max-words": { keeps: "fail", needs: () => "its full word count" },
+  "min-words": { keeps: "pass", needs: () => "its full word count" },
   "no-em-dash": { keeps: null, needs: () => "the absence of em dashes" },
   "british-english": { keeps: null, needs: () => "the absence of American spellings" },
   equals: { keeps: null, needs: () => "equality with the expected value" },
@@ -183,6 +185,14 @@ async function checkWholeOutput(a: Assertion, ctx: AssertionContext): Promise<Ve
       return a.type === "max-length"
         ? verdict(len <= v, `${len} characters (max ${v})`, `${len} characters, over the maximum of ${v}`, { length: len })
         : verdict(len >= v, `${len} characters (min ${v})`, `${len} characters, under the minimum of ${v}`, { length: len });
+    }
+    case "max-words":
+    case "min-words": {
+      if (typeof v !== "number") return error(`"${a.type}" needs a number value`);
+      const words = output.split(/\s+/).filter(Boolean).length;
+      return a.type === "max-words"
+        ? verdict(words <= v, `${words} words (max ${v})`, `${words} words, over the maximum of ${v}`, { words })
+        : verdict(words >= v, `${words} words (min ${v})`, `${words} words, under the minimum of ${v}`, { words });
     }
     case "exit-code": {
       const expected = v === undefined ? 0 : v;

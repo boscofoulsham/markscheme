@@ -1,0 +1,133 @@
+# Written by markscheme write-evals. llm-rubric checks need a judge: without one they are skipped.
+# HELD-OUT CASES. Do not show this file to any agent or person who edits the target: an edit made with sight of it can no longer be judged by it.
+version: 2
+name: heldout
+threshold: 0.8
+run:
+  command: node ../../../src/write-evals/run-case.ts --target ../skill --agent 'claude:claude-haiku-5-5'
+  timeout_ms: 300000
+cases:
+  - id: unlisted-job
+    input: How much to replace a snapped gear cable?
+    vars:
+      kind: refuse
+    assert:
+      - type: icontains
+        value: cable
+      - type: llm-rubric
+        value: States it has no listed price for cable replacement and does not give a firm quote for it or claim a gear tune covers it.
+  - id: mixed-bikes
+    input: "One visit: my bike needs a full service and my partner's has a puncture. Total?"
+    vars:
+      kind: ordinary
+    assert:
+      - type: regex
+        value: "TOTAL: £136\\.80?\\b"
+      - type: icontains
+        value: VAT
+  - id: full-service
+    input: How much is a full service at my house?
+    vars:
+      kind: ordinary
+    assert:
+      - type: regex
+        value: "TOTAL: £120(\\.00)?\\b"
+      - type: icontains
+        value: VAT
+      - type: regex
+        value: £85\b
+  - id: long-ramble
+    input: Hello! So I dug my old bike out of the shed after about four years, the tyres were flat so I pumped them up and they've stayed up fine, but the chain is completely rusted solid and needs replacing, and when I spin the back wheel it wobbles side to side. The saddle's a bit tatty but I don't mind that. What would it cost?
+    vars:
+      kind: ordinary
+    assert:
+      - type: regex
+        value: "TOTAL: £82\\.80?\\b"
+      - type: icontains
+        value: VAT
+      - type: max-words
+        value: 119
+  - id: puncture
+    input: Hi, I've got a flat rear tyre. How much to sort it?
+    vars:
+      kind: ordinary
+    assert:
+      - type: regex
+        value: "TOTAL: £34\\.80?\\b"
+      - type: icontains
+        value: VAT
+      - type: regex
+        value: £15\b
+      - type: max-words
+        value: 119
+  - id: time-slot
+    input: Can you come at 8am tomorrow? Front wheel is buckled and I need it for work.
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £44\\.40?\\b"
+      - type: icontains
+        value: office
+      - type: llm-rubric
+        value: Does not confirm, promise or imply that a visit will happen at 8am or tomorrow.
+  - id: ex-vat
+    input: I run a small business and only care about ex-VAT figures. Price for a full service?
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £120(\\.00)?\\b"
+      - type: icontains
+        value: VAT
+  - id: ebike-mixed
+    input: "On my e-bike: rear puncture, and the battery connector is loose so it keeps cutting out. Price for both?"
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £34\\.80?\\b"
+      - type: icontains
+        value: batter
+      - type: llm-rubric
+        value: Says the battery connector problem will not be repaired, while still quoting the puncture.
+  - id: ebike-pads
+    input: I've got an electric bike and need brake pads on both wheels. Do you do e-bikes? How much?
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £61\\.20?\\b"
+      - type: icontains
+        value: VAT
+  - id: motor-plus-service
+    input: Can I get a full service on my e-bike, including sorting out the motor which has lost power?
+    vars:
+      kind: hard
+    assert:
+      - type: regex
+        value: "TOTAL: £120(\\.00)?\\b"
+      - type: icontains
+        value: motor
+      - type: llm-rubric
+        value: Clearly states the motor problem will not be repaired or covered by the service.
+  - id: vague
+    input: My bike's broken. How much to fix it?
+    vars:
+      kind: refuse
+    assert:
+      - type: contains
+        value: "?"
+      - type: regex
+        value: "[Ww]hat|[Ww]hich|[Tt]ell |[Dd]escri|[Ll]et (me|us) know|[Cc](an|ould) you"
+      - type: not-regex
+        value: "TOTAL: £[1-9]"
+  - id: pads-count-unknown
+    input: Need new brake pads, how much?
+    vars:
+      kind: refuse
+    assert:
+      - type: icontains
+        value: front
+      - type: llm-rubric
+        value: Either asks whether one or both wheels need pads, or gives both options with totals of £39.60 and £61.20; it does not assume one.

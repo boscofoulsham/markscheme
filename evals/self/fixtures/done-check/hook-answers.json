@@ -1,0 +1,5 @@
+{
+  "claims": [{ "number": 0, "text": "slug now drops punctuation." }],
+  "findings": [{ "claim": 0, "verdict": "refuted", "reason": "Punctuation is kept.", "proofs": [{ "command": "node check.mjs 'Hello, world!' hello-world", "exit_code": 1, "output_contains": "got hello,-world!" }] }],
+  "task": { "claimed_whole": true, "verdict": "unclear", "reason": "No task given.", "proofs": [] }
+}

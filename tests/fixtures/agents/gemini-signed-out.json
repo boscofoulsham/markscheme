@@ -1,0 +1,15 @@
+{
+  "recorded": "real CLI, signed out, 26 December 2026",
+  "argv": [
+    "-o",
+    "json",
+    "--approval-mode",
+    "plan",
+    "--skip-trust",
+    "-e",
+    "none"
+  ],
+  "code": 41,
+  "stdout": "",
+  "stderr": "{\n  \"session_id\": \"39413a07-1b3f-4306-ae7d-c196685cd241\",\n  \"error\": {\n    \"type\": \"Error\",\n    \"message\": \"Please set an Auth method in your /home/sam/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY, GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_GENAI_USE_GCA\",\n    \"code\": 41\n  }\n}\n"
+}

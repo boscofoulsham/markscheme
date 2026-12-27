@@ -94,6 +94,8 @@ export type AssertionType =
   | "json-schema"
   | "max-length"
   | "min-length"
+  | "max-words"
+  | "min-words"
   | "exit-code"
   | "no-em-dash"
   | "british-english"

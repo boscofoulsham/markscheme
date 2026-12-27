@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "claim": 0, "verdict": "verified", "reason": "It does.", "proofs": [{ "command": "node check.mjs 'Tea for Two' tea-for-two", "exit_code": 0, "output_contains": "got tea-for-two" }] },
+    { "claim": 1, "verdict": "refuted", "reason": "Punctuation is kept.", "proofs": [{ "command": "node check.mjs 'Hello, world!' hello-world", "exit_code": 1, "output_contains": "got hello,-world!" }] }
+  ],
+  "task": { "verdict": "unclear", "reason": "Covered by claim 1.", "proofs": [] }
+}

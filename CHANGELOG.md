@@ -1,6 +1,41 @@
 # Changelog
 
-Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`: the `v2` tag moves to each v2 release, and `v1` stays where it is.
+Versions follow semantic versioning. The action is used as `boscofoulsham/markscheme@v2`. Its tags `v1` and `v2` stay where they are, so a workflow that names them does not change. Version 3.0.0 adds commands to the CLI and changes nothing in the action's inputs or outputs.
+
+## 3.0.0 (27 December 2026)
+
+For agents that say "done" when it isn't. v1 and v2 configs, commands and results formats do not change, with one change in behaviour:
+
+- **The `claude-cli` judge no longer uses an API key unless you allow it.**
+  - `ANTHROPIC_API_KEY`, gateways, and Bedrock, Vertex and Foundry settings used to reach the CLI and could bill by use.
+  - If you relied on that, judged checks are now skipped with a message that names the variable. Set `allow_api_keys: true` in `~/.markscheme/config.yml` or `MARKSCHEME_ALLOW_API_KEYS=1` to go back.
+  - It no longer gets `GIT_*`, `NODE_OPTIONS` and the like, or `PATH` entries inside the project.
+  - See [docs/judges.md](docs/judges.md#claude-cli).
+
+New in this version:
+
+- **Done check** (`markscheme verify`, see [docs/done-check.md](docs/done-check.md))
+  - An independent checker tries to prove or refute each claim in a handback, and markscheme replays its proofs.
+  - Adapters for Claude Code, Codex, Antigravity, Gemini CLI and a command of your own. No API key: keys are removed unless `MARKSCHEME_ALLOW_API_KEYS=1`.
+  - Run live with Claude only. Codex, Antigravity and Gemini are **not run live**.
+  - `markscheme setup`, an MCP server (`markscheme mcp`) and a stop hook.
+  - Verdicts are posted to run state, in local files or a commonplace server (`markscheme runs`). The server store is tested against commonplace's own stand-in server, not a deployed one.
+  - A check cannot push or deploy: on Linux its commands run behind a wall, see only their own programs and cannot reach Docker. The Mac wall is **not run live**.
+  - A benchmark of seeded false and true handbacks in `evals/done-check`.
+- **Loop governor** (`markscheme loop`, `loop_check`, see [docs/loop-governor.md](docs/loop-governor.md))
+  - Answers continue, diagnose, redesign or stop, and refuses further rounds until a diagnosis is recorded.
+- **Evals written for you** (`markscheme write-evals`, see [docs/improve.md](docs/improve.md))
+  - Writes realistic cases with a held-out set for a repo, a skill or a goal. Sorts them into weaknesses and guards, and sets aside cases that do not tell good from bad.
+- **Automatic improvement** (`markscheme improve`)
+  - Proposes a change from real failures. Keeps it only when the checks pass a bar that rises with each look, a blind judge agrees at 0.05, and no refusal answer, judged on its own, got worse or went unjudged. A broken dev refusal rejects before the held-out look. `write-evals` always holds a refusal out. `--failures` text is masked for secrets and personal data. The proposer is told what a good answer to each failing dev case must do. A repo or skill is run as write-evals ran it. A usage limit while judging can be resumed. `improve --apply <report folder>` applies it in a separate step.
+- **Comparisons** (`markscheme bench` and `choose`, see [docs/bench.md](docs/bench.md))
+  - Compares apps, models, effort levels and skills on quality, time and tokens, with a live run over six Claude setups in `examples/bench/results`.
+  - `choose` never picks an arm with doubtful attempts, such as missing or unjudged ones, or ones by another model.
+  - The first outcome of an attempt is final. Running the same command again only fills in attempts that never started or were cut off, and counts second starts. An attempt stopped by a usage limit is not made, never a 0.
+  - Says why attempts failed, with counts, and when that looks like the network or the service.
+  - One `--out` folder holds one comparison: `bench` stops when the suite, an arm, a limit or an app version has changed.
+- **Usage limits and lost sign-ins** are believed only in the app's structured status or its own words. A generic command that exits with an error has failed.
+- **Live judge runs**: `calibrate` has been run through a signed-in Claude CLI (see `examples/calibration/live`).
 
 ## 2.1.1
 

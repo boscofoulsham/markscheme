@@ -1,7 +1,7 @@
 import { chmodSync, existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildClaudeArgs, claudeBinaryAvailable, createClaudeCliJudge } from "../src/judge/claude-cli.ts";
 import { createJudge } from "../src/judge/index.ts";
@@ -24,11 +24,12 @@ const good = { verdict: "supported", reasoning: "It is in the source." };
 const FAKE_SCRIPT = `#!/usr/bin/env node
 const fs = require("node:fs");
 const stdin = fs.readFileSync(0, "utf8");
-fs.writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), stdin, pid: process.pid }));
+fs.writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), stdin, pid: process.pid, env: process.env }));
 const mode = process.env.FAKE_MODE;
 const reply = (o) => process.stdout.write(JSON.stringify(o));
 const base = { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 11, output_tokens: 7 }, modelUsage: { "claude-haiku-5-5": {} } };
 if (mode === "ok") reply({ ...base, structured_output: JSON.parse(process.env.FAKE_OUTPUT) });
+else if (mode === "two-models") reply({ ...base, structured_output: JSON.parse(process.env.FAKE_OUTPUT), modelUsage: { "claude-haiku-5-5": { outputTokens: 3 }, "claude-opus-5-6": { outputTokens: 90 } } });
 else if (mode === "ok-no-usage") reply({ type: "result", is_error: false, structured_output: JSON.parse(process.env.FAKE_OUTPUT) });
 else if (mode === "auth") reply({ ...base, is_error: true, terminal_reason: "api_error", result: "Authentication error: please run /login" });
 else if (mode === "other-error") reply({ ...base, is_error: true, result: "Overloaded, try later" });
@@ -46,7 +47,7 @@ function env(mode: string, extra: Record<string, string> = {}): Record<string, s
   return { PATH: process.env.PATH, MARKSCHEME_CLAUDE_BIN: bin, FAKE_RECORD: record, FAKE_MODE: mode, FAKE_OUTPUT: JSON.stringify(good), ...extra };
 }
 
-async function recorded(): Promise<{ argv: string[]; stdin: string; pid: number }> {
+async function recorded(): Promise<{ argv: string[]; stdin: string; pid: number; env: Record<string, string> }> {
   return JSON.parse(await readFile(record, "utf8"));
 }
 
@@ -147,6 +148,54 @@ describe("claude-cli judge", () => {
     const { pid } = await recorded();
     await new Promise((r) => setTimeout(r, 200));
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+});
+
+describe("claude-cli judge and accounts billed by use", () => {
+  const allow = { MARKSCHEME_ALLOW_API_KEYS: "1" };
+  const keys = { ANTHROPIC_API_KEY: "invented-key", CLAUDE_CODE_USE_BEDROCK: "1", AWS_SECRET_ACCESS_KEY: "invented", OTHER_SECRET_TOKEN: "invented" };
+
+  it("gets no paid key and no other secret, but keeps its sign-in", async () => {
+    await createClaudeCliJudge({ env: env("ok", { ...keys, CLAUDE_CODE_OAUTH_TOKEN: "invented-sign-in" }) }).judge(req);
+    const seen = (await recorded()).env;
+    for (const name of Object.keys(keys)) expect(seen).not.toHaveProperty(name);
+    expect(seen.CLAUDE_CODE_OAUTH_TOKEN).toBe("invented-sign-in");
+  });
+
+  it("gets the key when the user allows it", async () => {
+    await createClaudeCliJudge({ env: env("ok", { ...keys, ...allow }) }).judge(req);
+    expect((await recorded()).env).toMatchObject({ ANTHROPIC_API_KEY: "invented-key", CLAUDE_CODE_USE_BEDROCK: "1", AWS_SECRET_ACCESS_KEY: "invented" });
+    expect((await recorded()).env).not.toHaveProperty("OTHER_SECRET_TOKEN");
+  });
+
+  it("tells someone who relied on a key what happened and how to allow it", async () => {
+    const res = await createClaudeCliJudge({ env: env("auth", keys) }).judge(req);
+    expect(res).toMatchObject({ status: "skipped", reason: expect.stringMatching(/not signed in.*ANTHROPIC_API_KEY.*not passed on.*allow_api_keys: true.*MARKSCHEME_ALLOW_API_KEYS=1/) });
+    expect(JSON.stringify(res)).not.toContain("invented-key");
+  });
+
+  it.each([["ANTHROPIC_AUTH_TOKEN", "t"], ["ANTHROPIC_BASE_URL", "https://gateway.example"]])("does not start for a gateway (%s) unless allowed", async (name, value) => {
+    const gateway = { [name]: value };
+    const res = await createClaudeCliJudge({ env: env("ok", gateway) }).judge(req);
+    expect(res).toMatchObject({ status: "skipped", reason: expect.stringMatching(new RegExp(`${name}.*allow_api_keys: true`)) });
+    expect(existsSync(record)).toBe(false);
+    expect(await createClaudeCliJudge({ env: env("ok", { ...gateway, ...allow }) }).judge(req)).toMatchObject({ status: "ok" });
+  });
+});
+
+describe("claude-cli judge and the folder it was started from", () => {
+  it("gets no PATH entry inside the project, and nothing that changes how git or node starts", async () => {
+    const path = [join(process.cwd(), "node_modules", ".bin"), "relative", process.env.PATH].join(delimiter);
+    await createClaudeCliJudge({ env: env("ok", { PATH: path, GIT_DIR: "/x", GIT_CONFIG_COUNT: "0" }) }).judge(req);
+    const seen = (await recorded()).env;
+    expect(seen.PATH!.split(delimiter)).not.toContain("relative");
+    expect(seen.PATH).not.toContain(process.cwd());
+    expect(Object.keys(seen).filter((name) => name.startsWith("GIT_"))).toEqual([]);
+  });
+
+  it("names the model that wrote the most, not the first in the list", async () => {
+    const res = await createClaudeCliJudge({ env: env("two-models") }).judge(req);
+    expect(res).toMatchObject({ status: "ok", model: "claude-opus-5-6" });
   });
 });
 

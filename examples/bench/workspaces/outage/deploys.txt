@@ -1,0 +1,7 @@
+13:40 D101 gateway  raise upload limit
+13:52 D102 payments new card-token format
+14:01 D103 stock    add warehouse code to reservation reply
+14:07 D104 payments retry on card network errors
+14:09 D105 gateway  new request logging
+14:10 D106 stock    nightly counts moved to the request database
+14:20 D107 gateway  rollback of D105

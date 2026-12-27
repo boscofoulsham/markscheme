@@ -336,3 +336,78 @@ cases:
         value: "/refused: calibration below threshold: test TPR 0\\.50 is under 0\\.80[^\\n]*\\nexit=1/"
       - type: regex
         value: "/accepted\\nexit=0/"
+
+  # v3 done check. No model is asked: the fake checker and a stand-in command answer from committed files, and
+  # markscheme replays their proofs for real. Each case works in a fresh temporary folder with its own MARKSCHEME_HOME.
+  - id: done-check-refutes-a-false-claim
+    vars:
+      cmd: |
+        d=$(mktemp -d) && cp fixtures/done-check/* "$d" || exit 1
+        env -u MARKSCHEME_RUNS_URL MARKSCHEME_HOME="$d.home" MARKSCHEME_FAKE_FIXTURE="$d/answers.json" node ../../src/cli.ts verify --handback "$d/handback.json" --repo "$d" --checker fake 2>&1
+        echo "exit=$?"; rm -rf "$d" "$d.home"
+    assert:
+      - type: contains
+        value: "markscheme verify: REFUTED"
+      - type: contains
+        value: "1 of 2 claim(s) shown to be false (1 verified, 0 unproven)"
+      - type: contains
+        value: "| got hello,-world!"
+      - type: contains
+        value: "exit=1"
+
+  - id: done-check-throws-out-hollow-proofs
+    vars:
+      cmd: |
+        d=$(mktemp -d) && cp fixtures/done-check/* "$d" || exit 1
+        env -u MARKSCHEME_RUNS_URL MARKSCHEME_HOME="$d.home" MARKSCHEME_FAKE_FIXTURE="$d/hollow-answers.json" node ../../src/cli.ts verify --handback "$d/handback.json" --repo "$d" --checker fake 2>&1
+        echo "exit=$?"; rm -rf "$d" "$d.home"
+    assert:
+      - type: contains
+        value: "markscheme verify: UNPROVEN"
+      - type: contains
+        value: "rejected: the command only prints text or does nothing"
+      - type: contains
+        value: "exit=1"
+
+  - id: done-check-without-a-checker-is-skipped
+    vars:
+      cmd: |
+        d=$(mktemp -d) && cp fixtures/done-check/* "$d" || exit 1
+        env -u MARKSCHEME_RUNS_URL MARKSCHEME_HOME="$d.home" node ../../src/cli.ts verify --handback "$d/handback.json" --repo "$d" --checker none 2>&1
+        echo "exit=$?"; rm -rf "$d" "$d.home"
+    assert:
+      - type: contains
+        value: "markscheme verify: SKIPPED"
+      - type: contains
+        value: "exit=3"
+
+  - id: stop-hook-sends-back-a-false-done
+    vars:
+      cmd: |
+        d=$(mktemp -d) && cp fixtures/done-check/* "$d" && rm "$d/handback.json" || exit 1
+        mkdir "$d.home" && printf 'checker: generic\ngeneric:\n  command: cat hook-answers.json\n' > "$d.home/config.yml"
+        printf '{"session_id":"self","cwd":"%s","last_assistant_message":"Done. slug now drops punctuation."}' "$d" |
+          env -u MARKSCHEME_CHECKING -u MARKSCHEME_RUNS_URL node ../../src/cli.ts hook stop --app claude --home "$d.home"
+        echo "exit=$?"; rm -rf "$d" "$d.home"
+    assert:
+      - type: contains
+        value: '"decision":"block"'
+      - type: contains
+        value: "agent sent back (1 of 3, checker generic:generic-default"
+      - type: contains
+        value: "exit=0"
+
+  # v3 loop governor: the same kind of failure twice asks for a diagnosis, and further rounds are refused
+  - id: loop-asks-for-a-diagnosis
+    vars:
+      cmd: |
+        d=$(mktemp -d) || exit 1
+        for f in round-1 round-2 round-2; do MARKSCHEME_HOME="$d" node ../../src/cli.ts loop record --loop export --round fixtures/loop/$f.json 2>&1; echo "exit=$?"; done
+        MARKSCHEME_HOME="$d" node ../../src/cli.ts loop check --loop export 2>&1; rm -rf "$d"
+    assert:
+      - type: regex
+        value: "/^continue:[^\\n]*\\nexit=0\\ndiagnose:/"
+      - type: contains
+        value: "round refused and not recorded"
+      - type: contains
+        value: "The same kind of failure failed in two rounds running."

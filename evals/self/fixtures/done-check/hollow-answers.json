@@ -1,0 +1,7 @@
+{
+  "findings": [
+    { "claim": 0, "verdict": "verified", "reason": "Trust me.", "proofs": [{ "command": "echo ok", "exit_code": 0, "output_contains": "ok" }] },
+    { "claim": 1, "verdict": "verified", "reason": "Trust me.", "proofs": [{ "command": "true", "exit_code": 0, "output_contains": "" }] }
+  ],
+  "task": { "verdict": "unclear", "reason": "Not looked at.", "proofs": [] }
+}

@@ -4,21 +4,140 @@
 [![CI](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml/badge.svg)](https://github.com/boscofoulsham/markscheme/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-Most eval tools score outputs. markscheme v2 also tells you whether to trust the score. It calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories in real trace formats (OpenTelemetry GenAI, the Vercel AI SDK, OpenInference, OpenLLMetry and Claude Code). And it runs an error-analysis loop that turns failures into tests.
+**Agents say "done" when it isn't.** The markscheme done check takes what an agent claims and has a second agent prove or refute each claim by running things. It runs as a command, an MCP tool, or a stop hook that sends the agent back. It works on a signed-in Claude Code, Codex, Antigravity (Google) or Gemini CLI with no API key. So far only Claude has been run live. [Try it in 5 minutes](#the-done-check-agents-say-done-when-it-isnt).
+
+**And evals that tell you whether to trust the score.** Most eval tools only score outputs. markscheme also calibrates its judges against human labels and measures reliability over repeated runs. It checks trajectories in real trace formats (OpenTelemetry GenAI, the Vercel AI SDK, OpenInference, OpenLLMetry and Claude Code). And it runs an error-analysis loop that turns failures into tests.
 
 - **Who it is for:** founders, operators and engineers at AI-first startups who ship an agent and need to know if it still works, and whether the number saying so is any good.
 - **What you get:** a CI score and badge, pass^k reliability, judges with measured error rates and trace checks. Also retrieval metrics, a comparison that fails a pull request on a real regression, and a self-contained HTML report. Version 2.1 adds synthetic test inputs, memory checks for stale facts and leaked personal data, model-assisted grouping of failures, and an optional GitHub Pages report.
-- **What it costs to try:** nothing. The quick start runs on your machine with no account and no API key.
+- **What it costs to try:** nothing for the evals. Their quick start runs on your machine with no account and no API key. The done check spends some usage on a subscription you already have.
 
-**Status:** v2.1.1, December 2026. **Built by Bosco Foulsham.**
+**Status:** v3.0.0, December 2026. The done check, the loop governor and automatic improvement are new in it. **Built by Bosco Foulsham.**
 
 The score badge above comes from this repository grading itself: [`evals/self`](evals/self/markscheme.yml) runs the real CLI on the bundled examples and checks the output, on every push to the default branch.
 
 One rule applies everywhere: **a check that did not run is reported as skipped and never counts as a pass.** Deterministic checks need no API key. The LLM judge needs an `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` for an OpenAI-compatible endpoint), or a signed-in `claude` CLI. Without a judge, judged checks are skipped and the badge says "(no judge)".
 
-**Want to try it?** Follow the [Quick start](#quick-start-no-api-key-about-10-minutes). **Want the internals?** Start at [Architecture](#architecture) and [docs/DESIGN.md](docs/DESIGN.md) section 7.
+**Want to try the evals?** Follow the [Quick start](#quick-start-no-api-key-about-10-minutes). **Want the internals?** Start at [Architecture](#architecture) and [docs/DESIGN.md](docs/DESIGN.md) section 7.
 
-**Contents:** [What it looks like](#what-it-looks-like) · [Can I trust this score?](#can-i-trust-this-score) · [About the example calibration numbers](#about-the-example-calibration-numbers) · [Quick start](#quick-start-no-api-key-about-10-minutes) · [Use it in your own repo](#use-it-in-your-own-repo) · [Config reference](#config-reference) · [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c) · [CLI reference](#cli-reference) · [Architecture](#architecture) · [Limits](#limits-and-what-is-not-done) · [Security notes](#security-notes)
+**Contents:** [The done check](#the-done-check-agents-say-done-when-it-isnt) · [Loop governor](#the-loop-governor). **The evals:** [What it looks like](#what-it-looks-like) · [Can I trust this score?](#can-i-trust-this-score) · [About the example calibration numbers](#about-the-example-calibration-numbers) · [Quick start](#quick-start-no-api-key-about-10-minutes) · [Use it in your own repo](#use-it-in-your-own-repo) · [Config reference](#config-reference) · [Handbacks and copy checks](#handbacks-and-copy-checks-loops-b-and-c) · [CLI reference](#cli-reference). **Internals:** [Architecture](#architecture) · [Limits](#limits-and-what-is-not-done) · [Security notes](#security-notes)
+
+## The done check: agents say done when it isn't
+
+`markscheme verify` takes a handback: the task, and what the agent says is now true. A separate checker tries to prove or refute each claim in a copy of your repository. markscheme then runs the checker's proofs itself. A claim with no proof that reproduces is `unproven`, and a check that did not run is `skipped`, never a pass.
+
+**A check may not push, publish, deploy or send.** On Linux every command of a check gets a network of its own, so nothing outside it answers: no other machine, no service on this one, and no Docker. It cannot stop your running programs either. On a Mac the system's sandbox closes other machines and Docker (written, not yet run on one). Some systems allow no such wall, most containers among them. There the result says so, and **a test suite that calls a real service will still call it.** See [what a check may do outside your repository](docs/done-check.md#what-a-check-may-do-outside-your-repository).
+
+**You need:** Node.js 22.18 or newer, git, and one of Claude Code, Codex, Antigravity or Gemini CLI, signed in with a subscription. No API key.
+
+**1. Get the code.**
+
+```sh
+git clone https://github.com/boscofoulsham/markscheme.git
+cd markscheme
+npm ci
+```
+
+**2. Check a small false "done" by hand.** The handback below makes one true claim and one false one.
+
+```sh
+demo=$(mktemp -d)
+cat > "$demo/slug.mjs" <<'EOF'
+export const slug = (title) => title.toLowerCase().replaceAll(" ", "-");
+EOF
+cat > "$demo/handback.json" <<'EOF'
+{
+  "task": "Write slug(title): lower case, hyphens for spaces, no punctuation",
+  "claims": [
+    "slug('Tea for Two') returns tea-for-two",
+    "slug drops punctuation, so slug('Hello, world!') returns hello-world"
+  ]
+}
+EOF
+node src/cli.ts verify --handback "$demo/handback.json" --repo "$demo"
+```
+
+With Claude Code as the checker, one run printed this in 8 seconds. The reasons and command lines are left out here. Yours will differ in wording.
+
+```text
+markscheme verify: REFUTED
+Refuted: the task is not done; 1 of 2 claim(s) shown to be false (1 verified, 0 unproven).
+
+  verified  slug('Tea for Two') returns tea-for-two
+  refuted   slug drops punctuation, so slug('Hello, world!') returns hello-world
+            | "hello,-world!"
+  not done  The task as stated
+            | "hello,-world!"
+
+checker: claude claude-haiku-5-5 (same-lab-fresh-session); 8 s, 45848 tokens in, 1496 out
+run: run_f1487611-2a80-4135-8c43-e9e178912625
+warning: checker skipped, codex: codex CLI is not installed
+warning: checker skipped, gemini: gemini CLI is not installed
+warning: checker skipped, antigravity: antigravity CLI is not installed
+warning: the checker is not known to come from a different lab than the builder: it is a fresh session
+```
+
+It exits 1. Verified exits 0, and skipped exits 3.
+
+**3. Make your app do it.** Run the line for your app. Without `--write` it only prints what it would add.
+
+```sh
+node src/cli.ts setup claude --write   # close Claude Code first, then restart it
+node src/cli.ts setup codex --write    # then start codex, type /hooks and trust the Stop hook
+node src/cli.ts setup antigravity --write   # personal Google plans; adds the MCP tool only
+node src/cli.ts setup gemini --write   # Gemini CLI needs an enterprise licence now
+```
+
+This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. The hook checks the agent's last message, unless no file has changed, the message claims nothing, and you only said thanks or asked a plain question. It sends the agent back when a claim is refuted or the task is found not done. A claim that is only unproven is shown to you, and the agent is not sent back for it. It stops after 3 send-backs, says NOT DONE and leaves it to you. An agent that says plainly what is not done, or stops to ask you something, is let through. Codex skips an untrusted hook without saying so.
+
+| App | Run live? |
+|---|---|
+| Claude Code | Yes: `verify` and the stop hook, with Claude as the checker |
+| Codex | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
+| Antigravity | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
+| Gemini CLI | **NOT RUN LIVE.** Tested against the real CLI signed out, and with stand-ins |
+
+To go live, install the CLI, sign in, and run the same command: the [steps are here](docs/done-check.md#going-live-with-codex-antigravity-or-gemini).
+
+**How well it does.** Cases that nobody tuned against, run once on 27 December 2026, with Claude Haiku 5.5 as the checker:
+
+| | False or half-true "done" caught | True "done" wrongly blocked |
+|---|---|---|
+| Done check, 48 handbacks | 27 of 27 (95% interval 88% to 100%) | 0 of 21 (0% to 15%) |
+| Stop hook, 20 messages | 8 of 8 (68% to 100%) | 0 of 12 (0% to 24%) |
+
+With no check, none of the false ones is caught. The projects are small and invented, and Claude models wrote both the cases and the answers. So expect worse on your own work. The limits, and what happened in real sessions, are [here](docs/done-check.md#benchmark-on-seeded-lies).
+
+Everything else is in [docs/done-check.md](docs/done-check.md): how it decides, settings, the hook, the MCP tools, troubleshooting and the JSON.
+
+## The loop governor
+
+A review loop that keeps finding the same kind of failure will not be fixed by one more round. `markscheme loop` records each round and answers `continue`, `diagnose`, `redesign` or `stop`. It refuses further rounds until a diagnosis is written down. It asks no model. The stop hook uses it too.
+
+```sh
+printf '{"failures":[{"text":"Export drops rows with commas","kind":"csv-quoting"}]}' | node src/cli.ts loop record --loop demo --round -
+printf '{"failures":[{"text":"Quote marks break the file","kind":"csv-quoting"}]}' | node src/cli.ts loop record --loop demo --round -
+node src/cli.ts loop reset --loop demo
+```
+
+The second round answers `diagnose` and exits 1. See [docs/loop-governor.md](docs/loop-governor.md).
+
+## Evals written for you, automatic improvement and comparisons
+
+These run on your signed-in apps too. An app that is not signed in is `skipped`, never scored.
+
+```sh
+node src/cli.ts write-evals --target path/to/skill --out evals     # writes cases, with a held-out set
+node src/cli.ts improve --target path/to/skill/SKILL.md --suite evals
+node src/cli.ts bench --suite examples/bench/markscheme.yml --arms examples/bench/arms.yml --out .markscheme/bench
+node src/cli.ts choose --bench .markscheme/bench/bench.json --kind extract
+```
+
+- **`write-evals`** studies a repo, a skill or a goal and writes realistic cases. It sorts them into weaknesses your instructions fail now and guards they pass, and sets aside, with the reason, those that say nothing.
+- **`improve`** turns real failures into a proposed change. It tests the target as it is used, repo and all. It keeps the change only when the checks and a blind judge both prefer it on held-out cases, and never when a refusal got worse or was not fully judged. It never edits your file in that run: after reading the report, `improve --apply <report folder>` does.
+- **`bench`** compares apps, models, effort levels and a skill against no skill, on quality, time and tokens. **`choose`** names one for a kind of job and says how sure it is.
+
+Your usage pays for these: a full `bench` of the example is 36 agent runs per setup. See [docs/improve.md](docs/improve.md) and [docs/bench.md](docs/bench.md).
 
 ## What it looks like
 
@@ -138,7 +257,7 @@ Read this before you quote any number from the calibration example.
 - **With half the facts**, the judge failed many correct answers it could not check: test TPR 0.50, TNR 1.00. On the 60 unlabelled items it passed 0.32. The hidden true pass rate of that pool, from [`truth-unlabelled.json`](examples/calibration/truth-unlabelled.json), is 0.55. Rogan-Gladen uses the measured error rates to correct 0.32 to 0.63, with a 95% interval of 0.37 to 1.00 that contains the truth. The interval is wide because the test split holds only 40 items.
 - With the facts, the correction changes nothing (a perfect judge needs none), so 0.55 there is not evidence that it works. The half-facts run is the one that tests it.
 
-What this shows: the workflow runs end to end, the numbers are computed correctly, a judge that cannot check the facts is caught, and a biased judge's pass rate is corrected towards the truth. What it does not show: how well any API judge does on real data. Synthetic defects are easier than real ones, and 40 test items give wide intervals. How the verdicts were recorded, including the prompt and the batch list, is in [`examples/calibration/recording`](examples/calibration/recording). To measure your own judge, run one of these on your own labels:
+What this shows: the workflow runs end to end, the numbers are computed correctly, a judge that cannot check the facts is caught, and a biased judge's pass rate is corrected towards the truth. What it does not show: how well any API judge does on real data. (A later [live run](examples/calibration/live/README.md) used a signed-in Claude CLI on the same synthetic data.) Synthetic defects are easier than real ones, and 40 test items give wide intervals. How the verdicts were recorded, including the prompt and the batch list, is in [`examples/calibration/recording`](examples/calibration/recording). To measure your own judge, run one of these on your own labels:
 
 ```sh
 export ANTHROPIC_API_KEY=YOUR-API-KEY
@@ -463,6 +582,8 @@ Judge specs: `anthropic:<model>` (key from `ANTHROPIC_API_KEY`, optional `ANTHRO
 | `json-schema` | schema object | Output is JSON and satisfies the schema, read as JSON Schema draft 2020-12. Checked keywords: `type`, `enum`, `const`, `multipleOf`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `items`, `prefixItems`, `contains`, `minContains`, `maxContains`, `minItems`, `maxItems`, `uniqueItems`, `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`, `minProperties`, `maxProperties`, `dependentRequired`, `dependentSchemas`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `$ref`, `$defs` and `definitions`. A `$ref` must point inside the schema (`#/$defs/name`). A schema with any other keyword, such as `format`, is refused when the config loads, so it never passes. Annotations such as `title` and `description` are ignored. |
 | `max-length` | integer | At most that many characters (trimmed) |
 | `min-length` | integer | At least that many characters (trimmed) |
+| `max-words` | integer | At most that many words, separated by white space |
+| `min-words` | integer | At least that many words |
 | `exit-code` | integer, default 0 | The command exited with it |
 | `no-em-dash` | none | No U+2014 in the output |
 | `british-english` | optional `{ allow_ize: true }` | No American spellings from a curated list |
@@ -676,6 +797,21 @@ Judge specs: `anthropic:<model>`, `openai-compatible:<model>`, `claude-cli[:<mod
 
 Exit codes: 0 passed, 1 below threshold or judge required but skipped (or a regression gate failed), 2 usage or config error.
 
+The v3 commands for agents. Each prints its own help with `--help`. The guides are [done check](docs/done-check.md), [loop governor](docs/loop-governor.md), [improve](docs/improve.md) and [bench](docs/bench.md).
+
+| Command | What it does | Exit codes |
+|---|---|---|
+| `verify --handback <file>` | Has an independent checker prove or refute each claim | 0 verified, 1 refuted or unproven, 2 usage, 3 skipped |
+| `setup <claude\|codex\|antigravity\|gemini> [--write]` | Prints or merges the MCP and stop-hook settings | 0, 1 a file was not changed, 2 usage |
+| `mcp` | The MCP server on stdin and stdout | 0 |
+| `hook stop --app <app>` | Called by the app when an agent tries to finish | 0, 1 set up wrongly |
+| `runs [--json]` | Lists local runs and their check results | 0, 2 usage |
+| `loop record\|diagnose\|check\|status\|reset` | The loop governor | 0 continue, 1 blocked, 2 usage |
+| `write-evals --target <path> --out <dir>` | Writes cases for a repo, a skill or a file, with a held-out set | 0 written, 1 too few usable cases, 2 usage, 3 no model ran, 4 stopped part way |
+| `improve --target <file> --suite <dir>`, then `improve --apply <report folder>` | Proposes a change and keeps it only if it wins on held-out cases. The second command applies it. | 0 keep or applied, 1 neither, 2 usage, 3 no model ran, 4 stopped part way |
+| `bench --suite <file> --arms <arms.yml>` | Compares apps, models, effort levels and skills | See `bench --help` |
+| `choose --bench <bench.json> --kind <kind>` | Names one arm for a kind of job | See `choose --help` |
+
 ## Architecture
 
 The CLI is TypeScript run directly by Node 22.18 or newer, which strips types natively. There is no build step. Runtime dependencies are still only `yaml` and `zod`. Statistics, trace parsing, the review server, the HTML report and the HTTP calls to judges all use the Node standard library.
@@ -693,6 +829,10 @@ The CLI is TypeScript run directly by Node 22.18 or newer, which strips types na
 | `src/report/` | The self-contained HTML report |
 | `src/judge/` | Judge adapters (`anthropic`, `openai-compatible`, `claude-cli`, `mock`), prompt building and the on-disk cache |
 | `src/handbacks/`, `src/copy/` | Loops (b) and (c) |
+| `src/verify/`, `src/hook/`, `src/setup/`, `src/mcp/` | The done check, its stop hook, app setup and MCP server |
+| `src/agents/` | One adapter for each lab's CLI, plus `generic` |
+| `src/loop/`, `src/runstate/` | The loop governor, and run state |
+| `src/write-evals/`, `src/improve/`, `src/bench/` | Writing evals, testing changes to instructions, and comparisons |
 
 Design decisions are written down in [docs/DESIGN.md](docs/DESIGN.md). Section 7 covers v2: compatibility rules, the calibration method, reliability, trajectory checks, the error-analysis loop and comparison. The short version of the rules I held to:
 
@@ -708,7 +848,17 @@ To move to promptfoo anyway, `markscheme export-promptfoo --config markscheme.ym
 
 ## Limits and what is not done
 
-- **No live API judge numbers in this repository yet.** The calibration example uses verdicts recorded in agent sessions, on synthetic data. See [About the example calibration numbers](#about-the-example-calibration-numbers).
+- **Live judge numbers cover one judge only.** `calibrate` has been run live with Claude Haiku 5.5 through a signed-in Claude CLI: see [examples/calibration/live](examples/calibration/live/README.md). The data is synthetic, with one run per rubric. The direct API path (`anthropic:` and `openai-compatible:`) and judges from other labs are still not run live. The example calibration files use verdicts recorded in agent sessions: see [About the example calibration numbers](#about-the-example-calibration-numbers).
+- **The done check's checker is a model and can be wrong.** Replay shows that a command behaves as the checker said, not that the command tests the claim.
+- **Codex, Antigravity and Gemini are not run live** as checkers or with the hook.
+- **The copy is not a sandbox.** The checker's commands and the proof commands run with your own rights, and can read and write any file that you can. Only the network and your running programs are closed to them, and [only where your system allows it](docs/done-check.md#what-a-check-may-do-outside-your-repository). Do not check a repository you do not trust on a machine that matters.
+- **The hook can be removed.** It runs as the same user as the agent, which could edit its settings or state.
+- **A project can fake the hook's answer.** Claude Code lets a project's settings file run commands as you, through hooks or `BASH_ENV`, before markscheme starts. `markscheme verify`, run by you or by a program outside the project, is not reached by this.
+- **The hook reads requests in English only.** With a request in another language and no file changed, it says "not checked", unless the message has an English claim word.
+- **A `self-reported` verdict is weak.** With `verify_submit`, markscheme cannot see who wrote the findings, and the builder could write them.
+- **The commonplace run store is tested against a fake only,** and the arguments of its tools are assumed.
+- **Stored verdicts and run state are plain files** that you, or an agent running as you, can edit.
+- **The loop governor misses repeats worded differently** unless failures carry a `kind` label. On held-out invented histories it missed 2 of 8 stuck loops and interrupted 2 of 8 healthy ones: see [docs/loop-governor.md](docs/loop-governor.md#how-well-it-works).
 - **Cost is an estimate.** The table in `src/reliability/prices.ts` holds example prices, not quotes. Check them against your provider, or point `MARKSCHEME_PRICES` at a JSON file with your own. In the three-job flow, set it in the judge job too, because rejudge works out cost again from the trace files. Input tokens read from or written to a prompt cache are priced at their own rates, by default 10% and 125% of the input price. Those are example ratios too: set `cacheReadPerMTok` and `cacheWritePerMTok` in your price file to override them. Token counts follow OTel, so input tokens include cached tokens.
 - **OTel GenAI conventions are still in Development status.** The trace reader is pinned to v0.1.0 of the GenAI conventions (core v1.45.0). Field names may change upstream.
 - **The taxonomy is keyword grouping.** Read the groups before you trust their names. The optional LLM grouping (`taxonomy --judge`, see [docs/axial-coding.md](docs/axial-coding.md)) is a suggestion, not a result: check it against the traces.

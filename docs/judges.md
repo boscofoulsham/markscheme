@@ -12,9 +12,9 @@ Some checks need a language model to decide, for example whether a claim is supp
 
 ## claude-cli
 
-`claude-cli` runs the Claude Code CLI in headless mode (`claude -p`) and uses your Claude subscription. It starts one process per judgement, so it is slower than the API and is meant for local use, not CI.
+`claude-cli` runs the Claude Code CLI in headless mode (`claude -p`) and uses your Claude subscription, not an API key (see Billing below). It starts one process per judgement, so it is slower than the API and is meant for local use, not CI.
 
-- The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN` to use a different path.
+- The binary is `claude` on your `PATH`. Set `MARKSCHEME_CLAUDE_BIN`, or `programs.claude` in `~/.markscheme/config.yml`, to use a different path.
 - Without a model (`claude-cli`) the CLI chooses its own default. With one (`claude-cli:claude-haiku-5-5`) the model is passed to `--model`. The judge id includes the model, so cached answers for different models are never mixed. Under `judge.require_calibration` the gate refuses `claude-cli` with no model. It also refuses a model that is not a versioned Claude model id, such as the aliases `sonnet` and `sonnet[1m]` (see Calibration).
 - The material to judge is sent on standard input. The system prompt (which can hold few-shot agent outputs) is written to a file readable only by you, in a new temporary folder, and passed with `--system-prompt-file`. Nothing untrusted goes on the command line, where other users could see it with `ps`. The folder is deleted after each call.
 - Set `MARKSCHEME_CLAUDE_MAX_BUDGET_USD` to pass `--max-budget-usd` and cap spending per call.
@@ -28,8 +28,15 @@ What is isolated. Each call runs in that new temporary folder as its working dir
 - `--safe-mode`: no `CLAUDE.md`, skills, installed plugins, hooks, custom commands or agents.
 - `--disable-slash-commands`, `--no-session-persistence` and `--permission-mode dontAsk`.
 
-What is not isolated. The CLI still uses your own sign-in and account, and sends the material to Anthropic. It still sees the environment markscheme runs in (it needs `PATH` and its sign-in). Settings and hooks that your organisation manages (policy settings, managed plugins) still apply, because the CLI does not let a user turn them off. This is not a sandbox: it limits what the judge loads, not what the binary could do. These flags were checked against Claude Code 2.1.340. An older CLI that does not know one of them exits with an error, which markscheme reports as a judge error.
+What is not isolated. The CLI still uses your own sign-in and account, and sends the material to Anthropic. It sees the environment markscheme runs in, with its own sign-in but less API keys and other variables that look like secrets. Variables that change how git, a shell or node starts, and `PATH` entries inside the current project, are removed as well. Settings and hooks that your organisation manages (policy settings, managed plugins) still apply, because the CLI does not let a user turn them off. This is not a sandbox: it limits what the judge loads, not what the binary could do. These flags were checked against Claude Code 2.1.340. An older CLI that does not know one of them exits with an error, which markscheme reports as a judge error.
 - If the binary is missing, or you are not signed in, the judgement is skipped with a message saying so. Run `claude` once and sign in to fix that.
+
+**Billing.** Since v3 the CLI is not given `ANTHROPIC_API_KEY` or the settings for Bedrock, Vertex and Foundry, so a judge never bills by use without you asking for it. The done check has the same rule.
+
+- If you relied on a key, the judgement is skipped as "not signed in" and the message names the variable.
+- With `ANTHROPIC_AUTH_TOKEN`, or an `ANTHROPIC_BASE_URL` outside `anthropic.com`, it is skipped and the CLI is not started.
+- To allow both, set `allow_api_keys: true` in `~/.markscheme/config.yml`, or `MARKSCHEME_ALLOW_API_KEYS=1`. In CI, the `anthropic` judge takes a key without this.
+- If the CLI itself is signed in to a Console account, that is not checked here, and it bills that account.
 
 ## Cache
 

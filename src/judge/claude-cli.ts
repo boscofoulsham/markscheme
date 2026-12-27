@@ -5,16 +5,20 @@
 // CLAUDE.md, and a timeout kills the whole process group.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
+import { billedBy, claudeEnvironment } from "../agents/claude.ts";
+import { allowsApiKeys, HOW_TO_ALLOW, PAID_VARIABLES } from "../agents/env.ts";
+import { labProgram, launchPath, systemPath, type Program } from "../agents/program.ts";
 import type { Judge, JudgeRequest, JudgeResponse, JudgeUsage } from "../types.ts";
+import { onInterrupt } from "../util/interrupt.ts";
+import { changesStart } from "../util/start-variables.ts";
 import { buildSystemPrompt, validateAgainstSchema, wrapMaterial } from "./prompt.ts";
 
 export const CLAUDE_BIN_ENV_VAR = "MARKSCHEME_CLAUDE_BIN";
 export const CLAUDE_MAX_BUDGET_ENV_VAR = "MARKSCHEME_CLAUDE_MAX_BUDGET_USD";
-export const DEFAULT_CLAUDE_BIN = "claude";
 export const DEFAULT_CLAUDE_CLI_TIMEOUT_MS = 120_000;
 /** Stdout beyond this size is treated as a failure rather than buffered without limit. */
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
@@ -33,27 +37,12 @@ export interface ClaudeCliJudgeOptions {
   timeoutMs?: number;
 }
 
-function binaryName(env: Env): string {
-  return env[CLAUDE_BIN_ENV_VAR]?.trim() || DEFAULT_CLAUDE_BIN;
-}
-
-function isExecutableFile(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** The same lookup as the done check's: never a program from the current repository, and `programs:` in config.yml counts. */
+const claudeProgram = (env: Env): Program => labProgram("claude CLI", "claude", CLAUDE_BIN_ENV_VAR, env);
 
 /** True when the binary is an existing executable path, or can be found on PATH. Never spawns. */
 export function claudeBinaryAvailable(env: Env = process.env): boolean {
-  const bin = binaryName(env);
-  if (bin.includes("/") || bin.includes("\\")) return isExecutableFile(bin);
-  const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-  const extensions = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD").split(";") : [""];
-  return dirs.some((dir) => extensions.some((ext) => isExecutableFile(join(dir, bin + ext))));
+  return claudeProgram(env).find() !== undefined;
 }
 
 /**
@@ -81,15 +70,34 @@ export function buildClaudeArgs(req: JudgeRequest, model: string | undefined, en
   return args;
 }
 
+function notFound(program: Program): string {
+  const { reason } = program.missing();
+  return reason === "claude CLI is not installed" ? NOT_FOUND : reason;
+}
+
+/** Logins of the cloud accounts that a CLI set up for Bedrock, Vertex or Foundry uses. Passed on only when allowed. */
+const CLOUD_VARIABLES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_FOUNDRY_API_KEY"];
+
+/** Without the project's own folders on PATH, and without what changes how git or node starts. */
+function judgeEnvironment(bin: string, program: Program, env: Env): NodeJS.ProcessEnv {
+  const cloud = allowsApiKeys(env) ? CLOUD_VARIABLES.filter((name) => env[name] !== undefined) : [];
+  const all = { ...claudeEnvironment(env, undefined), ...Object.fromEntries(cloud.map((name) => [name, env[name]])) };
+  const child: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(all).filter(([name]) => !changesStart(name)));
+  if (env.PATH !== undefined) child.PATH = launchPath(bin, { PATH: systemPath(env, program.avoid) }, program.avoid);
+  return child;
+}
+
+/** Added when a key was held back, for someone who relied on it before v3. */
+function heldBack(env: Env): string {
+  const names = allowsApiKeys(env) ? [] : PAID_VARIABLES.filter((name) => /ANTHROPIC|CLAUDE/.test(name) && env[name]?.trim());
+  return names.length === 0 ? "" : `. ${names.join(" and ")} ${names.length === 1 ? "is" : "are"} set but not passed on, as that bills by use; ${HOW_TO_ALLOW}`;
+}
+
 type RunResult =
   | { kind: "exited"; code: number | null; stdout: string }
   | { kind: "not-found" }
   | { kind: "timeout" }
   | { kind: "failed"; reason: string };
-
-function definedOnly(env: Env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined));
-}
 
 /** Kills the child and everything it started: the whole process group on POSIX, the child itself on Windows. */
 function killGroup(child: ChildProcess): void {
@@ -108,17 +116,18 @@ function startErrorResult(err: NodeJS.ErrnoException): RunResult {
   return err.code === "ENOENT" ? { kind: "not-found" } : { kind: "failed", reason: `claude CLI could not be started (${err.code ?? "unknown error"})` };
 }
 
-function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: Env, cwd: string): Promise<RunResult> {
+function run(bin: string, args: string[], stdin: string, timeoutMs: number, env: NodeJS.ProcessEnv, cwd: string): Promise<RunResult> {
   return new Promise((resolve) => {
     let child: ChildProcess & { stdout: NonNullable<ChildProcess["stdout"]>; stdin: NonNullable<ChildProcess["stdin"]> };
     try {
       // detached gives the CLI its own process group, so a timeout can stop anything it started too.
-      child = spawn(bin, args, { shell: false, cwd, env: definedOnly(env), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
+      child = spawn(bin, args, { shell: false, cwd, env, stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
     } catch (err) {
       // spawn throws synchronously for some failures (for example E2BIG); report them like any other start failure.
       resolve(startErrorResult(err as NodeJS.ErrnoException));
       return;
     }
+    const forget = onInterrupt(() => killGroup(child));
     const chunks: Buffer[] = [];
     let size = 0;
     let settled = false;
@@ -126,6 +135,7 @@ function run(bin: string, args: string[], stdin: string, timeoutMs: number, env:
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      forget();
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -164,19 +174,17 @@ function usageOf(result: Record<string, unknown>): JudgeUsage | undefined {
   return { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens };
 }
 
+/** The model that wrote the most; the CLI can also use a small one for its own housekeeping. */
 function modelOf(result: Record<string, unknown>, requested: string | undefined): string {
-  const used = result.modelUsage;
-  if (used && typeof used === "object") {
-    const first = Object.keys(used)[0];
-    if (first) return first;
-  }
-  return requested ?? "claude-cli";
+  const used = result.modelUsage && typeof result.modelUsage === "object" ? (result.modelUsage as Record<string, { outputTokens?: unknown } | null>) : {};
+  const wrote = (name: string) => Number(used[name]?.outputTokens) || 0;
+  return Object.keys(used).sort((a, b) => wrote(b) - wrote(a))[0] ?? requested ?? "claude-cli";
 }
 
-function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model: string | undefined): JudgeResponse<T> {
+function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model: string | undefined, env: Env): JudgeResponse<T> {
   if (result.is_error === true) {
     const text = typeof result.result === "string" ? result.result : "";
-    if (AUTH_PATTERN.test(text)) return { status: "skipped", reason: NOT_SIGNED_IN };
+    if (AUTH_PATTERN.test(text)) return { status: "skipped", reason: `${NOT_SIGNED_IN}${heldBack(env)}` };
     return { status: "error", reason: "claude CLI reported an error" };
   }
   const output = result.structured_output;
@@ -194,22 +202,26 @@ function interpret<T>(result: Record<string, unknown>, req: JudgeRequest, model:
  * file. The CLI runs with that folder as its working directory, so no project settings or CLAUDE.md are found.
  * The folder is removed afterwards, whatever happened.
  */
-async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, env: Env, timeoutMs: number): Promise<RunResult> {
+async function runInPrivateFolder(program: Program, req: JudgeRequest, model: string | undefined, env: Env, timeoutMs: number): Promise<RunResult> {
+  const bin = program.find();
+  if (bin === undefined) return { kind: "not-found" };
   let dir: string;
   try {
-    dir = await mkdtemp(join(tmpdir(), "markscheme-judge-"));
+    dir = mkdtempSync(join(tmpdir(), "markscheme-judge-"));
   } catch (err) {
     return { kind: "failed", reason: `could not create a temporary folder for the claude CLI (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   }
+  const forget = onInterrupt(() => rmSync(dir, { recursive: true, force: true }));
   try {
     const promptFile = join(dir, "system-prompt.txt");
     await writeFile(promptFile, buildSystemPrompt(req.rubric), { encoding: "utf8", mode: 0o600, flag: "wx" });
     const args = [...buildClaudeArgs(req, model, env), "--system-prompt-file", promptFile];
-    return await run(binaryName(env), args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, env, dir);
+    return await run(bin, args, wrapMaterial(req.input, req.inputEscaped === true), timeoutMs, judgeEnvironment(bin, program, env), dir);
   } catch (err) {
     return { kind: "failed", reason: `could not prepare the claude CLI call (${(err as NodeJS.ErrnoException).code ?? "unknown error"})` };
   } finally {
     await rm(dir, { recursive: true, force: true });
+    forget();
   }
 }
 
@@ -219,20 +231,23 @@ async function runInPrivateFolder(req: JudgeRequest, model: string | undefined, 
  */
 export function createClaudeCliJudge(opts: ClaudeCliJudgeOptions = {}): Judge {
   const env = opts.env ?? process.env;
+  const program = claudeProgram(env);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS;
   return {
     id: `claude-cli:${opts.model ?? "default"}`,
-    available: () => claudeBinaryAvailable(env),
+    available: () => program.find() !== undefined,
     async judge<T>(req: JudgeRequest): Promise<JudgeResponse<T>> {
-      const ran = await runInPrivateFolder(req, opts.model, env, timeoutMs);
+      const billed = allowsApiKeys(env) ? undefined : billedBy(env);
+      if (billed) return { status: "skipped", reason: `claude CLI is set by ${billed} to use an account billed by use, not a subscription; ${HOW_TO_ALLOW}` };
+      const ran = await runInPrivateFolder(program, req, opts.model, env, timeoutMs);
       switch (ran.kind) {
-        case "not-found": return { status: "skipped", reason: NOT_FOUND };
+        case "not-found": return { status: "skipped", reason: notFound(program) };
         case "timeout": return { status: "error", reason: `claude CLI timed out after ${Math.round(timeoutMs / 1000)} s` };
         case "failed": return { status: "error", reason: ran.reason };
         case "exited": {
           const result = parseObject(ran.stdout);
           // The CLI reports a signed-out state as JSON with a non-zero exit, so parse before judging the code.
-          if (result) return interpret<T>(result, req, opts.model);
+          if (result) return interpret<T>(result, req, opts.model, env);
           if (ran.code !== 0) return { status: "error", reason: `claude CLI exited with code ${ran.code}` };
           return { status: "error", reason: "claude CLI output was not valid JSON" };
         }
