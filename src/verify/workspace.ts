@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findRepository, git, gitProgram } from "../util/git.ts";
 import { onInterrupt } from "../util/interrupt.ts";
-import { makeHolder } from "./holder.ts";
+import { clearHolder, makeHolder, temporaryOf } from "./holder.ts";
 
 export { onInterrupt };
 
@@ -404,9 +404,11 @@ export async function copyRepo(repo: string, opts: { signal?: AbortSignal; root?
   if (root === undefined) root = makeHolder();
   else await mkdir(root, { mode: 0o700 });
   const held = root;
-  const forget = onInterrupt(() => removeNow(held));
+  const own = opts.root === undefined;
+  const forget = onInterrupt(() => (own ? clearHolder(held) : removeNow(held)));
   const cleanup = async (): Promise<void> => {
     await removeTree(held);
+    if (own) await removeTree(temporaryOf(held));
     forget();
   };
 

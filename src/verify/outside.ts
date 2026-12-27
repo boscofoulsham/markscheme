@@ -325,8 +325,8 @@ function recipe(file: string, wanted: readonly string[], world: World, just: boo
 
 const TEST_RUNNER = /^(?:pytest|py\.test|unittest|nose2?|vitest|jest|mocha|ava|tap|uvu|cypress|playwright|tox|nox|rspec|phpunit|pest|bats|cucumber|behave|ctest)$/;
 /** The names of scripts, targets and tasks, and of files, that run tests. */
-const TEST_TASK = /(?:^|[:_.-])(?:tests?|specs?|e2e|unit)(?:$|[:_.-])/;
-const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|specs?|e2e)(?:\/|\.\w+$)|(?:^|[/._-])(?:tests?|spec)(?=[._-][^/]*$)/i;
+export const TEST_TASK = /(?:^|[:_.-])(?:tests?|specs?|e2e|unit)(?:$|[:_.-])/;
+export const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|specs?|e2e)(?:\/|\.\w+$)|(?:^|[/._-])(?:tests?|spec)(?=[._-][^/]*$)/i;
 /** Build tools, with the words that make them run tests. */
 const TEST_TOOLS: ReadonlyArray<readonly [RegExp, RegExp]> = [
   [/^(?:gradle|gradlew)$/, /^(?:[\w-]*:)*(?:\w*[tT]est\w*|check|build)$/],

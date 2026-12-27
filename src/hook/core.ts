@@ -17,10 +17,11 @@ import { basename, join, parse, relative, resolve } from "node:path";
 import type { AgentAdapter, Lab } from "../agents/types.ts";
 import type { RunStatus, RunStore } from "../runstate/types.ts";
 import { findRepository } from "../util/git.ts";
+import type { SessionCommand } from "../verify/session-log.ts";
 import type { ClaimResult, HandbackInput, VerifyResult } from "../verify/types.ts";
 import type { AppAdapter, HookAnswer, StopEvent } from "./apps.ts";
 import { changesIn } from "./changes.ts";
-import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlySaysFinished, onlyTakesBack, withdrawn } from "./claims.ts";
+import { asksToChoose, claimsDone, finalQuestion, mentionsHandback, onlyAsks, onlyCloses, onlySaysFinished, onlyTakesBack, withdrawn } from "./claims.ts";
 import { cutMiddle, fitTogether, isChat, MAX_TASK, unread } from "./request.ts";
 import { handbackName, homeOf, loadState, MAX_REFUSED, redactedPrompt, redacted, saveState, sha, type Refused, type Round, type SessionState } from "./state.ts";
 
@@ -52,6 +53,8 @@ export interface CheckOptions {
   store?: RunStore | null;
   /** What the agent ran since the request, as session-log.ts writes it. */
   sessionLog?: string;
+  /** The same as a list, with the times. */
+  ran?: SessionCommand[];
   /** The stand-in checker for tests is never used here, whatever the settings say. */
   refuseFake?: boolean;
 }
@@ -258,7 +261,9 @@ function takeMessages(state: SessionState, event: StopEvent, env: DecideInput["e
   }
   // Still not known, so it is not taken for another request.
   if (turn.missing && state.loop && !state.messages?.length) return { ...current(true), missing: true };
-  if (fresh.length > 0 && fresh.every((m) => isChat(m, state.waiting !== undefined))) return { ...turn, chat: true, asked: false };
+  // "Never mind" to a question about open work is an answer to it.
+  const closes = (m: string): boolean => !state.waitingRun && onlyCloses(m, state.waiting !== undefined);
+  if (fresh.length > 0 && fresh.every((m) => isChat(m, state.waiting !== undefined) || closes(m))) return { ...turn, chat: true, asked: false };
   if (state.waiting && fresh.length > 0) {
     turn.messages = [...state.waiting, ...fresh];
     if (state.waitingRun) {
@@ -417,7 +422,9 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
     else if (as === "sent back") await quietly(warnings, () => store.update({ id, status: "running", needs: null, event: { kind: "decision", text, data: null } }));
     else {
       // The agent's own question comes first: it is what the person has to answer.
-      const why = question ? `${question}${trouble ? ` (${text})` : ""}` : text;
+      const unnamed = stillOpen(state.refused.filter((r) => r.verdict === "refuted" && !text.includes(clip(textOf(r), 200))));
+      const all = [text, unnamed].filter(Boolean).join(" ");
+      const why = question ? `${question}${trouble || unnamed ? ` (${all})` : ""}` : all;
       await quietly(warnings, () => store.update({ id, status: "needs_you", needs: { question: why, options: question ? [] : ["Look at it", "Accept it as it is"], url: null }, event: { kind: "decision", text: why, data: null } }));
     }
   };
@@ -512,7 +519,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
   saveState(env, app.id, sessionId, state);
 
   const ran = event.log?.(turn.since);
-  const log = ran && `${ran.leftOut > 0 ? `(the ${ran.leftOut} oldest commands are left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(redacted(ran.commands, env), ran.before)}`;
+  const commands = ran && redacted(ran.commands, env);
+  const log = ran && `${ran.leftOut > 0 ? `(the ${ran.leftOut} oldest commands are left out)\n\n` : ""}${(await import("../verify/session-log.ts")).formatSessionLog(commands!, ran.before)}`;
 
   // The check is stopped a little before the app's own limit, so the person sees "not checked" and not silence.
   const deadline = Date.now() + budgetMs;
@@ -535,7 +543,7 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
           // Given even when there is a file: a thin file must not hide a false "done", and only the message says
           // whether the agent was open about what is left.
           ...(message ? { finalMessage: message } : {}),
-          ...(log !== undefined ? { sessionLog: log } : {}),
+          ...(log !== undefined ? { sessionLog: log, ran: commands! } : {}),
         }),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
@@ -597,6 +605,8 @@ async function answerFor({ app, event, env, proofEnv, cwd, budgetMs, deps, signa
     await closeLeft();
   }
   const { said: settled, takenBack } = updateRefused(state, turn, result, message);
+  // One the agent went silent on is still false.
+  if (!turn.chat && state.refused.some((r) => r.verdict === "refuted")) state.unfinished = true;
   const failures = failed.map((c) => c.text);
   // What the agent is sent back for is shown on its own, not among the open ones.
   const others = state.refused.filter((r) => !failed.some((c) => (c.implicit ? r.task !== undefined : c.text === textOf(r))));

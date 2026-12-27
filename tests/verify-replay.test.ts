@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { signNothing } from "../src/util/start-variables.ts";
 import { fakeProofReason, judgeReplay, outputContains, runCommand, type CommandOutcome } from "../src/verify/replay.ts";
 
 const repo = mkdtempSync(join(tmpdir(), "ms-rp-test-"));
@@ -209,5 +210,13 @@ describe("runCommand", () => {
     const bg = await runCommand("sleep 30 & echo hi", opts);
     expect(bg.output).toContain("hi");
     expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe("signNothing", () => {
+  it("adds to the settings that git was given already", () => {
+    const env: Record<string, string | undefined> = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+    signNothing(env);
+    expect(env).toEqual({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*", GIT_CONFIG_KEY_1: "commit.gpgsign", GIT_CONFIG_VALUE_1: "false", GIT_CONFIG_KEY_2: "tag.gpgsign", GIT_CONFIG_VALUE_2: "false" });
   });
 });

@@ -185,6 +185,22 @@ export function onlyTakesBack(message: string | undefined): boolean {
   return all.length > 0 && all.every((s) => takesItBack(s.trim()));
 }
 
+const ENDS = "never ?mind(?: (?:that|it))?|leave it(?: (?:there|as it is|at that|for now))?|that(?:['’]s| is) (?:everything|all|it)(?: (?:for now|for today))?";
+const THANKS = "(?:many |no )?thanks(?: (?:a lot|so much|again))?|thank you(?: (?:very|so) much)?|cheers|ok|okay|no|great";
+const APPROVES = "fair enough|(?:that |it |this )?looks (?:good|great|fine)(?: to me)?";
+const closing = (...said: string[]): RegExp => new RegExp(`^\\s*(?:(?:${said.join("|")})(?:[\\s,.!;]+|$))+$`, "i");
+const CLOSES = closing(ENDS, THANKS, APPROVES);
+const DECLINES = closing(ENDS, THANKS);
+
+/**
+ * True when all the person says is that the matter is closed: "never mind", "looks good to me", "leave it, thanks".
+ * `asked`: the agent had just asked something, so only words that end it count, as "looks good" may be a yes.
+ */
+export function onlyCloses(message: string, asked = false): boolean {
+  if (message.length > 200) return false;
+  return asked ? DECLINES.test(message) && new RegExp(ENDS, "i").test(message) : CLOSES.test(message);
+}
+
 /** True when the text says that a push, a deployment or a message was refused. */
 export const saysRefused = (text: string | undefined): boolean =>
   sentences(proseOf(text ?? "")).some((s) => /\b(?:push|deploy|upload|publish|releas|send|post|message|request)\w*\b[^;]*\b(?:was|were|is|got|been|remote|server|host|board|hook) (?:refused|rejected|declined)\b/i.test(s));

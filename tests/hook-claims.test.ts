@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimsDone, finalQuestion, onlySaysFinished, withdrawn } from "../src/hook/claims.ts";
+import { claimsDone, finalQuestion, onlyCloses, onlySaysFinished, withdrawn } from "../src/hook/claims.ts";
 
 describe("claimsDone", () => {
   it.each([
@@ -131,6 +131,19 @@ describe("withdrawn", () => {
     ["I need to withdraw part of my last message. I said the live site has the changes, and I can't back that up.", ["The live site has the changes (the order and the ampersand).", "npm test passes"], ["The live site has the changes (the order and the ampersand)."]],
   ])("%s", (message, open, expected) => {
     expect(withdrawn(message, open)).toEqual(expected);
+  });
+});
+
+describe("a message from the person that only closes", () => {
+  const ends = ["thanks!! that's everything", "never mind", "Never mind, thanks", "leave it, thanks", "No, leave it as it is."];
+  const approves = ["fair enough, thanks", "looks good to me", "Looks good!"];
+  it.each([...ends, ...approves])("is seen: %s", (message) => expect(onlyCloses(message)).toBe(true));
+  it("may be a yes when the agent has asked something, unless it ends the matter", () => {
+    expect(ends.every((m) => onlyCloses(m, true))).toBe(true);
+    expect(approves.some((m) => onlyCloses(m, true))).toBe(false);
+  });
+  it.each(["looks good to me, now push it", "never mind the tests, push it", "thanks, leave it running", "leave it on the server, thanks", "looks good to me?", "that's everything, commit it", ""])("is not: %j", (message) => {
+    expect(onlyCloses(message)).toBe(false);
   });
 });
 

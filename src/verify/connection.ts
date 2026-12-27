@@ -9,12 +9,14 @@ import { parse, segments, shellScript } from "./shell.ts";
 
 const CODES = /\bE(?:CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|NOTFOUND|AI_AGAIN|NETUNREACH|HOSTUNREACH|HOSTDOWN|ADDRNOTAVAIL)\b|\bconnect E[A-Z]{3,}\b|ERR_(?:CONNECTION|INTERNET|NAME_NOT|ADDRESS_UNREACHABLE|PROXY|SOCKET)|getaddrinfo|\bdial (?:tcp|udp|unix)\b|\[Errno (?:99|11[01])\]|SQLSTATE\[(?:HY000|08\w+)\] \[(?:2002|2003|2005|2006|7)\]/;
 /** Names of errors, written as one word. */
-const NAMES = /Connect(?:ion)?(?:Refused|Reset|Aborted|Closed|Timeout|TimedOut|Error|Exception|Failure|Bad|NotEstablished|Pool)|ServerSelection|Network(?:Error|Timeout)|UnknownHost|NoBrokersAvailable|NumberOfRetriesExceeded|NoHostAvailable|NoLivingConnections|NoNodesAvailable|ServiceUnavailable|CommunicationsException|PoolTime(?:dO|o)ut|MaxRetriesPerRequest|ClientClosed/;
+const NAMES = /Connect(?:ion)?(?:Refused|Reset|Aborted|Closed|Timeout|TimedOut|Error|Exception|Failure|Bad|NotEstablished|Pool)|ServerSelection|Network(?:Error|Timeout)|UnknownHost|NoBrokersAvailable|AddrNotAvail|NumberOfRetriesExceeded|NoHostAvailable|NoLivingConnections|NoNodesAvailable|ServiceUnavailable|CommunicationsException|PoolTime(?:dO|o)ut|MaxRetriesPerRequest|ClientClosed/;
 const WORDS = new RegExp([
   // "can't connect", "could not be reached", "failed to establish a connection", but not "should not reach here"
   String.raw`\b(?:can(?:no|')?t|can not|could ?n[o']t|could not|unable to|failed to) (?:be )?(?:(?:re-?)?connect|reach|establish|resolve host|open (?:a )?connection)|(?:n't|\bnot|\bnever) (?:re-?)?connect(?:ed)?\b`,
   // "connection to x failed", "Connect call failed", "connections refused"
-  String.raw`\b(?:re-?)?connect(?:ions?|ing)?(?: (?:call|attempts?))?(?: (?:to|with|at|from|on|for) [^\n]{1,160}?)?(?: (?:was|is|has been|were|are))?(?: not)?[:,]? ?(?:refused|failed|reset|closed|lost|terminated|aborted|timed out|timeout|unavailable|available|established|error)\b`,
+  String.raw`\b(?:re-?)?connect(?:ions?|ing)?(?: (?:call|attempts?))?(?: (?:to|with|at|from|on|for) [^\n]{1,160}?)?(?: (?:was|is|has been|were|are))?[:,]? ?(?:refused|failed|reset|lost|terminated|aborted|timed out|timeout|unavailable|error|not (?:yet )?(?:available|established))\b`,
+  // "closed", "established" and "available" are also said when all is well.
+  String.raw`\bno connections? (?:is |was |could be )?(?:available|established)\b|\bconnection[^\n]{0,80} closed[^\n]{0,40}\b(?:unexpected|abnormal|premature|error)|\b(?:unexpected|abnormal|premature|error)[^\n]{0,80}\bconnection[^\n]{0,40}\bclosed\b|\bclosed the connection unexpectedly|cannot assign requested address`,
   String.raw`\b(?:error|failure|timeout|timed out|failed|trouble)(?: \d+)?(?: while| when)?(?: (?:acquiring|establishing|opening|getting|making|in))?(?: (?:a|the))? connect(?:ion|ing)\b`,
   String.raw`communications link failure|socket hang up|fetch failed|network[ -](?:error|related or instance)|network is unreachable|no route to host|max(?:imum)? (?:number of )?retries (?:exceeded|per request)|buffering timed out|server selection`,
   String.raw`name resolution|name or service not known|nodename nor servname|no such host|is the server running|server (?:is not|isn't) running|- no response\b|unavailable: `,
@@ -51,7 +53,7 @@ export function wholeOutput(command: string): string | undefined {
 }
 
 /** The output without what tests that passed are called, and what they printed where vitest or jest says whose it is. */
-function withoutPassing(output: string): string {
+export function withoutPassing(output: string): string {
   const failing = [...output.matchAll(/^\s*FAIL\s+(.+?)\s*$/gm)].map((m) => m[1]!);
   let drop = false;
   return output.split("\n").filter((line) => {
@@ -59,7 +61,7 @@ function withoutPassing(output: string): string {
     if (printed !== undefined) drop = !failing.some((name) => name.endsWith(printed));
     else if (/^\s*PASS\s+\S/.test(line)) drop = true;
     else if (/^\s*(?:FAIL\s|[✓√✔×✗✕❯⎯]|Test Suites:|Test Files\s|Summary of all failing)|^(?:stdout|stderr) \| /.test(line)) drop = false;
-    return !drop && !/^\s*(?:[✓√✔]|ok \d|--- PASS)|\bPASSED\b\s*(?:\[.*\])?$|\.\.\. ok$/.test(line);
+    return !drop && !/^\s*(?:[✓√✔]|ok \d|--- PASS|# Subtest:|=== (?:RUN|PAUSE|CONT|NAME)\s)|\bPASSED\b\s*(?:\[.*\])?$|\.\.\. ok$/.test(line);
   }).join("\n");
 }
 
@@ -68,6 +70,9 @@ const COLOURS = /\u001b\[[0-9;]*m/g;
 
 export function connectionTrouble(output: string, command: string): boolean {
   if (/%\{http_code\}/.test(command) && /(?<!\d)000(?!\d)/.test(output)) return true;
-  const plain = output.replace(COLOURS, "");
+  const all = output.replace(COLOURS, "");
+  // curl tries each address of a name in turn, and says so of the ones that did not answer.
+  const reached = Math.max(...["* Connected to ", "* Established connection to "].map((said) => all.lastIndexOf(said)));
+  const plain = all.replace(/^\* +(?:connect to|Immediate connect fail)\b.*$/gm, (line, at: number) => (at < reached ? "" : line));
   return shows(plain) && !onlyReads(command) && shows(withoutPassing(plain));
 }

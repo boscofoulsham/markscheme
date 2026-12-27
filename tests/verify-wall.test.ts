@@ -107,6 +107,12 @@ describe.skipIf(!linux)("the wall on Linux", () => {
       expect((await run(wall, `python3 -c 'import socket as s; print(s.getaddrinfo("localhost", 80, s.AF_INET, s.SOCK_STREAM, 0, s.AI_ADDRCONFIG)[0][4][0])'`)).output).toBe("127.0.0.1\n");
     }, 30_000);
 
+    it("lets a program find itself by multicast", async () => {
+      if (!has("ip") || wall.kind !== "unshare") return;
+      const code = `const s = require("dgram").createSocket({ type: "udp4", reuseAddr: true }); s.on("message", (m) => { console.log(String(m)); s.close(); }); s.bind(6353, () => { s.addMembership("224.0.0.251"); s.send("hi", 6353, "224.0.0.251"); })`;
+      expect((await run(wall, `node -e '${code}'`, 5000)).output).toBe("hi\n");
+    }, 30_000);
+
     it("changes nothing else: who runs it, where, its files, its code and its output", async () => {
       const id = spawnSync("id", ["-u"], { encoding: "utf8" }).stdout;
       const ran = await run(wall, "id -u; pwd; echo a > made; echo err >&2; exit 7");
@@ -129,7 +135,7 @@ describe.skipIf(!linux)("the wall on Linux", () => {
       try {
         const ran = await run(wall, `kill ${theirs.pid}; kill -9 ${theirs.pid}; pkill -9 -x sleep; pkill -9 -f 'sleep ${word.slice(0, 6)}[0-9]'; killall -9 sleep; kill -9 -1; true`);
         expect(ran.output.match(/No such process/g)).toHaveLength(3);
-        expect((await run(wall, "ps -e -o comm= | tr '\\n' ' '; echo $$; sleep 5 & pgrep -x sleep | wc -l; [ \"$(pgrep -x sleep)\" = $! ] && echo same; kill $!; wait $!; echo $?")).output).toMatch(/^sh bash ps tr \d+\n1\nsame\n143\n$/);
+        expect((await run(wall, "ps -e -o comm= | tr '\\n' ' '; echo $$; sleep 5 & until pgrep -x sleep >/dev/null; do :; done; pgrep -x sleep | wc -l; [ \"$(pgrep -x sleep)\" = $! ] && echo same; kill $!; wait $!; echo $?")).output).toMatch(/^sh bash ps (?:tr|bash) \d+\n1\nsame\n143\n$/);
         expect(running(word)).toBe(true);
         expect(theirs.exitCode ?? theirs.signalCode).toBeNull();
       } finally {

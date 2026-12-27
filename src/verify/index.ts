@@ -26,13 +26,13 @@ import { buildBrief, buildSecondBrief, NOT_READ, parseFindings, type FailedProof
 import { checkerEnvironment, environmentKey, projectEnvironment, type ProjectEnvironment } from "./environment.ts";
 import { DEFAULT_PROOF_TIMEOUT_MS, refusalsIn, shellGuard } from "./guard.ts";
 import { normaliseHandback } from "./handback.ts";
-import { COPY_VARIABLE, makeHolder, stopLeftovers, sweepHolders } from "./holder.ts";
+import { clearHolder, COPY_VARIABLE, makeHolder, stopLeftovers, sweepHolders, temporaryOf } from "./holder.ts";
 import { redactResult } from "./redact.ts";
-import { LOG_FILE, SESSION_LOG } from "./session-log.ts";
+import { LOG_FILE, SESSION_LOG, type SessionCommand } from "./session-log.ts";
 import { claimFingerprint, DEFAULT_TIMEOUT_MS, mergeSecondLook, REPLAY_TROUBLE, settleFindings } from "./settle.ts";
 import type { CheckerInfo, ClaimResult, HandbackInput, Verdict, VerifyResult } from "./types.ts";
 import { findWall, type FoundWall } from "./wall.ts";
-import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, removeNow, repoEnv, repoFingerprint, replacePaths, tooBroadToCheck, type RepoCopy } from "./workspace.ts";
+import { copyRepo, enclosingRepository, onInterrupt, pathSpellings, repoEnv, repoFingerprint, replacePaths, tooBroadToCheck, type RepoCopy } from "./workspace.ts";
 
 export { repoFingerprint };
 
@@ -63,6 +63,8 @@ export interface DoneCheckOptions {
    * and the proofs can read it, so that what was done on the outside is judged without doing it again.
    */
   sessionLog?: string;
+  /** The same commands as a list. A pass among them that is still good is not refuted by the same run failing here (record.ts). */
+  ran?: readonly SessionCommand[];
   /** What closes the network to the check. Looked for when it is left out. */
   wall?: FoundWall;
   signal?: AbortSignal;
@@ -152,7 +154,7 @@ async function cacheFile(opts: DoneCheckOptions, project: ProjectEnvironment, re
     return undefined;
   }
   const key = createHash("sha256")
-    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env), ...(opts.sessionLog === undefined ? [] : [createHash("sha256").update(opts.sessionLog).digest("hex")])]))
+    .update(JSON.stringify([HARNESS_VERSION, briefVersion(), fingerprint, opts.spec ?? opts.env.MARKSCHEME_CHECKER ?? (await configuredChecker(opts.env)), opts.model ?? null, opts.effort ?? null, await programsNamed(opts.env), environmentKey(project, opts.proofEnv ?? opts.env), ...(opts.sessionLog === undefined ? [] : [createHash("sha256").update(opts.sessionLog).update(JSON.stringify(opts.ran ?? [])).digest("hex")])]))
     .digest("hex");
   return join(dir, `${key}.json`);
 }
@@ -355,7 +357,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
   // One folder for the checker's copies, so that the environment can point into it before the copy exists.
   sweepHolders();
   const holder = makeHolder();
-  const forgetHolder = onInterrupt(() => removeNow(holder));
+  const forgetHolder = onInterrupt(() => clearHolder(holder));
   const forgetLeftovers = onInterrupt(() => stopLeftovers(holder));
   let checked: Checked | undefined;
   const reasons: string[] = [];
@@ -368,7 +370,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     const found = opts.wall ?? (await findWall(opts.env, { avoid: pathSpellings(repo) }));
     const limits = found.wall?.closes === "machine" ? {} : { reaches: found.wall ? "machine" as const : "all" as const };
     const refusals = join(holder, "refusals");
-    const tmp = join(holder, "t");
+    const tmp = join(temporaryOf(holder), "t");
     await mkdir(tmp, { mode: 0o700 });
     const bash = findBinary("bash", opts.env, pathSpellings(repo));
     const guard = bash === undefined || process.platform === "win32" ? undefined : shellGuard(join(holder, "shell"), {
@@ -384,7 +386,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     };
     // The builder can write anywhere in its own repository, so the checker's program must come from outside it.
     const outer = enclosingRepository(await realpath(repo));
-    const avoid = [...pathSpellings(repo), ...(outer === undefined || tooBroadToCheck(outer) ? [] : pathSpellings(outer)), holder];
+    const avoid = [...pathSpellings(repo), ...(outer === undefined || tooBroadToCheck(outer) ? [] : pathSpellings(outer)), holder, temporaryOf(holder)];
     const picked = await (opts.pick ?? pickDefault)({
       env,
       ...(opts.spec === undefined ? {} : { spec: opts.spec }),
@@ -470,6 +472,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
       wall: found,
       ...(opts.finalMessage === undefined ? {} : { finalMessage: opts.finalMessage }),
       ...(opts.sessionLog === undefined ? {} : { sessionLog: opts.sessionLog }),
+      ...(opts.ran ? { ran: opts.ran } : {}),
     });
 
     /** What the checker says when asked again about the lost verdicts alone, or undefined when it could not be asked. */
@@ -521,7 +524,7 @@ export async function runDoneCheck(input: HandbackInput, opts: DoneCheckOptions)
     opts.signal?.removeEventListener("abort", stop);
     stopLeftovers(holder);
     forgetLeftovers();
-    await rm(holder, { recursive: true, force: true });
+    for (const folder of [holder, temporaryOf(holder)]) await rm(folder, { recursive: true, force: true });
     forgetHolder();
     forgetStop();
   }

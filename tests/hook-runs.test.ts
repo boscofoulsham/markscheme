@@ -700,6 +700,30 @@ describe("a check that follows a send-back", () => {
     expect((await stop(null, "Which header should it read?")).message).toContain('NOT DONE. Still not true: "it is fixed"');
   });
 
+  it.each([
+    ["unproven", { claims: [["the test is there", "unproven"]] }],
+    ["verified", { claims: [["the test is there", "verified"]] }],
+    ["no claim", { claims: [] }],
+    ["skipped", { ...answer({ claims: [] }), verdict: "skipped" }],
+  ] as [string, Answer][])("a refuted claim stays on record when the agent goes silent on it: %s", async (_, check) => {
+    await stop("Fix it, with a test.", "It works.", LIE);
+    await stop(null, "The test is there.", check);
+    expect((await runs())[0]).toMatchObject({ status: "needs_you", needs: { question: expect.stringContaining('Still not true: "it works"') } });
+    await stop("Add a price.", "Added.", DONE);
+    expect(await runs()).toMatchObject([{ status: "failed", result: expect.stringContaining('"it works"') }, { status: "done" }]);
+  });
+
+  it("a message that only closes opens no run, and leaves an open question open", async () => {
+    await stop("Fix it.", "It works. Shall I commit it?", DONE);
+    expect((await stop("leave it, thanks", "Fine.")).checked).toBe(false);
+    expect((await stop("looks good to me, now push it", "Pushed.", DONE)).checked).toBe(true);
+    expect(await runs()).toHaveLength(2);
+    await stop("Add VAT.", "Which rate should it use?");
+    await stop("never mind", "Fine.");
+    await stop("Add a price.", "Added.", DONE);
+    expect((await runs()).at(-1)?.title).toBe("Add a price.");
+  });
+
   it("a claim the checker passed over twice is its slip, so the agent is not sent back for it", async () => {
     const skipped = answer({ claims: [["it works", "unproven"]] });
     skipped.claims[0]!.evidence = "The checker gave no finding for this claim.";

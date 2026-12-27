@@ -10,6 +10,7 @@ import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { constants, tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { killTree, stopTree } from "../util/process-tree.ts";
+import { signNothing } from "../util/start-variables.ts";
 import { boundsOf, whyRefused, type Bounds } from "./bounds.ts";
 
 /** How long one command of a check may take. */
@@ -61,6 +62,7 @@ function main(settings: GuardSettings, line: string): void {
     return;
   }
   const env = { ...process.env, ...(tmp ? { TMPDIR: tmp, TMP: tmp, TEMP: tmp } : {}) };
+  signNothing(env);
   const [program, ...args] = bounded.enclose(env)([bash, "-c", line]);
   // Claude Code hands on a stdin that never closes when a command holds a heredoc, and a program that reads it waits
   // for good. Nor does its own time limit end such a command in print mode (both seen live, version 2.1.358).

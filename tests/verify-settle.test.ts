@@ -195,6 +195,14 @@ describe("a check that stays inside", () => {
   });
 });
 
+describe("a commit in a check", () => {
+  it("is not signed, whatever the person's git says", async () => {
+    writeFileSync(join(repo, ".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = /not/there\n");
+    const command = "mkdir a && cd a && git init -q && git commit -q --allow-empty -m first && git tag -m one v1 && git log --format=%s";
+    expect((await settleFindings({ input: input(["it commits"]), findings: [finding(0, "verified", command, "first")], repo, env: { ...env, HOME: repo } })).claims[0]).toMatchObject({ verdict: "verified" });
+  });
+});
+
 describe("settleFindings", () => {
   it("keeps what reproduces and turns the rest into unproven", async () => {
     const result = await settleFindings({

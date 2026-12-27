@@ -42,15 +42,30 @@ describe("trouble with a connection", () => {
     "Packages were unavailable because the network was disabled. When the network is disabled, registry packages may only be read from the cache.",
     "npm error code ENOTCACHED",
     "error: no matching package named `ryu` found\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures",
+    "java.net.BindException: Cannot assign requested address (Bind failed)",
+    "thread 'main' panicked: Os { code: 99, kind: AddrNotAvailable }",
+    "psql: error: server closed the connection unexpectedly",
+    "Error: Connection closed",
+    "WebSocket connection to 'ws://localhost:1/' closed before it was open: unexpected end",
     "A network-related or instance-specific error occurred while establishing a connection to SQL Server.",
   ])("is seen in: %s", (output) => { expect(connectionTrouble(output, "npm test")).toBe(true); });
 
   it.each([
     "AssertionError: expected 41 to equal 42", "✓ test/connection.test.js (3 tests | 1 failed)\nAssertionError: expected 1 to be 2", "❯ test/connect.test.js (3 tests | 1 failed)", "Tests  1 failed | 3 passed", "TypeError: db.connect is not a function", "5 connections open, 1 job failed", "Error: should not reach here",
     "/usr/lib/python3.11/asyncio/selector_events.py:683: KeyError", "Error: Test timed out in 5000ms.", "FAILED test_app.py::test_total - assert 4 == 5",
+    // Said when all is well.
+    "Database connection established\nexpected 4 to be 5", "Knex: connection available\nexpected 4 to be 5", "WebSocket connection closed\nexpected 4 to be 5", "* Closing connection 0\n{\"total\":4}", "Redis connection closed",
+    "# Subtest: says so on a network error\nok 1 - says so on a network error\n# Subtest: total\nnot ok 2 - total\n  expected 4 to be 5", "=== RUN   TestConnectionRefused\n--- PASS: TestConnectionRefused (0.00s)\n=== RUN   TestTotal\n--- FAIL: TestTotal (0.00s)",
+    "* connect to ::1 port 3000 from ::1 port 44444 failed: Connection refused\n*   Trying 127.0.0.1:3000...\n* Connected to localhost (127.0.0.1) port 3000 (#0)\n{\"total\":4}",
     // The names of tests that passed.
     "  ✓ says so when the connection is refused (2 ms)\n  ✕ adds\n    expected 4 to be 5", "ok 1 - retries after ECONNREFUSED\nnot ok 2 - adds", "test net::connection_refused ... ok\ntest adds ... FAILED", "test_a.py::test_connection_refused PASSED\ntest_a.py::test_adds FAILED", "--- PASS: TestConnectionRefused (0.00s)\n--- FAIL: TestAdds (0.00s)",
   ])("is not seen in: %s", (output) => { expect(connectionTrouble(output, "npm test")).toBe(false); });
+
+  it("is seen where curl reached no address, or no longer", () => {
+    const refused = "* connect to 127.0.0.1 port 3000 from 127.0.0.1 port 1 failed: Connection refused";
+    expect(connectionTrouble(refused, "curl -v localhost:3000")).toBe(true);
+    expect(connectionTrouble(`* Connected to localhost (127.0.0.1) port 3001\n${refused}`, "./calls.sh")).toBe(true);
+  });
 
   it("is told by curl in numbers too", () => {
     expect(connectionTrouble("000", "curl -s -o /dev/null -w '%{http_code}' localhost:3000")).toBe(true);

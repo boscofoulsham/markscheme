@@ -148,7 +148,11 @@ describe("parseFindings", () => {
 
   it("speaks of the session log only when there is one", () => {
     expect(buildBrief(input).prompt).not.toContain("SESSION_LOG");
-    expect(buildBrief(input, { sessionLog: true }).prompt).toContain(`grep -A5 '^\\$ git push' "$MARKSCHEME_SESSION_LOG"`);
+    expect(buildBrief(input, { sessionLog: true }).prompt).toContain(`grep -A5 '^\\$ ./deploy.sh' "$MARKSCHEME_SESSION_LOG"`);
+    // The example for a push finds the line of one that arrived, and not of one that was refused.
+    const example = /grep -E '(\^\\\| [^']+)'/.exec(buildBrief(input, { sessionLog: true }).prompt)![1]!;
+    expect("|    8f4ce5e..1a2b3c4  main -> main").toMatch(new RegExp(example));
+    expect("|  ! [rejected]        main -> main (fetch first)").not.toMatch(new RegExp(example));
     expect(buildSecondBrief(input, [{ claim: 0, text: "x", why: "y" }], undefined, [], true).prompt).toContain("MARKSCHEME_SESSION_LOG");
   });
 

@@ -6,7 +6,7 @@
 // on Windows only the child itself is stopped.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { currentRepositories, findBinary } from "../agents/program.ts";
 
 /** After SIGTERM, how long a program gets to stop its own children. */
@@ -103,17 +103,31 @@ export function killTree(root: number | undefined, known: Map<number, string> = 
   }
 }
 
+/** Whether a process works in one of the folders or has a file in one open. */
+function uses(pid: string, folders: readonly string[]): boolean {
+  const link = (path: string): string => { try { return readlinkSync(path); } catch { return ""; } };
+  const inside = (path: string): boolean => folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  if (inside(link(`/proc/${pid}/cwd`))) return true;
+  try {
+    return readdirSync(`/proc/${pid}/fd`).some((fd) => inside(link(`/proc/${pid}/fd/${fd}`)));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Kills every process whose variables hold `mark`, which nothing else on the machine has: a database that a command
- * started as a daemon leads back to nobody. Linux only.
+ * started as a daemon leads back to nobody. Some write over their variables to show a title, as redis-server does, so
+ * those of this user that use one of `folders` go too. Linux only.
  */
-export function killMarked(mark: string): void {
+export function killMarked(mark: string, folders: readonly string[] = []): void {
   if (process.platform !== "linux") return;
   for (let i = 0; i < 5; i++) {
     const marked = readdirSync("/proc").filter((name) => {
       if (!/^\d+$/.test(name) || Number(name) === process.pid) return false;
       try {
-        return readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(mark);
+        if (readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(mark)) return true;
+        return folders.length > 0 && statSync(`/proc/${name}`).uid === process.getuid!() && uses(name, folders);
       } catch {
         return false;
       }

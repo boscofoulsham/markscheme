@@ -19,7 +19,7 @@ import { currentRepositories, findBinary, isExecutableFile, isUnder } from "../a
 import { onInterrupt } from "../util/interrupt.ts";
 import { STOP_GRACE_MS, stopProcessGroup } from "../util/process-group.ts";
 import { killTree, stopTree } from "../util/process-tree.ts";
-import { changesStart, isSearchPath } from "../util/start-variables.ts";
+import { changesStart, isSearchPath, signNothing } from "../util/start-variables.ts";
 import { connectionTrouble } from "./connection.ts";
 import { partsInside } from "./environment.ts";
 import { parse, segments, shellScript, type Parsed, type Script, type Segment } from "./shell.ts";
@@ -391,6 +391,7 @@ export function runCommand(command: string, opts: { cwd: string; env: Env; timeo
       const kept = v === undefined ? undefined : isSearchPath(name) ? partsInside(v, opts.cwd) : changesStart(name) ? undefined : v;
       return kept === undefined ? [] : [[name, kept]];
     })) as NodeJS.ProcessEnv;
+    signNothing(env);
     const { path, bash, remove } = proofPath(env, opts.cwd);
     if (path !== undefined) env.PATH = path;
     const failed = (reason: string): void => (remove(), resolve({ exitCode: null, output: reason, timedOut: false, truncated: false, ms: performance.now() - started }));

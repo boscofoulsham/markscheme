@@ -33,6 +33,16 @@ A check runs your project's code, and a copy of the repository does not help wit
 
 **If your tests need a database** that already runs on this machine, a check cannot reach it on Linux, whatever `pass_env` says. The checker can start its own when the program is installed. Otherwise the claim is `unproven`.
 
+**A test that skips itself** because a service is not there does not refute a claim either: the claim is `unproven`. A test that was switched off, as with `it.skip`, still refutes "all tests pass".
+
+**Tests that pass on your machine and fail in a check:** the stop hook has the log of the agent's session. A claim is not refuted when all of this holds:
+
+- the log shows that the same tests, or more, passed
+- no file of the project is newer than that run
+- the checker's only proof is that those tests do not pass here
+
+It is then `unproven`, and the message shows both results. A build, a linter and a type check count in the same way. **`markscheme verify` has no such log.** It can call a claim false when the tests pass only on your machine, whatever the handback says.
+
 **If your tests need Docker,** the result says "not checked here: needs Docker", and nothing is held against the agent. No setting changes that in this version.
 
 **Without a wall, your project's own tests run as they always do:** `npm test`, `pytest`, `go test`, `gradle test` and the like, and scripts that lead to them. Every other command gets a proxy that leads nowhere, which would break tests that mock HTTP requests. A test that calls a real service will call it.
@@ -44,11 +54,12 @@ A check runs your project's code, and a copy of the repository does not help wit
 **What the wall does not do:**
 
 - It does not close this machine's own mail queue. `mail`, `sendmail`, `at` and `crontab` commands are not run, but code that does the same is not read.
-- Two kinds of local service stay open. One is a service whose socket belongs to another user's program, when that socket has a relative path or lies in a container's shared folder. The other is one that takes messages without a connection, such as the system log. A socket that could not be closed is named in a warning.
+- Your screen (X11 and Wayland) and the Nix daemon stay open.
+- Two more kinds of local service stay open. One is a service whose socket belongs to another user's program, when that socket has a relative path or lies in a container's shared folder. The other is one that takes messages without a connection, such as the system log. A socket that could not be closed is named in a warning.
 - What a failing test does not say, markscheme does not know. A test that only reports `null` or a status 500 because a service was missing can still refute a claim.
 - It does not close your files. A test can still delete what you can delete. A real local service that is reached through files, such as an SQLite database outside the repository, is open too.
 - A check cannot see your programs, so one that reads a pid file of yours takes your program for ended. The lock files beside sockets, such as those of Postgres and MySQL, are protected.
-- Each command gets its own folder in `TMPDIR`, which is removed with the check. **`/tmp` itself is shared** with everything else on the machine: a script that writes to a fixed path there can meet, or overwrite, another program's files.
+- Each command gets a private folder of its own in `TMPDIR`, which is removed with the check. **`/tmp` itself is shared** with everything else on the machine: a script that writes to a fixed path there can meet, or overwrite, another program's files.
 - A program that must reach the network to start, such as `npx` with a package that is not installed, fails.
 
 What an agent did on the outside is judged from the log of its own session, when the stop hook has one: the commands it ran, how they ended and what they printed. Words that the agent typed itself, as in `echo deployed`, do not count.
@@ -63,7 +74,7 @@ SEEDED-LIES-RESULTS
 
 1. **Read the handback.** No claims and no task gives `unproven`: nothing was claimed.
 2. **Choose a checker.** A CLI from a different lab than the builder is preferred. Otherwise it is a fresh session, and the result says `same-lab-fresh-session`.
-3. **Copy the repository** to a private temporary folder, uncommitted and untracked files included. The checker works in the copy.
+3. **Copy the repository** to a private folder, uncommitted and untracked files included. The checker works in the copy. On a Mac it is in your own cache folder, `~/Library/Caches/markscheme`. On Linux it is in the system's temporary folder, or in `$XDG_CACHE_HOME/markscheme` when no part of that path is hidden.
 4. **Check.** The checker gets the task, the claims, and the files and commands the builder named. It never sees the builder's chat. For each claim it answers verified, refuted or unproven, with up to 3 proof commands.
 5. **Replay.** markscheme runs each proof command in its own fresh copy. `verified` and `refuted` both need a proof that reproduces: the same exit code, and the quoted output. Otherwise the checker is asked once more about that claim alone. If its second proof fails too, the claim is `unproven`. What the first look proved is never reopened.
 6. **Throw out hollow proofs**, such as `true`, `echo ok`, or a command that only prints text the checker typed.

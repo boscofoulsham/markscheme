@@ -73,7 +73,8 @@ export function linuxWalls(env: Env, avoid: readonly string[], who?: { uid: numb
     const ways = [["ip", ["link set lo up", `addr add ${OWN_ADDRESS}/32 dev lo`]], ["perl", [`-e ${quoted(PERL_UP)}`]], ["python3", [`-I -S -c ${quoted(PYTHON_UP)}`]]] as const;
     const up = ways.flatMap(([name, steps]) => { const path = find(name); return path ? [steps.map((args) => `${quoted(path)} ${args} 2>/dev/null`).join(" && ")] : []; });
     if (up.length > 0) {
-      const prepare = `${up.join(" || ")}; n=$1; shift; while [ "$n" -gt 0 ]; do ${quoted(mount)} --bind "$1" "$2" 2>/dev/null; n=$((n - 1)); shift 2; done; `;
+      const ip = find("ip");
+      const prepare = `${up.join(" || ")}; ${ip ? `${quoted(ip)} route add 224.0.0.0/4 dev lo 2>/dev/null; ` : ""}n=$1; shift; while [ "$n" -gt 0 ]; do ${quoted(mount)} --bind "$1" "$2" 2>/dev/null; n=$((n - 1)); shift 2; done; `;
       const base = { kind: "unshare", program: unshare, closes: "machine", sh, prepare } as const;
       if (uid === 0) walls.push({ ...base, asRoot: true });
       walls.push({ ...base, ...(uid === 0 ? {} : { user: { unshare, uid, gid } }) });
