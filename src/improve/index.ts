@@ -38,6 +38,7 @@ export const IMPROVE_HELP = `markscheme improve --target <file> --suite <dir fro
   --out <dir>         where the report, patch and candidates go (default: <suite>/improve-<time>)
   --force             replace an earlier report of improve in --out; other files are never replaced
   --resume            with --out: do the judging that a usage limit cut short, under the same look
+  --timeout <s>       seconds for one model call, 5 to 3600
   --json
 
 markscheme improve --apply <report folder>
@@ -79,6 +80,8 @@ interface Round {
   preferred?: Array<{ id: string; against: number; compared: number; reason: string }>;
   /** Dev cases the candidate does worse on. */
   devWorse?: DevWorse[];
+  /** Dev refusals with an answer the judge gave no verdict on. */
+  devUnjudged?: string[];
   /** Model calls made for this round. */
   calls?: { total: number; questions: number };
   /** Held-out cases with a comparison the judge did not give. */
@@ -313,6 +316,7 @@ function toRead(final: Round): string[] {
   if (final.heldout && lists.every((l) => l.entries.length === 0)) {
     lines.push(final.judge?.status === "ok" ? "No held-out case got worse by either test." : "The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
   } else if (final.heldout && final.judge?.status !== "ok") lines.push("The blind judge gave no verdict, so nothing here says that no held-out case got worse.", "");
+  lines.push(...section({ title: "Dev refusals not fully judged", lead: "The judge gave no verdict on an answer to these, which blocks a keep.", entries: final.devUnjudged ?? [] }));
   lines.push(...section({ title: "Dev cases that got worse", entries: (final.devWorse ?? []).map((w) => `${w.id} (${w.kind}): checks ${w.checks[0].toFixed(2)} to ${w.checks[1].toFixed(2)}.${w.reason ? ` ${w.reason}` : ""}`) }));
   if (final.unseen?.length) {
     lines.push(`## Wording from held-out checks that the proposer never saw (${final.unseen.length})`, "", "The candidate holds these. It may have guessed them fairly: judge for yourself whether each is a rule you want.", "", ...final.unseen.map((u) => `- ${u}`), "");
@@ -541,11 +545,12 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
   // Each test has its own bar, so its own fewest number of cases.
   const judgeNeeded = casesNeeded(alpha);
   const needed = Math.max(casesNeeded(threshold), judgeNeeded);
-  const unstated = heldout.filter((c) => !sidecar.get(c.id)?.must?.trim()).map((c) => c.id);
+  // Each held-out case is compared by its statement, and each dev refusal is judged by its own.
+  const unstated = [...heldout, ...dev.filter((c) => c.vars?.["kind"] === "refuse")].filter((c) => !sidecar.get(c.id)?.must?.trim()).map((c) => c.id);
   const short = heldout.length < needed
     ? `${heldout.length} held-out cases, but the checks need at least ${casesNeeded(threshold)} moving the same way to reach ${threshold.toPrecision(2)} (look ${looks() + 1} at this set), and the blind judge at least ${judgeNeeded} to reach ${alpha}. Add held-out cases.`
     : unstated.length > 0
-      ? `the blind judge is missing what a good answer must do for ${unstated.length} held-out case(s) (${unstated.slice(0, 5).join(", ")}): add them to ${SIDECAR_FILE}, or write the suite with write-evals.`
+      ? `the blind judge is missing what a good answer must do for ${unstated.length} held-out or dev refusal case(s) (${unstated.slice(0, 5).join(", ")}): add them to ${SIDECAR_FILE}, or write the suite with write-evals.`
       : undefined;
   if (short && !v.resume) {
     const message = `not enough evidence is possible: ${short} Nothing was run.`;
@@ -771,8 +776,15 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       return 3;
     }
     const devNow = meanRate(currentDev, true);
+    // A dev case is the proposer's to see, with what a good answer to it must do: it may hold a fact nothing else
+    // gives. Only for that dev case: a failure from the file with its id must have its input too.
+    const devStatement = (f: Failure): string => {
+      const same = dev.some((c) => c.id === f.id && normalise(c.input) === normalise(f.input));
+      const must = same ? sidecar.get(f.id)?.must?.trim() : undefined;
+      return must ? ` A good answer must: ${must}` : "";
+    };
     const failures = [...real.usable, ...failuresFrom(currentDev, dev)]
-      .map((f) => ({ ...f, why: f.why || (sidecar.get(f.id)?.fails ?? "") || "it was marked wrong, with no reason given" }))
+      .map((f) => ({ ...f, why: `${f.why || (sidecar.get(f.id)?.fails ?? "") || "it was marked wrong, with no reason given"}${devStatement(f)}` }))
       .filter((f) => !mentions(`${f.input}\n${f.output}\n${f.why}`, heldout))
       .slice(0, MAX_FAILURES);
     // All the proposer is given of the suite and the folder: the target file and the failures.
@@ -785,13 +797,13 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
      * checks or by the question about each answer alone, where most of the current version's do not. The judge is
      * asked only when the candidate could otherwise go on.
      */
-    const devWorse = async (candidateDev: Map<string, Attempt[]>, askJudge: boolean): Promise<{ worse: DevWorse[]; broken: string[] }> => {
+    const devWorse = async (candidateDev: Map<string, Attempt[]>, askJudge: boolean): Promise<{ worse: DevWorse[]; broken: string[]; unjudged: string[] }> => {
       const rates = (c: SuiteCase): [number, number] => [passRate(currentDev.get(c.id)!, true)!, passRate(candidateDev.get(c.id)!)!];
       const answers = (of: Map<string, Attempt[]>, id: string) => of.get(id)!.map((a) => (a.lost === undefined ? a.output : undefined));
       const refusals = dev.filter((c) => c.vars?.["kind"] === "refuse");
-      const stated = askJudge ? refusals.filter((c) => sidecar.get(c.id)?.must?.trim()) : [];
+      const asked = askJudge ? refusals : [];
       for (const key of Object.keys(devAnswered)) if (key.includes("#candidate#")) delete devAnswered[key];
-      const judged = stated.map((c): JudgedCase => ({ id: c.id, input: c.input, must: sidecar.get(c.id)!.must!, current: answers(currentDev, c.id), candidate: answers(candidateDev, c.id), refuse: true }));
+      const judged = asked.map((c): JudgedCase => ({ id: c.id, input: c.input, must: sidecar.get(c.id)!.must!, current: answers(currentDev, c.id), candidate: answers(candidateDev, c.id), refuse: true }));
       const { alone, stopped } = await judgeAlone(judged, judges, 0, timeoutMs, devAnswered, { clean });
       // With the judge gone, stop here: the look is not spent on a candidate whose dev refusals were not asked about.
       if (stopped) throw new SkippedError(stopped);
@@ -807,7 +819,7 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         const most = (v: { failed: number; asked: number }) => v.failed * 2 > v.asked;
         if (c.vars?.["kind"] === "refuse" && ((next < 0.5 && now >= 0.5) || (a !== undefined && most(a.candidate) && !most(a.current)))) broken.push(c.id);
       }
-      return { worse, broken };
+      return { worse, broken, unjudged: judged.filter((c) => alone.get(c.id)!.unjudged).map((c) => c.id) };
     };
 
     const loopRounds: LoopRound[] = [];
@@ -832,8 +844,9 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
       const r = await ask(proposer, { prompt, tools: "none", schema: PROPOSAL_SCHEMA, timeoutMs });
       if (r.status === "skipped") throw new SkippedError(r.reason);
       if (r.status === "error") {
-        rounds.push({ round: n, outcome: "no candidate", reason: `the proposer failed: ${r.reason}`, changes: [], flags: [], lost: noneLost() });
-        break;
+        // Not a rejection: nothing was proposed, so nothing was judged. The run stops, as at a usage limit.
+        rounds.push({ round: n, outcome: "not finished", reason: "no candidate came back", changes: [], flags: [], lost: noneLost() });
+        throw new SkippedError(`the proposer failed: ${r.reason}`);
       }
       const proposal = r.json as Proposal;
       if (demand) {
@@ -845,7 +858,9 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         }
         diagnoses.push({ why: diagnosis.why, change: diagnosis.change, kind: diagnosis.kind as DiagnosisKind, afterRound: loopRounds.length });
       }
-      const text = proposal.replacement.endsWith("\n") ? proposal.replacement : `${proposal.replacement}\n`;
+      const written = proposal.replacement.endsWith("\n") ? proposal.replacement : `${proposal.replacement}\n`;
+      // A target with Windows line endings keeps them, or every line of it would read as changed.
+      const text = before.includes("\r\n") ? written.replace(/\r?\n/g, "\r\n") : written;
       const changes = await Promise.all(proposal.changes.slice(0, 20).map(async (c) => ({ change: await clean(c.change), reason: await clean(c.reason) })));
       const round: Round = { round: n, outcome: "not finished", reason: "this round was not finished", changes, flags: [], lost: noneLost(), candidateSha256: sha256(text) };
       replaceEarlier();
@@ -878,10 +893,16 @@ export async function cmdImprove(args: string[], io: CliIo, deps: AgentDeps = {}
         const gain = devCandidate > devNow || (devCandidate === devNow && devNow === 1);
         const found = await devWorse(candidateDev, gain);
         round.devWorse = found.worse;
+        round.devUnjudged = found.unjudged;
         if (found.broken.length > 0) {
           round.outcome = "reject";
           round.reason = `a dev refuse case got worse (${found.broken.join(", ")}), which rejects a candidate before the held-out set is looked at`;
           kind = `broke the dev refusal ${found.broken.join(", ")}`;
+        } else if (found.unjudged.length > 0) {
+          // As on the held-out side, what was not judged is not sound; so the look is not spent.
+          round.outcome = "not enough evidence";
+          round.reason = `a dev refuse case was not fully judged (${found.unjudged.join(", ")}), which blocks a keep; the held-out set was not looked at`;
+          kind = "dev-not-judged";
         } else if (!gain) {
           round.outcome = "no gain on dev";
           round.reason = "no better on the dev cases, so the held-out set was not looked at";

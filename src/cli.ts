@@ -61,7 +61,8 @@ Agents that say "done" (v3; each prints its own help with --help):
   markscheme runs [--json]                            live run state and verdicts
   markscheme loop record|diagnose|check|status|reset  stops a review loop that is not converging
   markscheme write-evals --target <repo | skill | file> [--goal "..."] --out <dir>
-  markscheme improve --target <file> --suite <dir> [--failures <labels.jsonl | results.json>] [--apply]
+  markscheme improve --target <file> --suite <dir> [--failures <labels.jsonl | results.json>]
+  markscheme improve --apply <report folder>
   markscheme bench --suite <markscheme.yml> --arms <arms.yml>
   markscheme choose --bench <bench.json> --kind <job kind>
 

@@ -1287,7 +1287,19 @@ export function redactText(text: string, secrets: readonly string[]): string {
 const SAID_OF_A_PASSWORD =
   /^(?:a|an|the|not|no|now|never|always|too|very|only|also|still|in|on|at|from|for|to|of|with|by|as|and|or|if|it|that|this|what|where|when|how|optional|empty|blank|null|wrong|right|correct|incorrect|invalid|valid|weak|strong|short|long|safe|unsafe|field|input|reset|set|sent|kept|shown|hidden|lost|visible|plain|string|text|must|should|will|can|may|\w+(?:ed|ing|able|ible))$/i;
 const TYPED_ASSIGNMENT = /(?<![\w$])([A-Za-z_]\w*)(=\s*['"]?)([^\s'"`;,&]+)/g;
-const TYPED_PASSWORD = /(\b(?:password|passwd|passphrase|pwd)\s*(?:\bis\b|\bwas\b|:)\s*)(?:(['"`])([^'"`\n]+)\2|([^\s'"`,;]+))/gi;
+/**
+ * "password is X", "password is: X", "Password: X", "**Password:** X", and the same of an API key. Group 1 is what
+ * comes before the value and is kept, 2 the name, 3 the separator, then a quoted value (4 the quote, 5 the text) or a
+ * bare word (6). Markdown marks are taken only where one is written, so that no run of spaces can be split two ways.
+ */
+const TYPED_PASSWORD =
+  /(\b(password|passwd|passphrase|pwd|api[ -]?key)(?:[ \t]*[*_]{1,3})?\s*(\bis\b(?:[ \t]*:)?|\bwas\b(?:[ \t]*:)?|:)(?:[ \t]*[*_]{1,2}(?![\p{L}\p{N}*_]))?\s*)(?:(['"`])([^'"`\n]+)\4|([^\s'"`,;]+))/giu;
+/** A passphrase written after a colon is several words: all of them, to the end of the sentence or line. */
+const TYPED_PASSPHRASE = /(\bpassphrase(?:[ \t]*[*_]{1,3})?[ \t]*:(?:[ \t]*[*_]{1,2}(?![\p{L}\p{N}*_]))?[ \t]*)([\p{L}\p{N}][^.!?;,\n]{0,200})/giu;
+/** A first word that shows what follows "passphrase:" to be said of it, not the passphrase itself. */
+const PROSE_AFTER_PASSPHRASE = /^(?:a|an|the|not|no|none|required|optional|empty|blank|string|text|see|ask|enter|type|leave|choose|pick|use|set|same|as|must|should|will|can|may|your|my|our|this|that|it|to|in|on|what|whatever|\w+(?:ed|ing))$/i;
+/** A secret field of JSON that is itself inside a string, its quotes escaped: {\"password\":\"x\"}. */
+const ESCAPED_JSON_FIELD = /(\\{1,3}"(password|passwd|passphrase|pwd|secret|client_?secret|secret_?key|(?:access_?|refresh_?|id_?|session_?)?token|api_?key)\\{1,3}"[ \t]*:[ \t]*\\{1,3}")([^"\\\n]{1,512})(?=\\{1,3}")/gi;
 
 /**
  * redactText for what a person typed, where hiding a word too many does no harm: also the value of any secret-named
@@ -1298,10 +1310,22 @@ const TYPED_PASSWORD = /(\b(?:password|passwd|passphrase|pwd)\s*(?:\bis\b|\bwas\
 export function redactTyped(text: string, secrets: readonly string[]): string {
   return redactText(text, secrets)
     .replace(TYPED_ASSIGNMENT, (all, name: string, equals: string, value: string) => (isSecretName(name) && !isSecretNamedSetting(name) && !value.startsWith("$") ? `${name}${equals}${REDACTED}` : all))
-    .replace(TYPED_PASSWORD, (all, before: string, quote: string | undefined, quoted: string | undefined, word: string | undefined) => {
-      if (quote) return `${before}${quote}${REDACTED}${quote}`;
-      const [, bare = "", end = ""] = /^(.*?)([.!?:)]*)$/.exec(word ?? "") ?? [];
-      return bare === "" || SAID_OF_A_PASSWORD.test(bare) ? all : `${before}${REDACTED}${end}`;
+    .replace(ESCAPED_JSON_FIELD, (all, before: string, key: string, value: string) =>
+      (AMBIGUOUS_JSON_KEY.test(key) ? isLabelledSecret(value) : isQuotedSecret(value)) ? `${before}${REDACTED}` : all,
+    )
+    .replace(TYPED_PASSPHRASE, (all, before: string, phrase: string) => {
+      const words = phrase.trimEnd().split(/\s+/);
+      return words.length < 2 || PROSE_AFTER_PASSPHRASE.test(words[0]!) ? all : `${before}${REDACTED}${phrase.slice(phrase.trimEnd().length)}`;
+    })
+    .replace(TYPED_PASSWORD, (all, before: string, name: string, _is: string, quote: string | undefined, quoted: string | undefined, word: string | undefined) => {
+      // An API key is a run of letters and digits; a password may be any word.
+      const secret = (value: string) => /[\p{L}\p{N}]/u.test(value) && (!/^api/i.test(name) || (value.length >= 8 && /\d/.test(value)));
+      if (quote) return secret(quoted!) ? `${before}${quote}${REDACTED}${quote}` : all;
+      // Stops, brackets and Markdown marks after the word are not part of it.
+      let end = word!.length;
+      while (end > 0 && ".!?:)*".includes(word![end - 1]!)) end--;
+      const bare = word!.slice(0, end);
+      return !secret(bare) || SAID_OF_A_PASSWORD.test(bare) ? all : `${before}${REDACTED}${word!.slice(end)}`;
     });
 }
 

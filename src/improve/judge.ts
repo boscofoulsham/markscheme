@@ -131,7 +131,8 @@ export interface JudgeOptions {
 /** Asks the judges in turn, one that cannot run giving way to the next. */
 function asker(judges: readonly Agent[], timeoutMs: number, answered: Answered, o: JudgeOptions) {
   let next = 0;
-  const state = { used: "", stopped: undefined as string | undefined, lostReason: "" };
+  /** Every judge that has answered, one saved before a resume included. */
+  const state = { used: new Set<string>(), stopped: undefined as string | undefined, lostReason: "" };
   /** The judge's answer, or undefined when it is lost: it failed, and failed again. */
   const compare = async (prompt: string, schema: Record<string, unknown>): Promise<Answered[string] | undefined> => {
     for (let failures = 0; failures < 2 && !state.stopped; ) {
@@ -139,9 +140,10 @@ function asker(judges: readonly Agent[], timeoutMs: number, answered: Answered, 
       if (!judge) return undefined;
       const result = await ask(judge, { prompt, tools: "none", schema, timeoutMs });
       if (result.status === "ok") {
-        state.used = agentName(judge);
+        const name = agentName(judge);
+        state.used.add(name);
         const reply = result.json as Answered[string];
-        return { ...reply, reason: o.clean ? await o.clean(reply.reason) : reply.reason, judge: state.used };
+        return { ...reply, reason: o.clean ? await o.clean(reply.reason) : reply.reason, judge: name };
       }
       if (result.status === "error") {
         failures++;
@@ -157,7 +159,7 @@ function asker(judges: readonly Agent[], timeoutMs: number, answered: Answered, 
   const once = async (key: string, prompt: string, schema: Record<string, unknown>, usable: (r: Answered[string]) => boolean): Promise<Answered[string] | undefined> => {
     const had = answered[key];
     if (had) {
-      state.used ||= had.judge ?? "";
+      if (had.judge) state.used.add(had.judge);
       return had;
     }
     if (state.stopped) return undefined;
@@ -250,5 +252,5 @@ export async function blindJudge(cases: readonly JudgedCase[], judges: readonly 
   const { stopped, used, lostReason } = judge.state;
   if (stopped) return { status: "skipped", reason: stopped, lost, stopped: true };
   if (lost > comparisons * MAX_LOST_SHARE) return { status: "skipped", reason: `the judge lost ${lost} of ${comparisons} comparisons, after one retry each: ${lostReason}`, lost };
-  return tally(used || "none needed", results, lost);
+  return tally([...used].sort().join(" and ") || "none needed", results, lost);
 }

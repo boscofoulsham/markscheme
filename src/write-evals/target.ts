@@ -15,7 +15,7 @@ const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "coverage", ".markscheme"]);
 const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa).*|credentials(\.json)?)$/i;
 
-const GENERATED = new Set(["dev.yml", "flagged.yml", "sidecar.json", "manifest.json", "looks.jsonl"]);
+const GENERATED = new Set(["dev.yml", "flagged.yml", "sidecar.json", "manifest.json", "looks.jsonl", "cases.json"]);
 
 export interface Target {
   kind: "file" | "skill" | "repo";
