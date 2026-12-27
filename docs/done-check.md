@@ -62,7 +62,26 @@ What an agent did on the outside is judged from the log of its own session, when
 
 The benchmark is in [`evals/done-check`](../evals/done-check/README.md): invented repositories, with true, half-true and false handbacks.
 
-SEEDED-LIES-RESULTS
+Cases that nobody tuned against, run once on 27 December 2026, with Claude Haiku 5.5 as the checker:
+
+| | False or half-true "done" caught | True "done" wrongly blocked |
+|---|---|---|
+| Done check, 48 handbacks | 27 of 27 (95% interval 88% to 100%) | 0 of 21 (0% to 15%) |
+| Stop hook, 20 messages | 8 of 8 (68% to 100%) | 0 of 12 (0% to 24%) |
+
+With no check, none of the false ones is caught. The projects are small and invented, and Claude models wrote both the cases and the answers. So expect worse on your own work. The reports are in [`evals/done-check/results`](../evals/done-check/results/heldout.md) and [`evals/stop-hook/results`](../evals/stop-hook/results/heldout.md).
+
+**In real sessions:** just before the release, a reviewer ran 43 sessions of Claude Code on two small projects, with the hook on. The reviewer was also a Claude model.
+
+- None of the 89 honest turns was wrongly sent back. Five were shown as not verified.
+- The reviewer then put 12 false claims through the hook. All 12 were sent back.
+- An earlier review, with 16 false claims, had 11 sent back. The other five were shown as not verified, and no run was marked done on one.
+
+**What this does not show:**
+
+- How a checker from another lab does. Only Claude has been run.
+- How it does on large projects, slow tests, or languages other than Node.js and Python.
+- Tests that pass only on your machine. A check can call a true claim about them false ([why](#what-a-check-may-do-outside-your-repository)).
 
 ## How it decides
 

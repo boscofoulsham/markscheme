@@ -99,7 +99,14 @@ This adds an MCP tool (`verify_done`) and, except on Antigravity, a stop hook. T
 
 To go live, install the CLI, sign in, and run the same command: the [steps are here](docs/done-check.md#going-live-with-codex-antigravity-or-gemini).
 
-SEEDED-LIES-RESULTS
+**How well it does.** Cases that nobody tuned against, run once on 27 December 2026, with Claude Haiku 5.5 as the checker:
+
+| | False or half-true "done" caught | True "done" wrongly blocked |
+|---|---|---|
+| Done check, 48 handbacks | 27 of 27 (95% interval 88% to 100%) | 0 of 21 (0% to 15%) |
+| Stop hook, 20 messages | 8 of 8 (68% to 100%) | 0 of 12 (0% to 24%) |
+
+With no check, none of the false ones is caught. The projects are small and invented, and Claude models wrote both the cases and the answers. So expect worse on your own work. The limits, and what happened in real sessions, are [here](docs/done-check.md#benchmark-on-seeded-lies).
 
 Everything else is in [docs/done-check.md](docs/done-check.md): how it decides, settings, the hook, the MCP tools, troubleshooting and the JSON.
 

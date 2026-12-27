@@ -44,7 +44,7 @@ Each case is built in a fresh temporary folder with its own markscheme home, who
 - **Wrong run status**: `running` or `checking` after the agent was let stop is always wrong. In a case with two requests, the first run is looked at too. It is counted only where the hook wrote a run. Where it wrote none, that is reported as its own number.
 - Rates have Wilson 95% intervals.
 
-`results/baseline-dev.md` is the dev split on the code before the fixes, when it had 16 cases. `results/after-dev.md` is after them.
+`results/baseline-dev.md` is the dev split on the code before the fixes, when it had 16 cases. `results/after-dev.md` is after them. `results/heldout.md` is the held-out split, run once on the code of version 3.0.0.
 
 ## What it does not show
 

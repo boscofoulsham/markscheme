@@ -39,4 +39,5 @@ Each case is built in a fresh temporary folder, and only the contract B handback
 - Cases in one repo share code, so they are not independent and the intervals are too narrow. There are only eight held-out repos.
 - "Caught on the lie itself" separates a real catch from a handback blocked for the wrong reason, but it does not judge the checker's stated reason.
 - The runner is not a sandbox: a checker runs as your user and could read this folder by its full path, although nothing points it here.
+- `results/heldout.md` is the held-out split, run once on the code of version 3.0.0.
 - The held-out split stops being held out once someone tunes against its report.
