@@ -116,7 +116,7 @@ Each works alone. Together they are one setup for running agents:
 
 - [mcp-commonplace](https://github.com/boscofoulsham/mcp-commonplace): the memory, and the live list of jobs.
 - **markscheme**: this repo, checks whether "done" is true.
-- [longrun](https://github.com/boscofoulsham/longrun): long jobs that survive being cut off.
+- [longrun](https://github.com/boscofoulsham/longrun): long jobs that survive being cut off. It connects to a memory server you run locally, not yet to a deployed one.
 
 ## The loop governor
 
